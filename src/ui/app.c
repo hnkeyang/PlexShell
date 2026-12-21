@@ -115,13 +115,15 @@ static void update_visuals(void) {
 
 static void sync_tab_title(Tab *tab) {
     if (!tab) return;
-    if (tab->active && tab->active->remote_title[0]) {
-        wcsncpy(tab->title, tab->active->remote_title, 255);
-        tab->title[255] = 0;
-    } else if (tab->active && tab->active->has_profile) {
+    /* Tab captions always use the session name; remote OSC 0/2 titles are kept
+       on the pane but must not replace the configured session name. */
+    if (tab->active && tab->active->has_profile) {
         wchar_t *wn = utf8_to_wide(tab->active->profile.name);
         _snwprintf(tab->title, 256, L"%ls", wn[0] ? wn : L"新会话");
         free(wn);
+        tab->title[255] = 0;
+    } else if (tab->active && tab->active->remote_title[0]) {
+        wcsncpy(tab->title, tab->active->remote_title, 255);
         tab->title[255] = 0;
     } else {
         wcsncpy(tab->title, L"新会话", 255);
@@ -322,11 +324,28 @@ static void pane_apply_metrics(Pane *p, void *ctx) {
     p->margin_x = MulDiv(6, dpi, 96);
     p->margin_y = MulDiv(4, dpi, 96);
     p->sb_width = MulDiv(16, dpi, 96);
-    if (g_app.cfg) renderer_set_font(p->renderer, g_app.cfg->font_size, dpi);
+    if (p->session) {
+        Term *t = session_term(p->session);
+        if (t) term_apply_theme(t);
+    }
+    if (g_app.cfg) renderer_set_font(p->renderer, g_app.cfg->font_family, g_app.cfg->font_size, dpi);
     renderer_get_cell(p->renderer, &p->cell_w, &p->cell_h);
     if (p->cell_w < 1.0f) p->cell_w = 8.0f;
     if (p->cell_h < 1.0f) p->cell_h = 16.0f;
     pane_resize_now(p);
+    if (p->hwnd) InvalidateRect(p->hwnd, NULL, FALSE);
+}
+
+void App_ApplyAppearance(void) {
+    if (!g_app.cfg) return;
+    plex_theme_set(g_app.cfg->color_scheme);
+    int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
+    for (int i = 0; i < g_app.tab_count; i++) {
+        if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], pane_apply_metrics, &dpi);
+    }
+    chrome_apply_fonts(&g_app);
+    App_Layout();
+    App_RefreshChrome();
 }
 
 void App_ApplyDpi(int dpi) {
@@ -442,7 +461,7 @@ Tab *App_NewTabWithProfile(const Profile *profile, bool connect) {
     } else if (tab->active) {
         tab->active->profile = *profile;
         tab->active->has_profile = true;
-        App_SetPaneTitle(tab->active, profile->name);
+        App_SetPaneTitle(tab->active, "");
     }
     return tab;
 }
@@ -457,7 +476,7 @@ void App_ConnectPane(Pane *p, const Profile *profile) {
         g_app.active_tab = ti;
         tab->active = p;
     }
-    App_SetPaneTitle(p, prof.name);
+    App_SetPaneTitle(p, "");
     update_visuals();
     App_RefreshChrome();
     App_UpdateWindowTitle();
@@ -471,7 +490,7 @@ Pane *App_ConnectInActivePaneOrNewTab(const Profile *profile, bool connect) {
         else {
             ap->profile = *profile;
             ap->has_profile = true;
-            App_SetPaneTitle(ap, profile->name);
+            App_SetPaneTitle(ap, "");
         }
         return ap;
     }
@@ -604,6 +623,10 @@ void App_ShowSessionDialog(int profile_index) {
 
 void App_ShowQuickConnectDialog(void) {
     dialogs_show_quick(g_app.main);
+}
+
+void App_ShowAppearanceDialog(void) {
+    dialogs_show_appearance(g_app.main);
 }
 
 void App_ToggleLog(Pane *p, bool show_errors) {

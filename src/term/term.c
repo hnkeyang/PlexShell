@@ -235,6 +235,13 @@ Term *term_create(int rows, int cols, int scrollback_lines) {
     vterm_screen_enable_reflow(t->screen, true);
     vterm_screen_set_damage_merge(t->screen, VTERM_DAMAGE_SCROLL);
     vterm_screen_reset(t->screen, 1);
+    term_apply_theme(t);
+    return t;
+}
+
+void term_apply_theme(Term *t) {
+    if (!t) return;
+    EnterCriticalSection(&t->cs);
     /* Align libvterm's 256-color palette and defaults with our theme / logger palette. */
     for (int i = 0; i < 256; i++) {
         uint32_t c = plex_xterm256((uint32_t)i);
@@ -246,7 +253,7 @@ Term *term_create(int rows, int cols, int scrollback_lines) {
     vterm_color_rgb(&dfg, (PLEX_THEME_FG >> 16) & 0xFF, (PLEX_THEME_FG >> 8) & 0xFF, PLEX_THEME_FG & 0xFF);
     vterm_color_rgb(&dbg, (PLEX_THEME_BG >> 16) & 0xFF, (PLEX_THEME_BG >> 8) & 0xFF, PLEX_THEME_BG & 0xFF);
     vterm_screen_set_default_colors(t->screen, &dfg, &dbg);
-    return t;
+    LeaveCriticalSection(&t->cs);
 }
 
 void term_destroy(Term *t) {

@@ -5,6 +5,7 @@
 #include <initguid.h>
 #include <d2d1.h>
 #include <dwrite.h>
+#include <string.h>
 #include <wchar.h>
 
 struct Renderer {
@@ -20,6 +21,7 @@ struct Renderer {
     float cell_h;
     int dpi;
     int font_pt;
+    char family[64];
     UINT32 last_w, last_h;
 };
 
@@ -98,17 +100,23 @@ static void create_formats(Renderer *r) {
     release_formats(r);
     r->font_px = (float)r->font_pt * (float)r->dpi / 72.0f;
     r->cjk_px = r->font_px * 0.94f;
-    r->fmt[0] = make_format(L"Consolas", r->font_px, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    wchar_t family_w[64];
+    utf8_to_wide_buf(r->family[0] ? r->family : "Consolas", family_w, 64);
+    if (!family_w[0]) wcscpy(family_w, L"Consolas");
+    r->fmt[0] = make_format(family_w, r->font_px, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-    r->fmt[1] = make_format(L"Consolas", r->font_px, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
+    r->fmt[1] = make_format(family_w, r->font_px, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
                             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-    r->fmt[2] = make_format(L"Consolas", r->font_px, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_ITALIC,
+    r->fmt[2] = make_format(family_w, r->font_px, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_ITALIC,
                             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-    r->fmt[3] = make_format(L"Consolas", r->font_px, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_ITALIC,
+    r->fmt[3] = make_format(family_w, r->font_px, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_ITALIC,
                             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     if (!r->fmt[0]) {
-        r->fmt[0] = make_format(L"Cascadia Mono", r->font_px, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-                                DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        static const wchar_t *fallbacks[] = {L"Consolas", L"Cascadia Mono", L"Courier New"};
+        for (int i = 0; i < 3 && !r->fmt[0]; i++) {
+            r->fmt[0] = make_format(fallbacks[i], r->font_px, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                                    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        }
     }
     IDWriteTextFormat *base = r->fmt[0];
     for (int i = 1; i < 4; i++) {
@@ -186,12 +194,13 @@ static bool create_target(Renderer *r) {
     return true;
 }
 
-Renderer *renderer_create(HWND hwnd, int font_pt, int dpi) {
+Renderer *renderer_create(HWND hwnd, const char *family, int font_pt, int dpi) {
     if (!ensure_render_init()) return NULL;
     Renderer *r = xcalloc(1, sizeof *r);
     r->hwnd = hwnd;
     r->font_pt = font_pt;
     r->dpi = dpi;
+    str_copy(r->family, sizeof r->family, family && family[0] ? family : "Consolas");
     create_formats(r);
     return r;
 }
@@ -213,11 +222,13 @@ void renderer_get_cell(Renderer *r, float *cell_w, float *cell_h) {
     if (cell_h) *cell_h = r->cell_h;
 }
 
-void renderer_set_font(Renderer *r, int font_pt, int dpi) {
+void renderer_set_font(Renderer *r, const char *family, int font_pt, int dpi) {
     if (!r) return;
-    if (r->font_pt == font_pt && r->dpi == dpi) return;
+    const char *fam = family && family[0] ? family : "Consolas";
+    if (r->font_pt == font_pt && r->dpi == dpi && strcmp(r->family, fam) == 0) return;
     r->font_pt = font_pt;
     r->dpi = dpi;
+    str_copy(r->family, sizeof r->family, fam);
     create_formats(r);
 }
 
@@ -273,7 +284,7 @@ static CellStyle resolve_style(const PlexCell *c, bool selected, bool has_focus)
     st.bg = plex_resolve_bg(st.bg);
     if (selected) {
         st.bg = PLEX_THEME_SELECTION_BG;
-        st.fg = 0xFFFFFF;
+        st.fg = PLEX_THEME_SELECTION_FG;
     }
     if (!has_focus && !selected) {
         /* Slightly dim content of unfocused panes? Keep colors normal for readability. */
@@ -293,6 +304,12 @@ static bool cell_selected(Pane *p, int abs_line, int col) {
     return true;
 }
 
+static bool theme_is_light(void) {
+    uint32_t bg = PLEX_THEME_BG;
+    uint32_t r = (bg >> 16) & 0xFF, g = (bg >> 8) & 0xFF, b = bg & 0xFF;
+    return (r * 299 + g * 587 + b * 114) / 1000 >= 140;
+}
+
 static void draw_placeholder(ID2D1RenderTarget *rt, Renderer *r, App *app, float w, float h) {
     set_brush(r, PLEX_THEME_BG, 1.0f);
     fill_rect(rt, r, 0, 0, w, h);
@@ -302,11 +319,10 @@ static void draw_placeholder(ID2D1RenderTarget *rt, Renderer *r, App *app, float
     float lh = r->font_px * 1.6f;
     float total = lh * 3 + lh * 0.5f;
     float y = (h - total) * 0.5f;
-    IDWriteTextFormat *big = app ? NULL : NULL;
-    (void)big;
-    set_brush(r, 0x8A94A6, 1.0f);
+    bool light = theme_is_light();
+    set_brush(r, light ? 0x4A5568 : 0x8A94A6, 1.0f);
     draw_text(rt, r, r->fmt_ui, line1, (UINT)wcslen(line1), 0, y, w, lh * 1.3f);
-    set_brush(r, 0x6A7383, 1.0f);
+    set_brush(r, light ? 0x6A7383 : 0x6A7383, 1.0f);
     draw_text(rt, r, r->fmt_ui, line2, (UINT)wcslen(line2), 0, y + lh * 1.6f, w, lh);
     draw_text(rt, r, r->fmt_ui, line3, (UINT)wcslen(line3), 0, y + lh * 2.6f, w, lh);
 }
@@ -482,16 +498,31 @@ void renderer_paint(Pane *p) {
                 int wcells = cc->width == 2 ? 2 : 1;
                 float x = ox + f->cursor_col * cw_f;
                 float y = oy + f->cursor_row * ch_f;
+                int cstyle = g_app.cfg ? g_app.cfg->cursor_style : 0;
                 if (p->is_active) {
-                    set_brush(r, 0xFFFFFF, 0.55f);
-                    fill_rect(rt, r, x, y, x + wcells * cw_f, y + ch_f);
+                    set_brush(r, PLEX_THEME_CURSOR, 0.65f);
+                    if (cstyle == 1) {
+                        float t = 2.0f;
+                        fill_rect(rt, r, x, y + ch_f - t, x + wcells * cw_f, y + ch_f);
+                    } else if (cstyle == 2) {
+                        float t = 2.0f;
+                        fill_rect(rt, r, x, y, x + t, y + ch_f);
+                    } else {
+                        fill_rect(rt, r, x, y, x + wcells * cw_f, y + ch_f);
+                    }
                 } else {
-                    set_brush(r, 0xD4D4D4, 0.85f);
+                    set_brush(r, PLEX_THEME_CURSOR, 0.85f);
                     float t = 1.5f;
-                    fill_rect(rt, r, x, y, x + wcells * cw_f, y + t);
-                    fill_rect(rt, r, x, y + ch_f - t, x + wcells * cw_f, y + ch_f);
-                    fill_rect(rt, r, x, y, x + t, y + ch_f);
-                    fill_rect(rt, r, x + wcells * cw_f - t, y, x + wcells * cw_f, y + ch_f);
+                    if (cstyle == 1) {
+                        fill_rect(rt, r, x, y + ch_f - t, x + wcells * cw_f, y + ch_f);
+                    } else if (cstyle == 2) {
+                        fill_rect(rt, r, x, y, x + t, y + ch_f);
+                    } else {
+                        fill_rect(rt, r, x, y, x + wcells * cw_f, y + t);
+                        fill_rect(rt, r, x, y + ch_f - t, x + wcells * cw_f, y + ch_f);
+                        fill_rect(rt, r, x, y, x + t, y + ch_f);
+                        fill_rect(rt, r, x + wcells * cw_f - t, y, x + wcells * cw_f, y + ch_f);
+                    }
                 }
             }
 
@@ -510,9 +541,10 @@ void renderer_paint(Pane *p) {
 
             /* Scrollbar. */
             if (!f->alt_screen && f->sb_count > 0) {
+                bool light = theme_is_light();
                 float sx1 = (float)cw - 2.0f;
                 float sx0 = sx1 - 11.0f;
-                set_brush(r, 0x141414, 1.0f);
+                set_brush(r, light ? 0xE6E6E6 : 0x141414, 1.0f);
                 fill_rect(rt, r, sx0, 0, sx1, (float)chh);
                 int total = f->sb_count + f->rows;
                 float track_h = (float)chh;
@@ -522,7 +554,7 @@ void renderer_paint(Pane *p) {
                 float travel = track_h - thumb_h;
                 float pos = f->sb_count > 0 ? (float)f->scroll_offset / (float)f->sb_count : 0.0f;
                 float ty = travel * (1.0f - pos);
-                set_brush(r, 0x6E6E6E, 0.95f);
+                set_brush(r, light ? 0xB0B0B0 : 0x6E6E6E, 0.95f);
                 fill_rect(rt, r, sx0 + 2.0f, ty, sx1 - 2.0f, ty + thumb_h);
             }
         }
@@ -530,7 +562,7 @@ void renderer_paint(Pane *p) {
 
     /* Active pane focus border. */
     if (p->is_active) {
-        set_brush(r, 0x3A6EA5, 1.0f);
+        set_brush(r, PLEX_THEME_SELECTION_BG, 1.0f);
         float t = 2.0f;
         fill_rect(rt, r, 0, 0, (float)cw, t);
         fill_rect(rt, r, 0, (float)chh - t, (float)cw, (float)chh);

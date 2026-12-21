@@ -1,4 +1,5 @@
 #include "core/config.h"
+#include "core/style.h"
 
 #include <cJSON.h>
 #include <dpapi.h>
@@ -199,6 +200,9 @@ void config_defaults(Config *cfg) {
     cfg->confirm_multiline_paste = true;
     cfg->copy_on_select = false;
     cfg->font_size = 12;
+    str_copy(cfg->font_family, sizeof cfg->font_family, "Consolas");
+    str_copy(cfg->color_scheme, sizeof cfg->color_scheme, "classic");
+    cfg->cursor_style = 0;
     config_default_log_dir(cfg->log_dir, sizeof cfg->log_dir);
 }
 
@@ -313,6 +317,14 @@ bool config_load(Config *cfg) {
             cfg->font_size = jint(root, "font_size", 12);
             if (cfg->font_size < 8) cfg->font_size = 8;
             if (cfg->font_size > 28) cfg->font_size = 28;
+            char family[64] = "";
+            jstr(root, "font_family", family, sizeof family);
+            if (family[0]) str_copy(cfg->font_family, sizeof cfg->font_family, family);
+            char scheme[32] = "";
+            jstr(root, "color_scheme", scheme, sizeof scheme);
+            if (scheme[0] && plex_theme_find(scheme) >= 0) str_copy(cfg->color_scheme, sizeof cfg->color_scheme, scheme);
+            cfg->cursor_style = jint(root, "cursor_style", 0);
+            if (cfg->cursor_style < 0 || cfg->cursor_style > 2) cfg->cursor_style = 0;
             jstr(root, "log_dir", cfg->log_dir, sizeof cfg->log_dir);
             jstr(root, "last_profile", cfg->last_profile, sizeof cfg->last_profile);
             if (!cfg->log_dir[0]) config_default_log_dir(cfg->log_dir, sizeof cfg->log_dir);
@@ -379,6 +391,9 @@ bool config_save(const Config *cfg) {
     cJSON_AddBoolToObject(sroot, "confirm_multiline_paste", cfg->confirm_multiline_paste);
     cJSON_AddBoolToObject(sroot, "copy_on_select", cfg->copy_on_select);
     cJSON_AddNumberToObject(sroot, "font_size", cfg->font_size);
+    cJSON_AddStringToObject(sroot, "font_family", cfg->font_family);
+    cJSON_AddStringToObject(sroot, "color_scheme", cfg->color_scheme);
+    cJSON_AddNumberToObject(sroot, "cursor_style", cfg->cursor_style);
     cJSON_AddStringToObject(sroot, "log_dir", cfg->log_dir);
     char *stext = cJSON_Print(sroot);
     cJSON_Delete(sroot);

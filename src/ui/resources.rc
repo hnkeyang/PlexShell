@@ -115,3 +115,23 @@ BEGIN
     DEFPUSHBUTTON   "确定", IDOK, 174, 80, 52, 15
     PUSHBUTTON      "取消", IDCANCEL, 232, 80, 52, 15
 END
+
+IDD_APPEARANCE DIALOGEX 0, 0, 270, 210
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "外观"
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    GROUPBOX        "配色方案", -1, 8, 8, 254, 46
+    LTEXT           "配色方案(C):", -1, 18, 26, 62, 9
+    COMBOBOX        IDC_APP_SCHEME, 88, 23, 162, 90, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX        "终端字体与光标", -1, 8, 60, 254, 102
+    LTEXT           "字体(F):", -1, 18, 78, 62, 9
+    COMBOBOX        IDC_APP_FONT, 88, 75, 162, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "字体大小(S):", -1, 18, 98, 62, 9
+    COMBOBOX        IDC_APP_SIZE, 88, 95, 54, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "光标形状(O):", -1, 18, 118, 62, 9
+    COMBOBOX        IDC_APP_CURSOR, 88, 115, 90, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "更改会立即预览，点击“确定”保存到 settings.json。", IDC_APP_PREVIEW, 18, 142, 232, 12
+    DEFPUSHBUTTON   "确定", IDOK, 152, 186, 54, 15
+    PUSHBUTTON      "取消", IDCANCEL, 210, 186, 52, 15
+END

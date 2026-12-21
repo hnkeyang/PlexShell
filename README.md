@@ -18,7 +18,8 @@
   - 三种认证方式：密码、公钥（`libssh2_userauth_publickey_frommemory`，支持 `.pub` 与口令）、键盘交互
   - 主机密钥校验：`known_hosts`（`SHA256:<base64>` 指纹），未知主机弹窗确认，密钥不匹配直接拒绝
   - 密码与私钥口令使用 Windows DPAPI 加密保存，不落明文
-- **多标签页**：标签栏切换、关闭、`+` 新建、溢出滚动、双击空白新建，标签标题跟随远端 OSC 标题
+- **多标签页**：标签栏切换、关闭、`+` 新建、溢出滚动、双击空白新建；标签标题始终按“序号 会话名”显示（不随远端 shell 标题变化）
+- **外观配置**：`工具 → 外观...` 可配置配色方案（默认深色、Campbell、Solarized Dark/Light、One Dark、Dracula、亮色）、终端字体、字体大小与光标形状，支持即时预览并保存到 `settings.json`
 - **分屏**：左右/上下分屏（二叉树嵌套，最多 16 个窗格），拖动分隔条调整比例、双击居中，关闭窗格
 - **复制粘贴**：鼠标选区（单击清除、拖动、双击选词、三击选行、边缘自动滚动）、`Ctrl+Insert` / `Shift+Insert` / `Ctrl+C` / `Ctrl+V` / `Ctrl+A`、多行粘贴确认、bracketed paste、右键菜单
 - **日志记录**：TXT 与 HTML（带 SGR 颜色、时间戳）两种格式，支持连接后自动记录与工具栏/菜单手动启停
@@ -32,7 +33,7 @@
 ┌ 标题栏（会话标题 - PlexShell）────────────────────────────────────────┐
 │ 文件  编辑  查看  工具  标签页  帮助                                   │ 菜单栏
 ├ [新建][快速连接] | [会话管理器][左右分屏][上下分屏] | [复制][粘贴] | [日志][断开] ┤ 工具栏
-├ [ 新会话 × ][ 新会话 × ] [ + ]                                       ┤ 标签栏
+├ [ 1 新会话 × ][ 2 新会话 × ] [ + ]                                   ┤ 标签栏
 ├──────────────┬──────────────────────────┬───────────────────────────┤
 │ 会话管理器    │ 窗格 1（活动窗格边框）     │ 窗格 2                    │
 │  文件夹      │  PlexPane + Direct2D      │  PlexPane                 │
@@ -130,7 +131,7 @@ cmake --build build
 | 文件 | 路径 | 说明 |
 | --- | --- | --- |
 | `sessions.json` | `%APPDATA%\PlexShell\` | 会话列表，密码/口令字段为 DPAPI 加密后的 Base64 |
-| `settings.json` | `%APPDATA%\PlexShell\` | 全局设置（滚动缓冲行数、多行粘贴确认、选中即复制、字号、默认日志目录等） |
+| `settings.json` | `%APPDATA%\PlexShell\` | 全局设置（滚动缓冲行数、多行粘贴确认、选中即复制、字体/字号、配色方案、光标形状、默认日志目录等） |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts` | 主机密钥记录，格式 `host[:port] algo base64key` |
 
 `settings.json` 常用字段：
@@ -141,6 +142,9 @@ cmake --build build
   "confirm_multiline_paste": true,
   "copy_on_select": false,
   "font_size": 12,
+  "font_family": "Consolas",
+  "color_scheme": "classic",
+  "cursor_style": 0,
   "log_dir": "C:\\Users\\<user>\\Documents\\PlexShell\\Logs"
 }
 ```
@@ -157,7 +161,7 @@ cmake --build build
 ```
 src/
   main.c            入口、菜单、主窗口消息分发、DPI
-  core/             util / config(JSON+DPAPI) / known_hosts / logger / style
+  core/             util / config(JSON+DPAPI) / theme / known_hosts / logger / style
   term/             term.c：libvterm 封装、滚动缓冲、快照、输入/鼠标编码、复制与选词
   ssh/              session.c：每会话 worker 线程、连接/握手/认证/PTY、非阻塞收发、日志
   ui/
@@ -165,7 +169,7 @@ src/
     pane.c          终端窗格：键盘/IME/鼠标/剪贴板/右键菜单/会话事件
     chrome.c        工具栏、标签栏、会话管理器、状态栏、TabView、分隔条
     render.c        Direct2D/DirectWrite 终端渲染
-    dialogs.c       会话属性/快速连接/提示框/文件选择对话框
+    dialogs.c       会话属性/快速连接/外观/提示框/文件选择对话框
     resources.rc    对话框资源与清单
 tests/test_main.c   单元测试（84 项检查）
 docs/design.md      详细设计文档
@@ -177,7 +181,7 @@ docs/design.md      详细设计文档
 
 后续阶段候选：
 
-- 设置界面与主题（配色/字体/滚动缓冲等可视化配置）
+- 完整设置界面（滚动缓冲、粘贴行为、日志默认目录等；外观已可视化配置）
 - SFTP 文件传输、Zmodem、SSH 隧道/端口转发、代理支持
 - 自定义键盘映射、Xshell 会话导入
 - 标签拖拽重排/分离、查找、自动重连、同步输入

@@ -560,6 +560,185 @@ bool dialogs_ask_prompt(HWND parent, const wchar_t *title, const wchar_t *text, 
     return r == 1;
 }
 
+/* ---------------- appearance dialog ---------------- */
+
+typedef struct {
+    Config orig;
+    int scheme;
+    char font_family[64];
+    int font_size;
+    int cursor_style;
+} AppearanceDlg;
+
+typedef struct {
+    HWND combo;
+} FontEnumCtx;
+
+static int CALLBACK appearance_enum_font(const LOGFONTW *lf, const TEXTMETRICW *tm, DWORD type, LPARAM lp) {
+    (void)tm;
+    (void)type;
+    if (!lf || !lf->lfFaceName[0] || lf->lfFaceName[0] == L'@') return 1;
+    FontEnumCtx *ctx = (FontEnumCtx *)lp;
+    if (SendMessageW(ctx->combo, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)lf->lfFaceName) == CB_ERR) {
+        SendMessageW(ctx->combo, CB_ADDSTRING, 0, (LPARAM)lf->lfFaceName);
+    }
+    return 1;
+}
+
+static void appearance_add_font_item(HWND combo, const wchar_t *name) {
+    if (!name || !name[0]) return;
+    if (SendMessageW(combo, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)name) == CB_ERR) {
+        SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)name);
+    }
+}
+
+static void appearance_select_text(HWND combo, const wchar_t *text) {
+    LRESULT idx = SendMessageW(combo, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)text);
+    if (idx == CB_ERR) idx = 0;
+    SendMessageW(combo, CB_SETCURSEL, (WPARAM)idx, 0);
+}
+
+static void appearance_read(HWND dlg, AppearanceDlg *d) {
+    int si = (int)SendDlgItemMessageW(dlg, IDC_APP_SCHEME, CB_GETCURSEL, 0, 0);
+    d->scheme = si < 0 ? 0 : si;
+
+    HWND font = GetDlgItem(dlg, IDC_APP_FONT);
+    wchar_t fam[64] = L"";
+    int fi = (int)SendMessageW(font, CB_GETCURSEL, 0, 0);
+    if (fi >= 0) SendMessageW(font, CB_GETLBTEXT, (WPARAM)fi, (LPARAM)fam);
+    fam[63] = 0;
+    char *fu = wide_to_utf8(fam);
+    str_copy(d->font_family, sizeof d->font_family, fu && fu[0] ? fu : "Consolas");
+    free(fu);
+
+    int sz = (int)SendDlgItemMessageW(dlg, IDC_APP_SIZE, CB_GETCURSEL, 0, 0);
+    int szval = sz >= 0 ? (int)SendDlgItemMessageW(dlg, IDC_APP_SIZE, CB_GETITEMDATA, (WPARAM)sz, 0) : 12;
+    if (szval < 8 || szval > 28) szval = 12;
+    d->font_size = szval;
+
+    int ci = (int)SendDlgItemMessageW(dlg, IDC_APP_CURSOR, CB_GETCURSEL, 0, 0);
+    d->cursor_style = (ci < 0 || ci > 2) ? 0 : ci;
+}
+
+static void appearance_apply_to_cfg(HWND dlg, AppearanceDlg *d, bool save) {
+    if (!g_app.cfg) return;
+    appearance_read(dlg, d);
+    int count = 0;
+    const PlexTheme *presets = plex_theme_presets(&count);
+    int si = d->scheme;
+    if (si < 0 || si >= count) si = 0;
+    str_copy(g_app.cfg->color_scheme, sizeof g_app.cfg->color_scheme, presets[si].id);
+    str_copy(g_app.cfg->font_family, sizeof g_app.cfg->font_family, d->font_family);
+    g_app.cfg->font_size = d->font_size;
+    g_app.cfg->cursor_style = d->cursor_style;
+    App_ApplyAppearance();
+    if (save) App_SaveConfig();
+}
+
+static INT_PTR CALLBACK appearance_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
+    AppearanceDlg *d = (AppearanceDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    switch (msg) {
+        case WM_INITDIALOG: {
+            d = (AppearanceDlg *)lp;
+            SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)d);
+            center_dialog(dlg);
+            int count = 0;
+            const PlexTheme *presets = plex_theme_presets(&count);
+            HWND scheme = GetDlgItem(dlg, IDC_APP_SCHEME);
+            for (int i = 0; i < count; i++) {
+                SendMessageW(scheme, CB_ADDSTRING, 0, (LPARAM)(presets[i].name ? presets[i].name : L""));
+            }
+            int si = plex_theme_find(g_app.cfg ? g_app.cfg->color_scheme : "classic");
+            if (si < 0) si = 0;
+            SendMessageW(scheme, CB_SETCURSEL, (WPARAM)si, 0);
+
+            HWND font = GetDlgItem(dlg, IDC_APP_FONT);
+            HDC dc = GetDC(dlg);
+            if (dc) {
+                LOGFONTW lf;
+                memset(&lf, 0, sizeof lf);
+                lf.lfCharSet = DEFAULT_CHARSET;
+                lf.lfPitchAndFamily = FIXED_PITCH;
+                FontEnumCtx ctx;
+                ctx.combo = font;
+                EnumFontFamiliesExW(dc, &lf, appearance_enum_font, (LPARAM)&ctx, 0);
+                ReleaseDC(dlg, dc);
+            }
+            const char *cur_family = g_app.cfg && g_app.cfg->font_family[0] ? g_app.cfg->font_family : "Consolas";
+            wchar_t *curw = utf8_to_wide(cur_family);
+            appearance_add_font_item(font, curw);
+            appearance_add_font_item(font, L"Consolas");
+            appearance_add_font_item(font, L"Cascadia Mono");
+            appearance_select_text(font, curw);
+            free(curw);
+
+            HWND size = GetDlgItem(dlg, IDC_APP_SIZE);
+            int cur_size = g_app.cfg ? g_app.cfg->font_size : 12;
+            if (cur_size < 8) cur_size = 8;
+            if (cur_size > 28) cur_size = 28;
+            int size_sel = 0;
+            for (int s = 8; s <= 28; s++) {
+                wchar_t num[8];
+                _snwprintf(num, 8, L"%d", s);
+                num[7] = 0;
+                LRESULT idx = SendMessageW(size, CB_ADDSTRING, 0, (LPARAM)num);
+                SendMessageW(size, CB_SETITEMDATA, (WPARAM)idx, (LPARAM)s);
+                if (s == cur_size) size_sel = s - 8;
+            }
+            SendMessageW(size, CB_SETCURSEL, (WPARAM)size_sel, 0);
+
+            HWND cursor = GetDlgItem(dlg, IDC_APP_CURSOR);
+            SendMessageW(cursor, CB_ADDSTRING, 0, (LPARAM)L"块状");
+            SendMessageW(cursor, CB_ADDSTRING, 0, (LPARAM)L"下划线");
+            SendMessageW(cursor, CB_ADDSTRING, 0, (LPARAM)L"竖线");
+            int cs = g_app.cfg ? g_app.cfg->cursor_style : 0;
+            if (cs < 0 || cs > 2) cs = 0;
+            SendMessageW(cursor, CB_SETCURSEL, (WPARAM)cs, 0);
+            return FALSE;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            int code = HIWORD(wp);
+            if ((id == IDC_APP_SCHEME || id == IDC_APP_FONT || id == IDC_APP_SIZE || id == IDC_APP_CURSOR) &&
+                code == CBN_SELCHANGE) {
+                if (d) appearance_apply_to_cfg(dlg, d, false);
+                return TRUE;
+            }
+            if (id == IDOK) {
+                if (d) appearance_apply_to_cfg(dlg, d, true);
+                EndDialog(dlg, 1);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                EndDialog(dlg, 0);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            SendMessageW(dlg, WM_COMMAND, IDCANCEL, 0);
+            return TRUE;
+        default:
+            break;
+    }
+    return FALSE;
+}
+
+void dialogs_show_appearance(HWND parent) {
+    if (!g_app.cfg) return;
+    AppearanceDlg *d = xcalloc(1, sizeof *d);
+    d->orig = *g_app.cfg;
+    INT_PTR r = DialogBoxParamW(g_app.inst, MAKEINTRESOURCEW(IDD_APPEARANCE), parent, appearance_proc, (LPARAM)d);
+    if (r != 1 && g_app.cfg) {
+        str_copy(g_app.cfg->color_scheme, sizeof g_app.cfg->color_scheme, d->orig.color_scheme);
+        str_copy(g_app.cfg->font_family, sizeof g_app.cfg->font_family, d->orig.font_family);
+        g_app.cfg->font_size = d->orig.font_size;
+        g_app.cfg->cursor_style = d->orig.cursor_style;
+        App_ApplyAppearance();
+    }
+    free(d);
+}
+
 /* ---------------- shell pickers ---------------- */
 
 bool dialogs_browse_key(HWND parent, wchar_t *path, size_t cap) {

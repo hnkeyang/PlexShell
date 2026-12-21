@@ -39,6 +39,9 @@ typedef struct {
     bool confirm_multiline_paste;
     bool copy_on_select;
     int font_size;
+    char font_family[64];
+    char color_scheme[32];
+    int cursor_style; /* 0 = block, 1 = underline, 2 = bar */
     char log_dir[512];
     char last_profile[PLEX_PROFILE_ID_LEN];
 } Config;

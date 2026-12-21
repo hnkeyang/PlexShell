@@ -16,7 +16,7 @@ PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH 终�
 ┌ 标题栏（会话标题 - PlexShell）────────────────────────────────────────┐
 │ 文件  编辑  查看  工具  标签页  帮助                                   │ 菜单栏
 ├ [新建][快速连接] | [会话管理器][左右分屏][上下分屏] | [复制][粘贴] | [日志][断开] ┤ 工具栏
-├ [ 新会话 × ][ 新会话 × ] [ + ]                                       ┤ 标签栏
+├ [ 1 新会话 × ][ 2 新会话 × ] [ + ]                                   ┤ 标签栏
 ├──────────────┬──────────────────────────┬───────────────────────────┤
 │ 会话管理器    │ 窗格 1（活动窗格边框）     │ 窗格 2                    │
 │  文件夹      │  PlexPane + Direct2D      │  PlexPane                 │
@@ -78,6 +78,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 ┌──────────────────────────┴──────────── core/ 基础层 ────────────────────────┴──────────────────────┐
 │ util.c        xmalloc、StrBuf、UTF-8/宽字符、时间、目录、原子写入                                   │
 │ config.c      Profile/Config、sessions.json/settings.json、DPAPI、增删改查                          │
+│ theme.c       运行时配色方案预设与切换                                                             │
 │ known_hosts.c 主机密钥指纹、known_hosts 读写                                                        │
 │ logger.c      ANSI-tap 状态机驱动的 TXT/HTML 日志                                                   │
 │ style.h       主题色、调色板、属性位、xterm-256 色表                                                │
@@ -102,6 +103,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/ssh/session.c` | SSH 会话 worker 线程与事件上报 | `Session`、`session_create`、`session_start`、`session_prompt_get/answer` |
 | `src/core/util.c` | 基础工具 | `StrBuf`、`xmalloc`、`utf8_*`、`win_atomic_write` |
 | `src/core/config.c` | 配置加载/保存、DPAPI、Profile 管理 | `config_load/save`、`profile_*`、`secret_protect_b64` |
+| `src/core/theme.c` | 运行时配色方案预设 | `plex_theme_presets`、`plex_theme_find/set`、`g_theme` |
 | `src/core/known_hosts.c` | known_hosts 校验与写入 | `known_hosts_check`、`known_hosts_add` |
 | `src/core/logger.c` | 日志记录器 | `logger_start`、`logger_feed`、`logger_stop` |
 | `src/core/style.h` | 主题与调色板 | `PLEX_THEME_*`、`PLEX_PALETTE`、`plex_xterm256` |
@@ -149,6 +151,9 @@ Config
  ├─ confirm_multiline_paste 默认 true
  ├─ copy_on_select          默认 false
  ├─ font_size               默认 12（加载后限制 8..28；运行期缩放在 6..32 之间）
+ ├─ font_family             默认 "Consolas"
+ ├─ color_scheme            默认 "classic"（可选 campbell/solarized-dark/one-dark/dracula/solarized-light/light）
+ ├─ cursor_style            0=块状 / 1=下划线 / 2=竖线
  ├─ log_dir                 默认 %USERPROFILE%\Documents\PlexShell\Logs
  └─ last_profile
 
@@ -280,13 +285,13 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 连接成功后 `libssh2_session_set_blocking(ssh, 0)`，`libssh2_keepalive_config(ssh, 1, 30)`，置 `connected=1`，随后每轮循环：
 
-1. **读远端输出**：`libssh2_channel_read` 直到 `EAGAIN`；每块数据依次送入 `logger_feed`（logging）与 `term_feed`（libvterm），检查 `term_take_title` / `term_take_bell` 并投递事件，`term_drain_output` 收集终端自动应答（如 DA、DSR、OSC 回复），合并到待发送缓冲 `OutBuf`；`mark_dirty` 通知 UI。
+1. **读远端输出**：`libssh2_channel_read` 直到 `EAGAIN`；返回 `0` 即视为远端 EOF/通道关闭并退出循环（不能依赖 `libssh2_channel_eof` 判断：存在未读数据包时它可能持续返回 0 导致无法断开）；每块数据依次送入 `logger_feed`（logging）与 `term_feed`（libvterm），检查 `term_take_title` / `term_take_bell` 并投递事件，`term_drain_output` 收集终端自动应答（如 DA、DSR、OSC 回复），合并到待发送缓冲 `OutBuf`；`mark_dirty` 通知 UI。
 2. **PTY 尺寸**：若 `resize_pending`，调用 `libssh2_channel_request_pty_size_ex`，成功后按 `resize_gen` 清除标记（失败且非 `EAGAIN` 同样清除，避免死循环）。
 3. **发送数据**：从 `s->input` 队列取出到 `OutBuf`，循环 `libssh2_channel_write` 直到写完或 `EAGAIN`（未写完部分留在 `OutBuf` 下一轮继续）。
 4. **Keepalive**：每 ≥1s 调用一次 `libssh2_keepalive_send`；返回错误且非 `EAGAIN` 时以 `SS_FAILED` 退出。
 5. `WaitForSingleObject(wake_event, pending ? 2 : 12)` 短暂休眠等待唤醒（有新输入、尺寸变化或需继续写时 2ms，否则 12ms）。
 
-结束路径统一：回 `connected=0`；在清理段把 libssh2 切回阻塞并设置 800ms socket 超时，发送 EOF / 关闭并释放 channel 与 session；关闭 socket；`logger_stop`；投递最终 `SEV_STATE`。若期间用户主动取消，则结束状态归一为 `SS_DISCONNECTED`（“已断开连接”）。
+结束路径统一：回 `connected=0`；先投递最终 `SEV_STATE` 并调用 `logger_stop`，再以 500ms 的 `libssh2_session_set_timeout` 与 socket 超时做尽力而为的 EOF/关闭/释放（避免远端半关闭时阻塞导致界面一直显示已连接）；关闭 socket。若期间用户主动取消，则结束状态归一为 `SS_DISCONNECTED`（“已断开连接”）。
 
 ### 6.6 日志接入
 
@@ -351,7 +356,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
   9. 滚动条：非备用屏且 `sb_count > 0` 时在右侧绘制轨道与滑块，位置由 `scroll_offset / sb_count` 决定；
   10. 活动窗格 2px 边框；
   11. `EndDraw`。
-- **主题常量**（`src/core/style.h`）：默认前景 `0xD4D4D4`、默认背景 `0x000000`、选区背景 `0x3A6EA5`；16 色标准调色板 + xterm 256 色表。
+- **主题**（`src/core/style.h` + `src/core/theme.c`）：通过运行时全局 `g_theme` 提供默认前景/背景、光标色、选区色与 16 色调色板（`PLEX_THEME_*`、`PLEX_PALETTE` 宏映射到 `g_theme`）。内置 `classic`（默认前景 `0xD4D4D4`、背景 `0x000000`、选区背景 `0x3A6EA5`）、`campbell`、`solarized-dark`、`one-dark`、`dracula`、`solarized-light`、`light` 七套配色。切换配色时 `term_apply_theme` 更新已有 libvterm 实例的调色板与默认色，渲染器/日志器从 `g_theme` 实时取色。终端字体族由 `renderer_create/renderer_set_font` 的 `family` 参数传入（失败时回退 Consolas / Cascadia Mono / Courier New），光标形状读取 `cfg->cursor_style`。
 - **DPI**：`renderer_set_font(font_pt, dpi)` 在字体或 DPI 变化时重建文本格式与度量；`App_ApplyDpi` 遍历所有窗格更新并触发重排。
 
 ---
@@ -364,7 +369,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | --- | --- | --- |
 | `PlexShellMainWindow` | `main.c` | 顶层窗口：系统标题栏与菜单栏；客户区放工具栏、标签栏、会话管理器、标签视图区、状态栏；无边框拖拽逻辑交给系统 |
 | `PlexToolbar` | `chrome_create` | 经典工具栏：9 个带自绘图标的按钮（新建、快速连接、会话管理器、左右分屏、上下分屏、复制、粘贴、日志、断开）；悬停高亮、按下效果、禁用变灰、`会话管理器` 复选状态；不可用时按钮点击无效并提示 |
-| `PlexTabBar` | `chrome_create` | 标签栏：标签宽度随标题文本自适应（最小 108 px、最大 210 px，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建空标签并弹出快速连接（`+` 按钮宽 28 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白新建标签 |
+| `PlexTabBar` | `chrome_create` | 标签栏：标签显示为“序号 标题”（序号为标签在 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），宽度随显示文本自适应（最小 108 px、最大 210 px，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建空标签并弹出快速连接（`+` 按钮宽 28 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白新建标签 |
 | `PlexPanel` | `chrome_create` | 会话管理器面板：标题“会话管理器”；按文件夹分组显示会话（头部行 + 会话行）；底部“新建/编辑/复制/删除”按钮；右键菜单“连接/编辑/复制/删除”；双击会话连接；选中项高亮；滚轮滚动 |
 | `PlexStatusBar` | `chrome_create` | 状态栏：连接状态圆点与 `SSH2 user@host:port 状态`（失败时显示错误摘要）、当前窗格尺寸 `尺寸: 列x行`、日志状态 `日志: 记录中/关闭`、`PlexShell 版本` |
 | `PlexTabView` | `tabview_create` | 每个标签页的容器窗口，负责布局子窗格与分隔条（`WM_SIZE` → `tabview_layout`）；隐藏非活动标签视图 |
@@ -386,6 +391,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 查看 | 会话管理器/工具栏/标签栏/状态栏 | 1020–1023 | 切换显示，菜单勾选与工具栏状态同步 |
 | 查看 | 左右分屏/上下分屏/关闭窗格 | 1024–1026 | `App_SplitActive(0/1)` / `App_ClosePane` |
 | 工具 | 日志记录/断开连接/重新连接 | 1030–1032 | `App_ToggleLog` / `App_DisconnectPane` / `App_ReconnectPane` |
+| 工具 | 外观... | 1033 (`IDM_TOOLS_APPEARANCE`) | `dialogs_show_appearance`：配色方案/字体/字号/光标形状 |
 | 标签页 | 新建/关闭/下一个/上一个 | 1040–1043 | Ctrl+T / Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab 对应 |
 | 帮助 | 关于 PlexShell | 1050 | 版本与功能简介 |
 | 内部 | 面板复制/删除会话 | 2000/2001（`IDC_PANEL_*_INTERNAL`） | 面板右键菜单 `PostMessage(WM_COMMAND)` 内部端口 |
@@ -405,6 +411,10 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 - 页面内的控件事件（认证方式切换、浏览按钮等）由 `session_page_proc` 转发到主对话框过程处理；主对话框通过 `session_ctl` 跨子页面查找控件 ID。
 - 新建会话时默认名称自动生成为“新建会话”，若已存在则追加序号（“新建会话 2”……），并按名称唯一性校验。
 - 主对话框设置 `WS_EX_CONTROLPARENT`，子页面使用 `DS_CONTROL`，以支持 Tab 键在页面控件间切换。
+
+### 9.2.2 外观配置对话框
+
+`IDD_APPEARANCE`（`工具 → 外观...`）包含三组下拉框：配色方案（`IDC_APP_SCHEME`，来自 `plex_theme_presets`）、终端字体（`IDC_APP_FONT`，通过 `EnumFontFamiliesExW` 枚举等宽字体并保证当前字体与 Consolas 存在）、字体大小 8–28（`IDC_APP_SIZE`）、光标形状（`IDC_APP_CURSOR`）。任一选项变更即调用 `App_ApplyAppearance()` 实时预览：更新 `g_theme`、遍历窗格调用 `term_apply_theme` 与 `renderer_set_font` 并重排重绘。点击“确定”写入 `settings.json`；点击“取消”或关闭对话框恢复打开前的配置并重新应用。
 
 ### 9.3 快捷键
 
@@ -458,7 +468,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 ### 9.8 标签页
 
-- 标题来源：连接时默认取 `profile.name`；远端通过 OSC 0/2 设置标题后由 `App_SetPaneTitle` 覆盖并置 `title_from_remote`；一个标签内有多个窗格时，标签标题跟随当前活动窗格。
+- 标题来源：连接时默认取 `profile.name`；远端通过 OSC 0/2 设置标题后由 `App_SetPaneTitle` 记录在窗格的 `remote_title`，但标签页始终优先使用会话名（仅在窗格没有关联档案时才使用远端标题）；一个标签内有多个窗格时，标签标题跟随当前活动窗格。标签栏绘制时统一格式化为 `"%d %ls"`（序号 + 标题）。
 - 关闭：标签栏 `X` 或 `Ctrl+W`/菜单/右键；若含活动连接弹确认框。
 - 新建空标签为“新会话”，终端区绘制未连接占位提示（提示可双击左侧会话或使用快速连接）。
 
@@ -471,7 +481,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 文件 | 路径 | 内容 |
 | --- | --- | --- |
 | `sessions.json` | `%APPDATA%\PlexShell\`（可用 `PLEXSHELL_DATA_DIR` 覆盖整个目录） | `version` + `profiles[]`（含 `password_enc`/`passphrase_enc`，仅在对应 `remember_*` 为真时写入非空值） |
-| `settings.json` | 同上 | `version`、`last_profile`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select`、`font_size`、`log_dir` |
+| `settings.json` | 同上 | `version`、`last_profile`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select`、`font_size`、`font_family`、`color_scheme`、`cursor_style`、`log_dir` |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts`（可用 `PLEXSHELL_KNOWN_HOSTS` 覆盖） | 每行 `host algo base64key`，非 22 端口 `[host]:port` |
 | 日志文件 | 默认 `%USERPROFILE%\Documents\PlexShell\Logs\`，可被全局 `log_dir` 或 Profile `log_dir` 覆盖 | `{安全化会话名}_{YYYYMMDD}_{HHMMSS}.{txt|html}`；同名冲突追加 `_1`、`_2`… |
 
@@ -543,16 +553,16 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 
 - 分屏仅支持二叉树嵌套，每个标签页叶子数上限 16，标签页总数上限 32，会话档案上限 256。
 - 不支持分离窗格拖动到新标签页、标签拖拽重排、窗口外拖拽。
-- 没有设置对话框（`font_size`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select` 目前通过 `settings.json` 修改；字号可用缩放快捷键调整）。
+- 设置界面目前仅覆盖外观（配色/字体/字号/光标形状），`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select` 仍通过 `settings.json` 修改；字号也可用缩放快捷键调整。
 - 仅支持 `password` / `publickey`（libssh2 内存私钥，支持 `.pub` 可选） / `keyboard-interactive` 三种认证；不支持 PuTTY `.ppk` 专用格式转换、智能卡、Kerberos/GSSAPI。
-- 终端画布未做光标闪烁、未支持自定义颜色主题、未支持选中文本后按键自动清除选区等细节。
+- 终端画布未做光标闪烁、未支持用户自定义配色（内置预设之外）与选中文本后按键自动清除选区等细节。
 - 键盘映射为内置固定规则，尚不支持自定义键映射或 Xshell 的 `.key` 映射文件。
 - 无窗口位置/大小记忆、无自动更新、无单实例限制、无命令行参数自动化。
 - 标签页关闭后不保留“最近关闭”恢复；启动时总是创建一个空标签页，不自动恢复上次会话。
 
 ### 12.2 第二阶段候选
 
-1. 设置界面（终端字号/字体/配色/滚动缓冲/粘贴行为/日志默认目录）与主题（至少 Light/Dark 与若干经典配色）。
+1. 完整设置界面（滚动缓冲/粘贴行为/日志默认目录）与用户自定义配色主题。
 2. 远程文件传输（SFTP 侧栏、拖拽上传下载）与 Zmodem。
 3. SSH 隧道/端口转发、跳板机、SOCKS/HTTP 代理、`ProxyCommand`。
 4. 更完整的键盘映射编辑器、Xshell 会话导入（`.xsh`/`.xcs`）。

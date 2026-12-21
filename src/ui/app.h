@@ -167,6 +167,8 @@ void App_PanesChanged(void);
 void App_OnSessionLog(Pane *p, bool active, const char *path, const char *err);
 void App_ApplyDpi(int dpi);
 void App_ZoomFont(int delta);
+void App_ApplyAppearance(void);
+void App_ShowAppearanceDialog(void);
 
 /* pane.c */
 bool pane_register_class(HINSTANCE inst);
@@ -203,15 +205,16 @@ int chrome_panel_width(void);
 void chrome_scroll_panel(App *app, int delta);
 
 /* render.c */
-Renderer *renderer_create(HWND hwnd, int font_pt, int dpi);
+Renderer *renderer_create(HWND hwnd, const char *family, int font_pt, int dpi);
 void renderer_destroy(Renderer *r);
 void renderer_get_cell(Renderer *r, float *cell_w, float *cell_h);
-void renderer_set_font(Renderer *r, int font_pt, int dpi);
+void renderer_set_font(Renderer *r, const char *family, int font_pt, int dpi);
 void renderer_paint(Pane *p);
 
 /* dialogs.c */
 void dialogs_show_session(HWND parent, int profile_index);
 void dialogs_show_quick(HWND parent);
+void dialogs_show_appearance(HWND parent);
 bool dialogs_ask_prompt(HWND parent, const wchar_t *title, const wchar_t *text, bool echo, wchar_t *out, size_t cap);
 bool dialogs_browse_key(HWND parent, wchar_t *path, size_t cap);
 bool dialogs_browse_folder(HWND parent, wchar_t *path, size_t cap);

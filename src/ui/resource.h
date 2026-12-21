@@ -21,6 +21,7 @@
 #define IDM_TOOLS_LOG             1030
 #define IDM_TOOLS_DISCONNECT      1031
 #define IDM_TOOLS_RECONNECT       1032
+#define IDM_TOOLS_APPEARANCE      1033
 
 #define IDM_TAB_NEW               1040
 #define IDM_TAB_CLOSE             1041
@@ -37,6 +38,7 @@
 #define IDD_PAGE_AUTH             204
 #define IDD_PAGE_TERM             205
 #define IDD_PAGE_LOG              206
+#define IDD_APPEARANCE            207
 
 /* Session dialog controls */
 #define IDC_NAME                  300
@@ -75,6 +77,13 @@
 /* Prompt dialog controls */
 #define IDC_PROMPT_TEXT           360
 #define IDC_PROMPT_EDIT           361
+
+/* Appearance dialog controls */
+#define IDC_APP_SCHEME            380
+#define IDC_APP_FONT              381
+#define IDC_APP_SIZE              382
+#define IDC_APP_CURSOR            383
+#define IDC_APP_PREVIEW           384
 
 /* Internal commands posted by the session manager panel */
 #define IDC_PANEL_DUPLICATE_INTERNAL 2000

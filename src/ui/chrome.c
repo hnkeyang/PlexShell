@@ -366,6 +366,15 @@ static int tabbar_arrow_w(void) {
     return MulDiv(18, g_app.dpi, 96);
 }
 
+/* Tab captions are shown as "<number> <session name>". */
+static void tab_display_title(int idx, wchar_t *buf, size_t cap) {
+    if (!buf || cap == 0) return;
+    Tab *tab = (idx >= 0 && idx < g_app.tab_count) ? g_app.tabs[idx] : NULL;
+    const wchar_t *title = (tab && tab->title[0]) ? tab->title : L"新会话";
+    _snwprintf(buf, cap, L"%d %ls", idx + 1, title);
+    buf[cap - 1] = 0;
+}
+
 static void tabbar_calc(HWND hwnd) {
     memset(&g_tabgeom, 0, sizeof g_tabgeom);
     memset(g_tabgeom.rc, 0, sizeof g_tabgeom.rc);
@@ -381,7 +390,9 @@ static void tabbar_calc(HWND hwnd) {
     int total = 0;
     for (int i = 0; i < g_app.tab_count; i++) {
         SIZE sz;
-        GetTextExtentPoint32W(dc, g_app.tabs[i]->title, (int)wcslen(g_app.tabs[i]->title), &sz);
+        wchar_t disp[300];
+        tab_display_title(i, disp, 300);
+        GetTextExtentPoint32W(dc, disp, (int)wcslen(disp), &sz);
         int w = sz.cx + 46;
         if (w < 108) w = 108;
         if (w > 210) w = 210;
@@ -477,7 +488,6 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             select_ui_font(dc, false, &f_old);
             for (int vi = 0; vi < g_tabgeom.visible_count; vi++) {
                 int i = g_tabgeom.vis_index[vi];
-                Tab *tab = g_app.tabs[i];
                 RECT rc = g_tabgeom.rc[i];
                 bool active = i == g_app.active_tab;
                 COLORREF bgc = active ? RGB(255, 255, 255) : (g_tab_hover == i ? CLR_TAB_HOVER : CLR_TAB_INACTIVE);
@@ -493,7 +503,9 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 HFONT of = (HFONT)SelectObject(dc, f ? f : (HFONT)GetStockObject(DEFAULT_GUI_FONT));
                 SetBkMode(dc, TRANSPARENT);
                 SetTextColor(dc, active ? RGB(20, 20, 20) : RGB(70, 70, 70));
-                DrawTextW(dc, tab->title, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+                wchar_t disp[300];
+                tab_display_title(i, disp, 300);
+                DrawTextW(dc, disp, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
                 SelectObject(dc, of);
                 /* Close glyph: two slanted lines. */
                 RECT cl = g_tabgeom.close_rc[i];

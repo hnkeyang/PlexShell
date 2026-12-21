@@ -1258,7 +1258,8 @@ Pane *pane_create(Tab *tab, HWND parent, int pane_id) {
         return NULL;
     }
     int font_pt = g_app.cfg ? g_app.cfg->font_size : 12;
-    p->renderer = renderer_create(p->hwnd, font_pt, p->dpi);
+    const char *font_family = g_app.cfg ? g_app.cfg->font_family : "Consolas";
+    p->renderer = renderer_create(p->hwnd, font_family, font_pt, p->dpi);
     renderer_get_cell(p->renderer, &p->cell_w, &p->cell_h);
     if (p->cell_w < 1.0f) p->cell_w = 8.0f;
     if (p->cell_h < 1.0f) p->cell_h = 16.0f;

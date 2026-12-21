@@ -831,12 +831,14 @@ static unsigned __stdcall worker_main(void *arg) {
             } else if (n == LIBSSH2_ERROR_EAGAIN) {
                 break;
             } else if (n == 0) {
-                if (libssh2_channel_eof(channel) == 1) {
-                    end_state = SS_DISCONNECTED;
-                    str_copy(end_text, sizeof end_text, "远端已关闭连接");
-                    goto loop_done;
-                }
-                break;
+                /* Non-blocking libssh2_channel_read() returns 0 once the remote
+                   sent EOF or closed the channel. Do not gate this on
+                   libssh2_channel_eof(): it masks EOF while any unread packet
+                   (for example EXTENDED_DATA/stderr) is still queued, which
+                   leaves the session stuck after the remote shell exits. */
+                end_state = SS_DISCONNECTED;
+                str_copy(end_text, sizeof end_text, "远端已关闭连接");
+                goto loop_done;
             } else {
                 if (!is_cancelled(s)) {
                     char *em = ssh_errmsg(ssh);
@@ -934,9 +936,18 @@ loop_done:
 
 cleanup:
     InterlockedExchange(&s->connected, 0);
+    if (end_text[0] == 0) str_copy(end_text, sizeof end_text, "已断开连接");
+    logger_stop(s->logger);
+    free(out.data);
+    sb_free(&tmp);
+    /* Notify the UI before the best-effort SSH teardown so a slow or
+       half-closed server can never leave the window stuck in "connected". */
+    set_state(s, end_state, end_text);
     if (ssh) {
+        /* Bound blocking libssh2 waits (default timeout 0 waits forever). */
+        libssh2_session_set_timeout(ssh, 500);
         libssh2_session_set_blocking(ssh, 1);
-        DWORD short_to = 800;
+        DWORD short_to = 500;
         SOCKET cs2 = current_sock(s);
         if (cs2 != INVALID_SOCKET) {
             setsockopt(cs2, SOL_SOCKET, SO_RCVTIMEO, (const char *)&short_to, sizeof short_to);
@@ -957,10 +968,5 @@ cleanup:
         publish_sock(s, INVALID_SOCKET);
         closesocket(sock);
     }
-    logger_stop(s->logger);
-    free(out.data);
-    sb_free(&tmp);
-    if (end_text[0] == 0) str_copy(end_text, sizeof end_text, "已断开连接");
-    set_state(s, end_state, end_text);
     return 0;
 }
