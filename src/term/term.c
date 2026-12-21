@@ -1,0 +1,666 @@
+#include "term/term.h"
+
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+#include <vterm.h>
+#include <vterm_keycodes.h>
+
+typedef struct {
+    PlexCell *cells;
+    int cols;
+    bool wrapped; /* best-effort: this line filled the width and likely soft-wraps into the next */
+} PlexLine;
+
+struct Term {
+    CRITICAL_SECTION cs;
+    VTerm *vt;
+    VTermScreen *screen;
+    VTermState *state;
+    int rows;
+    int cols;
+    int sb_cap;
+    PlexLine *sb;
+    int sb_start;
+    int sb_count;
+
+    int cursor_r;
+    int cursor_c;
+    bool cursor_visible;
+    int cursor_shape;
+    int mouse_mode;
+    bool alt_screen;
+
+    StrBuf title;
+    bool title_dirty;
+    StrBuf outbuf;
+    bool bell;
+};
+
+static uint32_t vcol_to_rgb(Term *t, const VTermColor *c, bool is_fg) {
+    if (VTERM_COLOR_IS_DEFAULT_FG(c)) return PLEX_COLOR_DEFAULT;
+    if (VTERM_COLOR_IS_DEFAULT_BG(c)) return PLEX_COLOR_DEFAULT;
+    if (c->type & VTERM_COLOR_DEFAULT_MASK) {
+        return PLEX_COLOR_DEFAULT;
+    }
+    VTermColor copy = *c;
+    vterm_screen_convert_color_to_rgb(t->screen, &copy);
+    if (!(copy.type & VTERM_COLOR_TYPE_MASK)) {
+        return ((uint32_t)copy.rgb.red << 16) | ((uint32_t)copy.rgb.green << 8) | (uint32_t)copy.rgb.blue;
+    }
+    /* Conversion failed: fall back to the palette. */
+    if (VTERM_COLOR_IS_INDEXED(&copy)) return plex_xterm256(copy.indexed.idx);
+    (void)is_fg;
+    return PLEX_COLOR_DEFAULT;
+}
+
+static void vcell_to_plex(Term *t, const VTermScreenCell *src, PlexCell *dst) {
+    memset(dst, 0, sizeof *dst);
+    uint16_t flags = 0;
+    if (src->attrs.bold) flags |= PLEX_ATTR_BOLD;
+    if (src->attrs.italic) flags |= PLEX_ATTR_ITALIC;
+    if (src->attrs.underline) flags |= PLEX_ATTR_UNDERLINE;
+    if (src->attrs.blink) flags |= PLEX_ATTR_BLINK;
+    if (src->attrs.reverse) flags |= PLEX_ATTR_REVERSE;
+    if (src->attrs.strike) flags |= PLEX_ATTR_STRIKE;
+    if (src->attrs.conceal) flags |= PLEX_ATTR_CONCEAL;
+
+    dst->fg = vcol_to_rgb(t, &src->fg, true);
+    dst->bg = vcol_to_rgb(t, &src->bg, false);
+    dst->flags = flags;
+
+    /* libvterm marks the trailing half of a wide glyph with a (uint32_t)-1 sentinel
+       (and width 1). Normalize it to width 0 so the rest of the code can skip it. */
+    if (src->width <= 0 || src->chars[0] == 0xFFFFFFFFu) {
+        dst->ch = 0;
+        dst->width = 0;
+        return;
+    }
+    uint32_t cp = src->chars[0];
+    if (cp == 0) cp = ' ';
+    /* Zero-width combining marks: libvterm keeps them in chars[1..]; phase 1 draws the base only. */
+    dst->ch = cp;
+    dst->width = src->width >= 2 ? 2 : 1;
+    if (dst->width == 2) {
+        dst->fg = dst->fg;
+    }
+}
+
+static PlexLine *sb_at(Term *t, int index) {
+    if (index < 0 || index >= t->sb_count) return NULL;
+    return &t->sb[(t->sb_start + index) % t->sb_cap];
+}
+
+static void sb_clear_all(Term *t) {
+    for (int i = 0; i < t->sb_count; i++) {
+        PlexLine *l = sb_at(t, i);
+        free(l->cells);
+        l->cells = NULL;
+    }
+    t->sb_start = 0;
+    t->sb_count = 0;
+}
+
+static int cb_damage(VTermRect rect, void *user) {
+    (void)rect;
+    (void)user;
+    return 1;
+}
+
+static int cb_movecursor(VTermPos pos, VTermPos oldpos, int visible, void *user) {
+    (void)oldpos;
+    Term *t = (Term *)user;
+    t->cursor_r = pos.row;
+    t->cursor_c = pos.col;
+    t->cursor_visible = visible != 0;
+    return 1;
+}
+
+static int cb_settermprop(VTermProp prop, VTermValue *val, void *user) {
+    Term *t = (Term *)user;
+    switch (prop) {
+        case VTERM_PROP_CURSORVISIBLE:
+            t->cursor_visible = val->boolean != 0;
+            break;
+        case VTERM_PROP_ALTSCREEN:
+            t->alt_screen = val->boolean != 0;
+            break;
+        case VTERM_PROP_CURSORSHAPE:
+            t->cursor_shape = val->number;
+            break;
+        case VTERM_PROP_MOUSE:
+            t->mouse_mode = val->number;
+            break;
+        case VTERM_PROP_TITLE:
+            if (val->string.str) {
+                if (val->string.initial) sb_clear(&t->title);
+                sb_append(&t->title, val->string.str, val->string.len);
+                if (val->string.final) t->title_dirty = true;
+            }
+            break;
+        default:
+            break;
+    }
+    return 1;
+}
+
+static int cb_bell(void *user) {
+    Term *t = (Term *)user;
+    t->bell = true;
+    return 1;
+}
+
+static int cb_sb_pushline(int cols, const VTermScreenCell *cells, void *user) {
+    Term *t = (Term *)user;
+    if (cols <= 0 || !cells) return 1;
+    if (t->sb_cap <= 0) return 1;
+    PlexLine nl;
+    nl.cols = cols;
+    nl.cells = xcalloc((size_t)cols, sizeof(PlexCell));
+    for (int i = 0; i < cols; i++) vcell_to_plex(t, &cells[i], &nl.cells[i]);
+    /* Guess soft wrap: the last column carries a visible glyph. */
+    const VTermScreenCell *last = &cells[cols - 1];
+    nl.wrapped = last->width > 0 && last->chars[0] != 0 && last->chars[0] != ' ' && last->chars[0] != 0xFFFFFFFFu;
+    if (t->sb_count == t->sb_cap) {
+        PlexLine *old = sb_at(t, 0);
+        free(old->cells);
+        *old = nl;
+        t->sb_start = (t->sb_start + 1) % t->sb_cap;
+    } else {
+        t->sb[(t->sb_start + t->sb_count) % t->sb_cap] = nl;
+        t->sb_count++;
+    }
+    return 1;
+}
+
+static int cb_sb_popline(int cols, VTermScreenCell *cells, void *user) {
+    (void)cols;
+    (void)cells;
+    (void)user;
+    return 0;
+}
+
+static int cb_sb_clear(void *user) {
+    (void)user;
+    return 1;
+}
+
+static int cb_resize(int rows, int cols, void *user) {
+    (void)rows;
+    (void)cols;
+    (void)user;
+    return 1;
+}
+
+static void on_output(const char *s, size_t len, void *user) {
+    Term *t = (Term *)user;
+    sb_append(&t->outbuf, s, len);
+}
+
+Term *term_create(int rows, int cols, int scrollback_lines) {
+    if (rows < 2) rows = 2;
+    if (cols < 2) cols = 2;
+    if (scrollback_lines < 0) scrollback_lines = 0;
+    if (scrollback_lines > 50000) scrollback_lines = 50000;
+    Term *t = xcalloc(1, sizeof *t);
+    InitializeCriticalSection(&t->cs);
+    sb_init(&t->title);
+    sb_init(&t->outbuf);
+    t->rows = rows;
+    t->cols = cols;
+    t->sb_cap = scrollback_lines;
+    if (t->sb_cap > 0) t->sb = xcalloc((size_t)t->sb_cap, sizeof(PlexLine));
+    t->cursor_visible = true;
+    t->cursor_shape = VTERM_PROP_CURSORSHAPE_BLOCK;
+
+    t->vt = vterm_new(rows, cols);
+    if (!t->vt) abort();
+    vterm_set_utf8(t->vt, 1);
+    vterm_output_set_callback(t->vt, on_output, t);
+    t->screen = vterm_obtain_screen(t->vt);
+    t->state = vterm_obtain_state(t->vt);
+    static const VTermScreenCallbacks cb = {
+        .damage = cb_damage,
+        .moverect = NULL,
+        .movecursor = cb_movecursor,
+        .settermprop = cb_settermprop,
+        .bell = cb_bell,
+        .resize = cb_resize,
+        .sb_pushline = cb_sb_pushline,
+        .sb_popline = cb_sb_popline,
+        .sb_clear = cb_sb_clear,
+    };
+    vterm_screen_set_callbacks(t->screen, &cb, t);
+    vterm_screen_enable_altscreen(t->screen, 1);
+    vterm_screen_enable_reflow(t->screen, true);
+    vterm_screen_set_damage_merge(t->screen, VTERM_DAMAGE_SCROLL);
+    vterm_screen_reset(t->screen, 1);
+    /* Align libvterm's 256-color palette and defaults with our theme / logger palette. */
+    for (int i = 0; i < 256; i++) {
+        uint32_t c = plex_xterm256((uint32_t)i);
+        VTermColor vc;
+        vterm_color_rgb(&vc, (uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c);
+        vterm_state_set_palette_color(t->state, i, &vc);
+    }
+    VTermColor dfg, dbg;
+    vterm_color_rgb(&dfg, (PLEX_THEME_FG >> 16) & 0xFF, (PLEX_THEME_FG >> 8) & 0xFF, PLEX_THEME_FG & 0xFF);
+    vterm_color_rgb(&dbg, (PLEX_THEME_BG >> 16) & 0xFF, (PLEX_THEME_BG >> 8) & 0xFF, PLEX_THEME_BG & 0xFF);
+    vterm_screen_set_default_colors(t->screen, &dfg, &dbg);
+    return t;
+}
+
+void term_destroy(Term *t) {
+    if (!t) return;
+    sb_clear_all(t);
+    free(t->sb);
+    if (t->vt) vterm_free(t->vt);
+    sb_free(&t->title);
+    sb_free(&t->outbuf);
+    DeleteCriticalSection(&t->cs);
+    free(t);
+}
+
+void term_feed(Term *t, const char *data, size_t len) {
+    if (!t || !data || !len) return;
+    EnterCriticalSection(&t->cs);
+    size_t off = 0;
+    while (off < len) {
+        size_t chunk = len - off;
+        if (chunk > 65536) chunk = 65536;
+        vterm_input_write(t->vt, data + off, chunk);
+        vterm_screen_flush_damage(t->screen);
+        off += chunk;
+    }
+    LeaveCriticalSection(&t->cs);
+}
+
+void term_resize(Term *t, int rows, int cols) {
+    if (!t) return;
+    if (rows < 2) rows = 2;
+    if (cols < 2) cols = 2;
+    EnterCriticalSection(&t->cs);
+    if (rows != t->rows || cols != t->cols) {
+        t->rows = rows;
+        t->cols = cols;
+        vterm_set_size(t->vt, rows, cols);
+        vterm_screen_flush_damage(t->screen);
+        /* Cursor coordinates can be clamped by the resize. */
+        VTermPos pos;
+        vterm_state_get_cursorpos(t->state, &pos);
+        t->cursor_r = pos.row;
+        t->cursor_c = pos.col;
+    }
+    LeaveCriticalSection(&t->cs);
+}
+
+void term_get_size(Term *t, int *rows, int *cols) {
+    if (!t) {
+        if (rows) *rows = 0;
+        if (cols) *cols = 0;
+        return;
+    }
+    EnterCriticalSection(&t->cs);
+    if (rows) *rows = t->rows;
+    if (cols) *cols = t->cols;
+    LeaveCriticalSection(&t->cs);
+}
+
+void term_frame_init(PlexFrame *f) {
+    memset(f, 0, sizeof *f);
+}
+
+void term_frame_free(PlexFrame *f) {
+    free(f->cells);
+    free(f->wrapped);
+    memset(f, 0, sizeof *f);
+}
+
+static void ensure_frame(PlexFrame *f, int rows, int cols) {
+    int need = rows * cols;
+    if (need > f->cells_cap) {
+        f->cells = xrealloc(f->cells, (size_t)need * sizeof(PlexCell));
+        f->cells_cap = need;
+    }
+    if (rows > f->wrapped_cap) {
+        f->wrapped = xrealloc(f->wrapped, (size_t)rows);
+        f->wrapped_cap = rows;
+    }
+}
+
+/* Unified virtual line access for the live (non-scrolled) view. */
+static bool line_is_continuation_locked(Term *t, int sb_disp, int abs_line) {
+    if (abs_line <= 0) return false;
+    if (t->alt_screen) {
+        if (abs_line >= t->rows) return false;
+        const VTermLineInfo *li = vterm_state_get_lineinfo(t->state, abs_line);
+        return li && li->continuation;
+    }
+    if (abs_line < sb_disp) {
+        PlexLine *prev = sb_at(t, abs_line - 1);
+        return prev && prev->wrapped;
+    }
+    int row = abs_line - sb_disp;
+    if (row < 0 || row >= t->rows) return false;
+    if (row == 0 && abs_line == sb_disp && sb_disp > 0) {
+        PlexLine *prev = sb_at(t, sb_disp - 1);
+        if (prev && prev->wrapped) return true;
+    }
+    const VTermLineInfo *li = vterm_state_get_lineinfo(t->state, row);
+    return li && li->continuation;
+}
+
+void term_snapshot(Term *t, int scroll_offset, PlexFrame *f) {
+    if (!t || !f) return;
+    EnterCriticalSection(&t->cs);
+    int rows = t->rows;
+    int cols = t->cols;
+    ensure_frame(f, rows, cols);
+    bool alt = t->alt_screen;
+    int sb_disp = alt ? 0 : t->sb_count;
+    int total = sb_disp + rows;
+    if (scroll_offset < 0) scroll_offset = 0;
+    if (scroll_offset > sb_disp) scroll_offset = sb_disp;
+    int top = total - rows - scroll_offset;
+
+    PlexCell blank;
+    memset(&blank, 0, sizeof blank);
+    blank.ch = ' ';
+    blank.fg = PLEX_COLOR_DEFAULT;
+    blank.bg = PLEX_COLOR_DEFAULT;
+    blank.width = 1;
+
+    for (int r = 0; r < rows; r++) {
+        int abs = top + r;
+        PlexCell *dst = &f->cells[r * cols];
+        for (int c = 0; c < cols; c++) dst[c] = blank;
+        f->wrapped[r] = line_is_continuation_locked(t, sb_disp, abs) ? 1 : 0;
+        if (!alt && abs < sb_disp) {
+            PlexLine *l = sb_at(t, abs);
+            if (l) {
+                int n = l->cols < cols ? l->cols : cols;
+                memcpy(dst, l->cells, (size_t)n * sizeof(PlexCell));
+            }
+        } else {
+            int row = abs - sb_disp;
+            if (row >= 0 && row < rows) {
+                for (int c = 0; c < cols; c++) {
+                    VTermPos pos = {row, c};
+                    VTermScreenCell vc;
+                    memset(&vc, 0, sizeof vc);
+                    if (vterm_screen_get_cell(t->screen, pos, &vc)) {
+                        vcell_to_plex(t, &vc, &dst[c]);
+                    }
+                }
+            }
+        }
+    }
+
+    bool cursor_visible = t->cursor_visible;
+    VTermPos cpos = {t->cursor_r, t->cursor_c};
+    vterm_state_get_cursorpos(t->state, &cpos);
+    int live_cur_r = cpos.row;
+    int live_cur_c = cpos.col;
+
+    f->rows = rows;
+    f->cols = cols;
+    f->sb_count = sb_disp;
+    f->total_lines = total;
+    f->view_top = top;
+    f->scroll_offset = scroll_offset;
+    f->alt_screen = alt;
+    f->cursor_col = live_cur_c;
+    f->cursor_visible = cursor_visible;
+    f->cursor_shape = t->cursor_shape;
+    f->mouse_mode = t->mouse_mode;
+
+    int cursor_abs = sb_disp + live_cur_r;
+    int cr = cursor_abs - top;
+    if (cursor_visible && !alt && scroll_offset != 0) {
+        f->cursor_visible = false;
+        f->cursor_row = live_cur_r;
+    } else {
+        f->cursor_row = alt ? live_cur_r : cr;
+        if (cursor_visible && (f->cursor_row < 0 || f->cursor_row >= rows || live_cur_c >= cols)) {
+            f->cursor_visible = false;
+        }
+    }
+    LeaveCriticalSection(&t->cs);
+}
+
+void term_drain_output(Term *t, StrBuf *out) {
+    if (!t || !out) return;
+    EnterCriticalSection(&t->cs);
+    if (t->outbuf.len) {
+        sb_append(out, t->outbuf.data, t->outbuf.len);
+        sb_clear(&t->outbuf);
+    }
+    LeaveCriticalSection(&t->cs);
+}
+
+void term_encode_paste_marker(Term *t, bool start, StrBuf *out) {
+    if (!t || !out) return;
+    EnterCriticalSection(&t->cs);
+    if (start) vterm_keyboard_start_paste(t->vt);
+    else vterm_keyboard_end_paste(t->vt);
+    if (t->outbuf.len) {
+        sb_append(out, t->outbuf.data, t->outbuf.len);
+        sb_clear(&t->outbuf);
+    }
+    LeaveCriticalSection(&t->cs);
+}
+
+void term_encode_key(Term *t, int vterm_key, int mods, StrBuf *out) {
+    if (!t || !out) return;
+    EnterCriticalSection(&t->cs);
+    vterm_keyboard_key(t->vt, (VTermKey)vterm_key, (VTermModifier)mods);
+    if (t->outbuf.len) {
+        sb_append(out, t->outbuf.data, t->outbuf.len);
+        sb_clear(&t->outbuf);
+    }
+    LeaveCriticalSection(&t->cs);
+}
+
+void term_encode_unichar(Term *t, uint32_t cp, int mods, StrBuf *out) {
+    if (!t || !out) return;
+    EnterCriticalSection(&t->cs);
+    vterm_keyboard_unichar(t->vt, cp, (VTermModifier)mods);
+    if (t->outbuf.len) {
+        sb_append(out, t->outbuf.data, t->outbuf.len);
+        sb_clear(&t->outbuf);
+    }
+    LeaveCriticalSection(&t->cs);
+}
+
+bool term_take_title(Term *t, char *out, size_t cap) {
+    if (!t) return false;
+    EnterCriticalSection(&t->cs);
+    bool changed = t->title_dirty;
+    if (changed) {
+        t->title_dirty = false;
+        if (out && cap) {
+            str_copy(out, cap, t->title.data ? t->title.data : "");
+            utf8_sanitize(out);
+        }
+    }
+    LeaveCriticalSection(&t->cs);
+    return changed;
+}
+
+bool term_take_bell(Term *t) {
+    if (!t) return false;
+    EnterCriticalSection(&t->cs);
+    bool b = t->bell;
+    t->bell = false;
+    LeaveCriticalSection(&t->cs);
+    return b;
+}
+
+int term_mouse_mode(Term *t) {
+    int m;
+    EnterCriticalSection(&t->cs);
+    m = t->mouse_mode;
+    LeaveCriticalSection(&t->cs);
+    return m;
+}
+
+void term_mouse_move(Term *t, int row, int col, int mods, StrBuf *out) {
+    if (!t) return;
+    EnterCriticalSection(&t->cs);
+    vterm_mouse_move(t->vt, row, col, (VTermModifier)mods);
+    if (out && t->outbuf.len) {
+        sb_append(out, t->outbuf.data, t->outbuf.len);
+        sb_clear(&t->outbuf);
+    }
+    LeaveCriticalSection(&t->cs);
+}
+
+void term_mouse_button(Term *t, int button, bool pressed, int mods, StrBuf *out) {
+    if (!t || !out) return;
+    EnterCriticalSection(&t->cs);
+    vterm_mouse_button(t->vt, button, pressed, (VTermModifier)mods);
+    if (t->outbuf.len) {
+        sb_append(out, t->outbuf.data, t->outbuf.len);
+        sb_clear(&t->outbuf);
+    }
+    LeaveCriticalSection(&t->cs);
+}
+
+/* ---------- copy / selection ---------- */
+
+static int line_cells_locked(Term *t, int line_count_unused, int abs_line, int sb_disp, PlexCell *scratch,
+                             int scratch_cap, int *out_cols) {
+    (void)line_count_unused;
+    if (t->alt_screen) {
+        if (abs_line < 0 || abs_line >= t->rows) return 0;
+        *out_cols = t->cols;
+        for (int c = 0; c < t->cols && c < scratch_cap; c++) {
+            VTermPos pos = {abs_line, c};
+            VTermScreenCell vc;
+            memset(&vc, 0, sizeof vc);
+            vterm_screen_get_cell(t->screen, pos, &vc);
+            vcell_to_plex(t, &vc, &scratch[c]);
+        }
+        return 1;
+    }
+    if (abs_line < sb_disp) {
+        PlexLine *l = sb_at(t, abs_line);
+        if (!l) return 0;
+        int n = l->cols < scratch_cap ? l->cols : scratch_cap;
+        memcpy(scratch, l->cells, (size_t)n * sizeof(PlexCell));
+        *out_cols = n;
+        return 1;
+    }
+    int row = abs_line - sb_disp;
+    if (row < 0 || row >= t->rows) return 0;
+    *out_cols = t->cols;
+    for (int c = 0; c < t->cols && c < scratch_cap; c++) {
+        VTermPos pos = {row, c};
+        VTermScreenCell vc;
+        memset(&vc, 0, sizeof vc);
+        vterm_screen_get_cell(t->screen, pos, &vc);
+        vcell_to_plex(t, &vc, &scratch[c]);
+    }
+    return 1;
+}
+
+static void append_cell_utf8(StrBuf *sb, uint32_t cp) {
+    char tmp[4];
+    int n = utf8_encode(cp ? cp : ' ', tmp);
+    sb_append(sb, tmp, (size_t)n);
+}
+
+static void rstrip_spaces(StrBuf *sb) {
+    while (sb->len > 0 && sb->data[sb->len - 1] == ' ') sb->data[--sb->len] = 0;
+}
+
+void term_copy_range(Term *t, int abs_start, int start_col, int abs_end, int end_col, StrBuf *out) {
+    if (!t || !out) return;
+    EnterCriticalSection(&t->cs);
+    int sb_disp = t->alt_screen ? 0 : t->sb_count;
+    int total = sb_disp + t->rows;
+    if (abs_end < abs_start || (abs_end == abs_start && end_col < start_col)) {
+        int tl = abs_start, tc = start_col;
+        abs_start = abs_end;
+        start_col = end_col;
+        abs_end = tl;
+        end_col = tc;
+    }
+    if (abs_start < 0) abs_start = 0;
+    if (abs_end >= total) abs_end = total - 1;
+    if (abs_start > abs_end) {
+        LeaveCriticalSection(&t->cs);
+        return;
+    }
+    int scratch_cap = t->cols > 0 ? t->cols : 1;
+    PlexCell *scratch = xmalloc((size_t)scratch_cap * sizeof(PlexCell));
+    StrBuf seg;
+    sb_init(&seg);
+    for (int line = abs_start; line <= abs_end; line++) {
+        int cols = 0;
+        if (!line_cells_locked(t, total, line, sb_disp, scratch, scratch_cap, &cols)) {
+            seg.len = 0;
+            continue;
+        }
+        int c0 = line == abs_start ? (start_col < 0 ? 0 : start_col) : 0;
+        int c1 = line == abs_end ? (end_col >= cols ? cols - 1 : end_col) : cols - 1;
+        if (c0 > cols - 1) c0 = cols - 1;
+        if (c1 < c0) c1 = c0;
+        seg.len = 0;
+        for (int c = c0; c <= c1 && c < cols; c++) {
+            PlexCell *cell = &scratch[c];
+            if (cell->width == 0) continue;
+            append_cell_utf8(&seg, cell->ch);
+            if (cell->width == 2 && c + 1 <= c1) c++; /* consume the continuation column */
+            else if (cell->width == 2) {
+                /* The selection ended on the first half of a wide char; keep the char. */
+            }
+        }
+        bool next_cont = (line < abs_end) && line_is_continuation_locked(t, sb_disp, line + 1);
+        if (!next_cont) rstrip_spaces(&seg);
+        sb_append(out, seg.data ? seg.data : "", seg.len);
+        if (line < abs_end && !next_cont) sb_append_str(out, "\r\n");
+    }
+    sb_free(&seg);
+    free(scratch);
+    LeaveCriticalSection(&t->cs);
+}
+
+static bool word_char(uint32_t cp) {
+    if (cp >= 0x80) return true;
+    if (cp == ' ' || cp == '\t' || cp == 0) return false;
+    return isalnum((int)cp) || cp == '_' || cp == '-' || cp == '.' || cp == '/' || cp == ':' || cp == '@' ||
+           cp == '%' || cp == '+' || cp == '~' || cp == '=' || cp == '?' || cp == '&' || cp == '#' || cp == ',';
+}
+
+bool term_select_word(Term *t, int abs_line, int col, int *sline, int *scol, int *eline, int *ecol) {
+    if (!t || !sline || !scol || !eline || !ecol) return false;
+    EnterCriticalSection(&t->cs);
+    int sb_disp = t->alt_screen ? 0 : t->sb_count;
+    int total = sb_disp + t->rows;
+    if (abs_line < 0 || abs_line >= total || col < 0 || col >= t->cols) {
+        LeaveCriticalSection(&t->cs);
+        return false;
+    }
+    PlexCell *scratch = xmalloc((size_t)t->cols * sizeof(PlexCell));
+    int cols = 0;
+    if (!line_cells_locked(t, total, abs_line, sb_disp, scratch, t->cols, &cols)) {
+        free(scratch);
+        LeaveCriticalSection(&t->cs);
+        return false;
+    }
+    int s = col, e = col;
+    if (!word_char(scratch[col].ch)) {
+        while (s > 0 && scratch[s - 1].ch == scratch[col].ch) s--;
+        while (e < cols - 1 && scratch[e + 1].ch == scratch[col].ch) e++;
+    } else {
+        while (s > 0 && word_char(scratch[s - 1].ch)) s--;
+        while (e < cols - 1 && word_char(scratch[e + 1].ch)) e++;
+    }
+    *sline = abs_line;
+    *scol = s;
+    *eline = abs_line;
+    *ecol = e;
+    free(scratch);
+    LeaveCriticalSection(&t->cs);
+    return true;
+}

@@ -1,0 +1,67 @@
+#ifndef PLEX_TERM_H
+#define PLEX_TERM_H
+
+#include "core/util.h"
+#include "core/style.h"
+
+typedef struct {
+    uint32_t ch;
+    uint32_t fg;
+    uint32_t bg;
+    uint16_t flags;
+    uint8_t width; /* 0 = continuation cell of a wide char, 1 = normal, 2 = wide base */
+    uint8_t reserved;
+} PlexCell;
+
+typedef struct {
+    int rows;
+    int cols;
+    int sb_count;       /* scrollback lines visible in this frame (0 in alt screen) */
+    int total_lines;    /* sb_count + rows */
+    int view_top;       /* unified absolute index of first displayed line */
+    int scroll_offset;
+    PlexCell *cells;    /* rows * cols */
+    int cells_cap;
+    uint8_t *wrapped;   /* rows entries: 1 if row continues the previous physical line */
+    int wrapped_cap;
+    int cursor_row;
+    int cursor_col;
+    bool cursor_visible;
+    int cursor_shape;
+    int mouse_mode;
+    bool alt_screen;
+} PlexFrame;
+
+typedef struct Term Term;
+
+Term *term_create(int rows, int cols, int scrollback_lines);
+void term_destroy(Term *t);
+
+void term_feed(Term *t, const char *data, size_t len);
+void term_resize(Term *t, int rows, int cols);
+void term_get_size(Term *t, int *rows, int *cols);
+
+void term_frame_init(PlexFrame *f);
+void term_frame_free(PlexFrame *f);
+void term_snapshot(Term *t, int scroll_offset, PlexFrame *f);
+
+/* Appends terminal-generated replies (DA, focus, etc.) to out. */
+void term_drain_output(Term *t, StrBuf *out);
+void term_encode_paste_marker(Term *t, bool start, StrBuf *out);
+void term_encode_key(Term *t, int vterm_key, int mods, StrBuf *out);
+void term_encode_unichar(Term *t, uint32_t cp, int mods, StrBuf *out);
+
+/* Returns true and fills title when the title changed since the last call. */
+bool term_take_title(Term *t, char *out, size_t cap);
+bool term_take_bell(Term *t);
+
+/* Copy a range in unified absolute coordinates. Returns UTF-8 with CRLF between lines. */
+void term_copy_range(Term *t, int abs_start, int start_col, int abs_end, int end_col, StrBuf *out);
+bool term_select_word(Term *t, int abs_line, int col, int *sline, int *scol, int *eline, int *ecol);
+
+/* Mouse reporting via libvterm (only when remote enabled it). */
+void term_mouse_move(Term *t, int row, int col, int mods, StrBuf *out);
+void term_mouse_button(Term *t, int button, bool pressed, int mods, StrBuf *out);
+int term_mouse_mode(Term *t);
+
+#endif

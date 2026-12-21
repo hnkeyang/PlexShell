@@ -1,0 +1,121 @@
+#ifndef PLEX_RESOURCE_H
+#define PLEX_RESOURCE_H
+
+/* Commands */
+#define IDM_FILE_NEW_SESSION      1001
+#define IDM_FILE_QUICK_CONNECT    1002
+#define IDM_FILE_EXIT             1003
+
+#define IDM_EDIT_COPY             1010
+#define IDM_EDIT_PASTE            1011
+#define IDM_EDIT_SELECT_ALL       1012
+
+#define IDM_VIEW_PANEL            1020
+#define IDM_VIEW_TOOLBAR          1021
+#define IDM_VIEW_TABBAR           1022
+#define IDM_VIEW_STATUSBAR        1023
+#define IDM_VIEW_SPLIT_H          1024
+#define IDM_VIEW_SPLIT_V          1025
+#define IDM_VIEW_CLOSE_PANE       1026
+
+#define IDM_TOOLS_LOG             1030
+#define IDM_TOOLS_DISCONNECT      1031
+#define IDM_TOOLS_RECONNECT       1032
+
+#define IDM_TAB_NEW               1040
+#define IDM_TAB_CLOSE             1041
+#define IDM_TAB_NEXT              1042
+#define IDM_TAB_PREV              1043
+
+#define IDM_HELP_ABOUT            1050
+
+/* Dialogs */
+#define IDD_SESSION               200
+#define IDD_QUICK                 201
+#define IDD_PROMPT                202
+
+/* Session dialog controls */
+#define IDC_NAME                  300
+#define IDC_FOLDER                301
+#define IDC_HOST                  302
+#define IDC_PORT                  303
+#define IDC_USER                  304
+#define IDC_AUTH                  305
+#define IDC_PASSWORD              306
+#define IDC_REMEMBER              307
+#define IDC_KEYFILE               308
+#define IDC_BROWSE_KEY            309
+#define IDC_PASSPHRASE            310
+#define IDC_REMEMBER_PASS         311
+#define IDC_LOG_AUTO              312
+#define IDC_LOGFMT                313
+#define IDC_LOG_TS                314
+#define IDC_LOGDIR                315
+#define IDC_BROWSE_LOG            316
+#define IDC_STATIC_AUTH_HINT      317
+
+/* Quick connect dialog controls */
+#define IDC_Q_HOST                340
+#define IDC_Q_PORT                341
+#define IDC_Q_USER                342
+#define IDC_Q_AUTH                343
+#define IDC_Q_PASSWORD            344
+#define IDC_Q_REMEMBER            345
+#define IDC_Q_SAVE                346
+#define IDC_Q_NAME                347
+
+/* Prompt dialog controls */
+#define IDC_PROMPT_TEXT           360
+#define IDC_PROMPT_EDIT           361
+
+/* Internal commands posted by the session manager panel */
+#define IDC_PANEL_DUPLICATE_INTERNAL 2000
+#define IDC_PANEL_DELETE_INTERNAL    2001
+
+#ifndef WS_POPUP
+#define WS_POPUP                  0x80000000L
+#endif
+#ifndef WS_CHILD
+#define WS_CHILD                  0x40000000L
+#endif
+#ifndef WS_CAPTION
+#define WS_CAPTION                0x00C00000L
+#endif
+#ifndef WS_SYSMENU
+#define WS_SYSMENU                0x00080000L
+#endif
+#ifndef WS_TABSTOP
+#define WS_TABSTOP                0x00010000L
+#endif
+#ifndef WS_VSCROLL
+#define WS_VSCROLL                0x00200000L
+#endif
+#ifndef DS_MODALFRAME
+#define DS_MODALFRAME             0x80L
+#endif
+#ifndef ES_AUTOHSCROLL
+#define ES_AUTOHSCROLL            0x80L
+#endif
+#ifndef ES_PASSWORD
+#define ES_PASSWORD               0x20L
+#endif
+#ifndef ES_NUMBER
+#define ES_NUMBER                 0x2000L
+#endif
+#ifndef IDOK
+#define IDOK                      1
+#endif
+#ifndef IDCANCEL
+#define IDCANCEL                  2
+#endif
+#ifndef CBS_DROPDOWNLIST
+#define CBS_DROPDOWNLIST          0x0003L
+#endif
+#ifndef BS_AUTOCHECKBOX
+#define BS_AUTOCHECKBOX           0x00000003L
+#endif
+#ifndef BS_DEFPUSHBUTTON
+#define BS_DEFPUSHBUTTON          0x00000001L
+#endif
+
+#endif

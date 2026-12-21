@@ -1,0 +1,83 @@
+#include "resource.h"
+
+1 24 "resources.manifest"
+LANGUAGE 4, 2
+
+IDD_SESSION DIALOGEX 0, 0, 240, 362
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "会话属性"
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    GROUPBOX        "连接", -1, 7, 7, 226, 112
+    LTEXT           "名称:", -1, 14, 23, 34, 9
+    EDITTEXT        IDC_NAME, 52, 20, 174, 13, ES_AUTOHSCROLL
+    LTEXT           "文件夹:", -1, 14, 43, 34, 9
+    EDITTEXT        IDC_FOLDER, 52, 40, 174, 13, ES_AUTOHSCROLL
+    LTEXT           "主机:", -1, 14, 63, 34, 9
+    EDITTEXT        IDC_HOST, 52, 60, 120, 13, ES_AUTOHSCROLL
+    LTEXT           "端口:", -1, 177, 63, 22, 9
+    EDITTEXT        IDC_PORT, 202, 60, 24, 13, ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "用户名:", -1, 14, 83, 34, 9
+    EDITTEXT        IDC_USER, 52, 80, 174, 13, ES_AUTOHSCROLL
+
+    GROUPBOX        "认证", -1, 7, 123, 226, 128
+    LTEXT           "认证方式:", -1, 14, 138, 42, 9
+    COMBOBOX        IDC_AUTH, 58, 135, 168, 58, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "密码:", -1, 14, 158, 34, 9
+    EDITTEXT        IDC_PASSWORD, 58, 155, 168, 13, ES_PASSWORD | ES_AUTOHSCROLL
+    CONTROL         "记住密码（DPAPI 加密保存）", IDC_REMEMBER, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 58, 172, 168, 10
+    LTEXT           "私钥文件:", -1, 14, 190, 42, 9
+    EDITTEXT        IDC_KEYFILE, 58, 187, 128, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "浏览...", IDC_BROWSE_KEY, 190, 187, 36, 13
+    LTEXT           "私钥口令:", -1, 14, 208, 42, 9
+    EDITTEXT        IDC_PASSPHRASE, 58, 205, 110, 13, ES_PASSWORD | ES_AUTOHSCROLL
+    CONTROL         "记住", IDC_REMEMBER_PASS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 173, 207, 48, 10
+    LTEXT           "密码用于密码认证；私钥与口令用于公钥认证；键盘交互在连接时逐项询问。", IDC_STATIC_AUTH_HINT, 14, 225, 212, 20
+
+    GROUPBOX        "日志", -1, 7, 255, 226, 72
+    CONTROL         "连接后自动记录日志", IDC_LOG_AUTO, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 14, 267, 100, 10
+    LTEXT           "格式:", -1, 122, 269, 22, 9
+    COMBOBOX        IDC_LOGFMT, 146, 266, 54, 50, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    CONTROL         "日志包含时间戳", IDC_LOG_TS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 14, 284, 90, 10
+    LTEXT           "日志目录:", -1, 14, 303, 42, 9
+    EDITTEXT        IDC_LOGDIR, 58, 300, 128, 13, ES_AUTOHSCROLL
+    PUSHBUTTON      "浏览...", IDC_BROWSE_LOG, 190, 300, 36, 13
+
+    DEFPUSHBUTTON   "确定", IDOK, 116, 339, 52, 15
+    PUSHBUTTON      "取消", IDCANCEL, 174, 339, 52, 15
+END
+
+IDD_QUICK DIALOGEX 0, 0, 232, 212
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "快速连接"
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    LTEXT           "主机:", -1, 14, 19, 34, 9
+    EDITTEXT        IDC_Q_HOST, 54, 16, 164, 13, ES_AUTOHSCROLL
+    LTEXT           "端口:", -1, 14, 40, 34, 9
+    EDITTEXT        IDC_Q_PORT, 54, 37, 44, 13, ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "用户名:", -1, 14, 61, 34, 9
+    EDITTEXT        IDC_Q_USER, 54, 58, 164, 13, ES_AUTOHSCROLL
+    LTEXT           "认证方式:", -1, 14, 82, 40, 9
+    COMBOBOX        IDC_Q_AUTH, 54, 79, 164, 50, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "密码:", -1, 14, 103, 34, 9
+    EDITTEXT        IDC_Q_PASSWORD, 54, 100, 164, 13, ES_PASSWORD | ES_AUTOHSCROLL
+    CONTROL         "记住密码（DPAPI 加密保存）", IDC_Q_REMEMBER, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 54, 117, 164, 10
+    CONTROL         "将本连接保存为会话", IDC_Q_SAVE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 14, 133, 120, 10
+    LTEXT           "会话名称:", -1, 14, 152, 42, 9
+    EDITTEXT        IDC_Q_NAME, 60, 149, 158, 13, ES_AUTOHSCROLL
+    LTEXT           "提示：快速连接支持密码与键盘交互认证；公钥认证请新建会话配置。", -1, 14, 167, 214, 12
+    DEFPUSHBUTTON   "连接", IDOK, 116, 190, 50, 15
+    PUSHBUTTON      "取消", IDCANCEL, 172, 190, 50, 15
+END
+
+IDD_PROMPT DIALOGEX 0, 0, 264, 104
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "PlexShell"
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    LTEXT           "", IDC_PROMPT_TEXT, 12, 12, 240, 38
+    EDITTEXT        IDC_PROMPT_EDIT, 12, 56, 240, 13, ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "确定", IDOK, 174, 80, 52, 15
+    PUSHBUTTON      "取消", IDCANCEL, 232, 80, 52, 15
+END

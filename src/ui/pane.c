@@ -1,0 +1,1292 @@
+#include "ui/app.h"
+#include "core/style.h"
+#include "core/util.h"
+#include "term/term.h"
+
+#include <imm.h>
+#include <windowsx.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+#include <vterm_keycodes.h>
+
+static const wchar_t *PANE_CLASS = L"PlexPane";
+
+static void pane_refresh_frame(Pane *p);
+
+/* ---------------- terminal access helpers ---------------- */
+
+static void pane_reset_frame(Pane *p) {
+    if (!p) return;
+    p->frame.rows = 0;
+    p->frame.cols = 0;
+}
+
+static void pane_send_strbuf(Pane *p, StrBuf *out) {
+    if (!p || !p->session || !out || out->len == 0) return;
+    session_send(p->session, out->data, out->len);
+}
+
+static void pane_send_key(Pane *p, int vterm_key, int mods) {
+    if (!p || !p->session) return;
+    Term *t = session_term(p->session);
+    if (!t) return;
+    StrBuf out;
+    sb_init(&out);
+    term_encode_key(t, vterm_key, mods, &out);
+    pane_send_strbuf(p, &out);
+    sb_free(&out);
+    if (p->scroll_offset != 0) {
+        p->scroll_offset = 0;
+        pane_invalidate(p);
+    }
+}
+
+static void pane_send_unichar(Pane *p, uint32_t cp, int mods) {
+    if (!p || !p->session) return;
+    Term *t = session_term(p->session);
+    if (!t) return;
+    StrBuf out;
+    sb_init(&out);
+    term_encode_unichar(t, cp, mods, &out);
+    pane_send_strbuf(p, &out);
+    sb_free(&out);
+    if (p->scroll_offset != 0) {
+        p->scroll_offset = 0;
+        pane_invalidate(p);
+    }
+}
+
+static int key_mods(void) {
+    int m = VTERM_MOD_NONE;
+    if (GetKeyState(VK_SHIFT) & 0x8000) m |= VTERM_MOD_SHIFT;
+    if (GetKeyState(VK_CONTROL) & 0x8000) m |= VTERM_MOD_CTRL;
+    if (GetKeyState(VK_MENU) & 0x8000) m |= VTERM_MOD_ALT;
+    return m;
+}
+
+static int mouse_mods(WPARAM wp) {
+    int m = VTERM_MOD_NONE;
+    if (wp & MK_SHIFT) m |= VTERM_MOD_SHIFT;
+    if (wp & MK_CONTROL) m |= VTERM_MOD_CTRL;
+    if (GetKeyState(VK_MENU) & 0x8000) m |= VTERM_MOD_ALT;
+    return m;
+}
+
+static void pane_refresh_frame(Pane *p) {
+    if (!p || !p->session) return;
+    Term *t = session_term(p->session);
+    if (!t) return;
+    term_snapshot(t, p->scroll_offset, &p->frame);
+    p->scroll_offset = p->frame.scroll_offset;
+}
+
+static void pane_cell_at(Pane *p, int x, int y, int *col, int *row) {
+    float cw = p->cell_w > 1.0f ? p->cell_w : 8.0f;
+    float ch = p->cell_h > 1.0f ? p->cell_h : 16.0f;
+    int c = (int)((float)(x - p->margin_x) / cw);
+    int r = (int)((float)(y - p->margin_y) / ch);
+    if (c < 0) c = 0;
+    if (r < 0) r = 0;
+    int cols = p->cols > 0 ? p->cols : 1;
+    int rows = p->rows > 0 ? p->rows : 1;
+    if (c >= cols) c = cols - 1;
+    if (r >= rows) r = rows - 1;
+    if (col) *col = c;
+    if (row) *row = r;
+}
+
+/* ---------------- clipboard ---------------- */
+
+static bool clipboard_set_text(HWND owner, const char *utf8) {
+    wchar_t *w = utf8_to_wide(utf8 ? utf8 : "");
+    size_t n = (wcslen(w) + 1) * sizeof(wchar_t);
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, n);
+    bool ok = false;
+    if (h) {
+        void *dst = GlobalLock(h);
+        if (dst) {
+            memcpy(dst, w, n);
+            GlobalUnlock(h);
+        }
+        if (OpenClipboard(owner)) {
+            EmptyClipboard();
+            if (SetClipboardData(CF_UNICODETEXT, h)) ok = true;
+            else GlobalFree(h);
+            CloseClipboard();
+        } else {
+            GlobalFree(h);
+        }
+    }
+    free(w);
+    return ok;
+}
+
+static wchar_t *clipboard_get_text(HWND owner) {
+    if (!OpenClipboard(owner)) return NULL;
+    wchar_t *result = NULL;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    if (h) {
+        const wchar_t *src = (const wchar_t *)GlobalLock(h);
+        if (src) {
+            size_t len = wcslen(src) + 1;
+            result = xmalloc(len * sizeof(wchar_t));
+            memcpy(result, src, len * sizeof(wchar_t));
+            GlobalUnlock(h);
+        }
+    }
+    if (!result) {
+        HANDLE ha = GetClipboardData(CF_TEXT);
+        if (ha) {
+            const char *src = (const char *)GlobalLock(ha);
+            if (src) {
+                result = utf8_to_wide(src);
+                GlobalUnlock(ha);
+            }
+        }
+    }
+    CloseClipboard();
+    return result;
+}
+
+/* ---------------- public pane API ---------------- */
+
+void pane_invalidate(Pane *p) {
+    if (p && p->hwnd) InvalidateRect(p->hwnd, NULL, FALSE);
+}
+
+void pane_set_active_visual(Pane *p, bool active) {
+    if (!p) return;
+    if (p->is_active == active) return;
+    p->is_active = active;
+    pane_invalidate(p);
+}
+
+void pane_clear_selection(Pane *p) {
+    if (!p) return;
+    if (p->sel_active || p->dragging) {
+        p->sel_active = false;
+        p->dragging = false;
+        p->sel_anchor_set = false;
+        pane_invalidate(p);
+    }
+}
+
+void pane_copy(Pane *p) {
+    if (!p || !p->session || !p->sel_active) return;
+    Term *t = session_term(p->session);
+    if (!t) return;
+    StrBuf sb;
+    sb_init(&sb);
+    term_copy_range(t, p->sel_line0, p->sel_col0, p->sel_line1, p->sel_col1, &sb);
+    if (sb.len > 0) {
+        clipboard_set_text(p->hwnd ? p->hwnd : g_app.main, sb.data);
+    }
+    sb_free(&sb);
+}
+
+void pane_paste(Pane *p) {
+    if (!p || !p->session || !session_connected(p->session)) return;
+    wchar_t *w = clipboard_get_text(p->hwnd ? p->hwnd : g_app.main);
+    if (!w) return;
+    bool multiline = wcschr(w, L'\n') != NULL || wcschr(w, L'\r') != NULL;
+    if (multiline && g_app.cfg && g_app.cfg->confirm_multiline_paste) {
+        int lines = 1;
+        for (const wchar_t *q = w; *q; q++) {
+            if (*q == L'\n') lines++;
+        }
+        wchar_t msg[256];
+        _snwprintf(msg, 256, L"剪贴板内容包含多行文本（约 %d 行），确定要粘贴到终端吗？", lines);
+        msg[255] = 0;
+        if (MessageBoxW(p->hwnd ? p->hwnd : g_app.main, msg, L"确认粘贴", MB_OKCANCEL | MB_ICONWARNING) != IDOK) {
+            free(w);
+            return;
+        }
+    }
+    Term *t = session_term(p->session);
+    if (!t) {
+        free(w);
+        return;
+    }
+    StrBuf out;
+    sb_init(&out);
+    term_encode_paste_marker(t, true, &out);
+    for (size_t i = 0; w[i]; i++) {
+        wchar_t ch = w[i];
+        uint32_t cp = ch;
+        if (ch >= 0xD800 && ch <= 0xDBFF && w[i + 1] >= 0xDC00 && w[i + 1] <= 0xDFFF) {
+            cp = 0x10000 + (((uint32_t)ch - 0xD800) << 10) + ((uint32_t)w[i + 1] - 0xDC00);
+            i++;
+        } else if (ch == L'\r') {
+            if (w[i + 1] == L'\n') i++;
+            cp = L'\r';
+        } else if (ch == L'\n') {
+            cp = L'\r';
+        }
+        term_encode_unichar(t, cp, VTERM_MOD_NONE, &out);
+    }
+    term_encode_paste_marker(t, false, &out);
+    pane_send_strbuf(p, &out);
+    sb_free(&out);
+    free(w);
+    if (p->scroll_offset != 0) {
+        p->scroll_offset = 0;
+        pane_invalidate(p);
+    }
+}
+
+void pane_select_all(Pane *p) {
+    if (!p || !p->session) return;
+    pane_refresh_frame(p);
+    if (p->frame.rows <= 0 || p->frame.cols <= 0) return;
+    p->sel_line0 = p->frame.view_top;
+    p->sel_col0 = 0;
+    p->sel_line1 = p->frame.view_top + p->frame.rows - 1;
+    p->sel_col1 = p->frame.cols - 1;
+    p->sel_active = true;
+    p->dragging = false;
+    pane_invalidate(p);
+    App_RefreshChrome();
+}
+
+void pane_scroll_by(Pane *p, int delta) {
+    if (!p || !p->session || delta == 0) return;
+    pane_refresh_frame(p);
+    int sb = p->frame.sb_count;
+    int n = p->scroll_offset + delta;
+    if (n < 0) n = 0;
+    if (n > sb) n = sb;
+    if (n != p->scroll_offset) {
+        p->scroll_offset = n;
+        pane_invalidate(p);
+    }
+}
+
+void pane_resize_now(Pane *p) {
+    if (!p || !p->hwnd) return;
+    RECT rc;
+    GetClientRect(p->hwnd, &rc);
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    float cw = p->cell_w > 1.0f ? p->cell_w : 8.0f;
+    float ch = p->cell_h > 1.0f ? p->cell_h : 16.0f;
+    int avail_w = w - p->margin_x - p->sb_width;
+    int avail_h = h - 2 * p->margin_y;
+    int cols = (int)((float)avail_w / cw);
+    int rows = (int)((float)avail_h / ch);
+    if (cols < 2) cols = 2;
+    if (rows < 2) rows = 2;
+    if (cols != p->cols || rows != p->rows) {
+        bool had_size = p->cols > 0 && p->rows > 0;
+        p->cols = cols;
+        p->rows = rows;
+        if (p->session && had_size) session_resize(p->session, cols, rows);
+        if (p->tab && p->tab->active == p) App_StatusRefresh();
+    }
+    pane_invalidate(p);
+}
+
+void pane_request_size(Pane *p) {
+    pane_resize_now(p);
+}
+
+static void pane_drain_events(Pane *p) {
+    if (!p || !p->hwnd) return;
+    MSG msg;
+    while (PeekMessageW(&msg, p->hwnd, PLEX_WM_SESSION_EVENT, PLEX_WM_SESSION_EVENT, PM_REMOVE)) {
+        free((void *)msg.lParam);
+    }
+}
+
+void pane_disconnect(Pane *p, bool user) {
+    if (!p) return;
+    if (p->session) {
+        session_disconnect(p->session);
+    }
+    (void)user;
+    p->state = SS_DISCONNECTED;
+    str_copy(p->state_text, sizeof p->state_text, "已断开连接");
+    p->logging = false;
+    p->log_path[0] = 0;
+    p->mouse_report_down = false;
+    p->mouse_report_right = false;
+    pane_drain_events(p);
+    pane_invalidate(p);
+}
+
+void pane_connect(Pane *p, const Profile *profile) {
+    if (!p || !profile) return;
+    Profile prof = *profile;
+    if (p->session) {
+        session_destroy(p->session);
+        p->session = NULL;
+    }
+    pane_drain_events(p);
+    p->profile = prof;
+    p->has_profile = true;
+    p->state = SS_CONNECTING;
+    p->state_text[0] = 0;
+    p->logging = false;
+    p->log_path[0] = 0;
+    p->remote_title[0] = 0;
+    p->scroll_offset = 0;
+    p->sel_active = false;
+    p->dragging = false;
+    p->sel_anchor_set = false;
+    p->mouse_report_down = false;
+    p->mouse_report_right = false;
+    p->swallow_char = false;
+    p->composing = false;
+    p->comp[0] = 0;
+    p->high_surrogate = 0;
+    p->click_count = 0;
+    pane_reset_frame(p);
+    if (p->tab) App_SetPaneTitle(p, "");
+    p->session = session_create(&prof, g_app.cfg, p->hwnd);
+    if (p->session) {
+        if (p->cols >= 2 && p->rows >= 2) session_resize(p->session, p->cols, p->rows);
+        session_start(p->session);
+    } else {
+        p->state = SS_FAILED;
+        str_copy(p->state_text, sizeof p->state_text, "无法创建 SSH 会话");
+    }
+    pane_invalidate(p);
+}
+
+/* ---------------- selection ---------------- */
+
+static void selection_update(Pane *p, int anchor_line, int anchor_col, int cur_line, int cur_col) {
+    if (cur_line < anchor_line || (cur_line == anchor_line && cur_col < anchor_col)) {
+        p->sel_line0 = cur_line;
+        p->sel_col0 = cur_col;
+        p->sel_line1 = anchor_line;
+        p->sel_col1 = anchor_col;
+    } else {
+        p->sel_line0 = anchor_line;
+        p->sel_col0 = anchor_col;
+        p->sel_line1 = cur_line;
+        p->sel_col1 = cur_col;
+    }
+    p->sel_active = true;
+}
+
+static void select_line_at(Pane *p, int abs_line) {
+    if (!p->frame.cells || p->frame.cols <= 0) return;
+    p->sel_line0 = abs_line;
+    p->sel_col0 = 0;
+    p->sel_line1 = abs_line;
+    p->sel_col1 = p->frame.cols - 1;
+    p->sel_active = true;
+}
+
+/* ---------------- mouse forwarding ---------------- */
+
+static void mouse_report_press(Pane *p, int button, int row, int col, int mods, bool pressed) {
+    if (!p || !p->session) return;
+    Term *t = session_term(p->session);
+    if (!t) return;
+    StrBuf out;
+    sb_init(&out);
+    term_mouse_move(t, row, col, mods, &out);
+    term_mouse_button(t, button, pressed, mods, &out);
+    pane_send_strbuf(p, &out);
+    sb_free(&out);
+    p->mouse_last_row = row;
+    p->mouse_last_col = col;
+}
+
+static void mouse_report_move(Pane *p, int row, int col, int mods) {
+    if (!p || !p->session) return;
+    Term *t = session_term(p->session);
+    if (!t) return;
+    StrBuf out;
+    sb_init(&out);
+    term_mouse_move(t, row, col, mods, &out);
+    pane_send_strbuf(p, &out);
+    sb_free(&out);
+}
+
+/* ---------------- keyboard ---------------- */
+
+static int vk_to_vterm_key(WPARAM vk) {
+    switch (vk) {
+        case VK_RETURN: return VTERM_KEY_ENTER;
+        case VK_TAB: return VTERM_KEY_TAB;
+        case VK_BACK: return VTERM_KEY_BACKSPACE;
+        case VK_ESCAPE: return VTERM_KEY_ESCAPE;
+        case VK_UP: return VTERM_KEY_UP;
+        case VK_DOWN: return VTERM_KEY_DOWN;
+        case VK_LEFT: return VTERM_KEY_LEFT;
+        case VK_RIGHT: return VTERM_KEY_RIGHT;
+        case VK_INSERT: return VTERM_KEY_INS;
+        case VK_DELETE: return VTERM_KEY_DEL;
+        case VK_HOME: return VTERM_KEY_HOME;
+        case VK_END: return VTERM_KEY_END;
+        case VK_PRIOR: return VTERM_KEY_PAGEUP;
+        case VK_NEXT: return VTERM_KEY_PAGEDOWN;
+        default:
+            if (vk >= VK_F1 && vk <= VK_F12) return VTERM_KEY_FUNCTION((int)(vk - VK_F1 + 1));
+            return VTERM_KEY_NONE;
+    }
+}
+
+static bool key_produces_char(WPARAM vk) {
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) return true;
+    if (vk >= VK_NUMPAD0 && vk <= VK_DIVIDE) return true;
+    if (vk >= VK_OEM_1 && vk <= VK_OEM_3) return true;
+    if (vk >= VK_OEM_4 && vk <= VK_OEM_8) return true;
+    if (vk == VK_OEM_102) return true;
+    switch (vk) {
+        case VK_SPACE:
+        case VK_RETURN:
+        case VK_TAB:
+        case VK_BACK:
+        case VK_ESCAPE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static bool pane_on_keydown(Pane *p, WPARAM vk, LPARAM lp) {
+    (void)lp;
+    bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+    p->swallow_char = false;
+
+    if (ctrl && alt) return false; /* AltGr: let WM_CHAR / WM_SYSCHAR deliver text */
+
+    if (ctrl) {
+        if (vk == VK_TAB) {
+            PostMessageW(g_app.main, WM_COMMAND, shift ? IDM_TAB_PREV : IDM_TAB_NEXT, 0);
+            return true;
+        }
+        if (vk == VK_INSERT) {
+            pane_copy(p);
+            return true;
+        }
+        if (shift) {
+            if (vk == 'C') {
+                pane_copy(p);
+                return true;
+            }
+            if (vk == 'V') {
+                pane_paste(p);
+                return true;
+            }
+        } else {
+            switch (vk) {
+                case 'C':
+                    if (p->sel_active) {
+                        pane_copy(p);
+                        return true;
+                    }
+                    break; /* no selection: deliver ^C to the shell via WM_CHAR */
+                case 'V':
+                    pane_paste(p);
+                    return true;
+                case 'A':
+                    pane_select_all(p);
+                    return true;
+                case 'T':
+                    PostMessageW(g_app.main, WM_COMMAND, IDM_TAB_NEW, 0);
+                    return true;
+                case 'W':
+                    PostMessageW(g_app.main, WM_COMMAND, IDM_TAB_CLOSE, 0);
+                    return true;
+                case VK_OEM_PLUS:
+                case VK_ADD:
+                    App_ZoomFont(1);
+                    return true;
+                case VK_OEM_MINUS:
+                case VK_SUBTRACT:
+                    App_ZoomFont(-1);
+                    return true;
+                case '0':
+                    App_ZoomFont(0);
+                    return true;
+                default:
+                    break;
+            }
+        }
+        /* Other Ctrl+letter combos: let TranslateMessage produce the control char in WM_CHAR. */
+        return false;
+    }
+
+    if (!ctrl && !alt && vk == VK_INSERT) {
+        if (shift) {
+            pane_paste(p);
+            return true;
+        }
+        return false;
+    }
+
+    if (!alt && shift && (vk == VK_PRIOR || vk == VK_NEXT)) {
+        int rows = p->rows > 0 ? p->rows : 24;
+        pane_scroll_by(p, vk == VK_PRIOR ? rows : -rows);
+        return true;
+    }
+
+    int key = vk_to_vterm_key(vk);
+    if (key != VTERM_KEY_NONE) {
+        pane_send_key(p, key, key_mods());
+        p->swallow_char = true;
+        return true;
+    }
+    return false;
+}
+
+static bool pane_on_syskeydown(Pane *p, WPARAM vk, LPARAM lp) {
+    bool alt = (lp & (1 << 29)) != 0 || (GetKeyState(VK_MENU) & 0x8000) != 0;
+    bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    if (!alt || ctrl) return false;
+    if (vk == VK_F4 || vk == VK_MENU || vk == VK_SPACE || vk == VK_TAB || vk == VK_ESCAPE) return false;
+    if (!p->session) return false;
+    Term *t = session_term(p->session);
+    if (!t) return false;
+    BYTE ks[256];
+    GetKeyboardState(ks);
+    wchar_t buf[8];
+    UINT scan = (UINT)((lp >> 16) & 0xFF);
+    int n = ToUnicodeEx((UINT)vk, scan, ks, buf, 8, 0, GetKeyboardLayout(0));
+    if (n <= 0) return false;
+    StrBuf out;
+    sb_init(&out);
+    sb_append_c(&out, 0x1b);
+    for (int i = 0; i < n; i++) {
+        StrBuf tmp;
+        sb_init(&tmp);
+        term_encode_unichar(t, (uint32_t)buf[i], VTERM_MOD_NONE, &tmp);
+        sb_append(&out, tmp.data, tmp.len);
+        sb_free(&tmp);
+    }
+    pane_send_strbuf(p, &out);
+    sb_free(&out);
+    p->swallow_char = true;
+    if (p->scroll_offset != 0) {
+        p->scroll_offset = 0;
+        pane_invalidate(p);
+    }
+    return true;
+}
+
+static void pane_on_char(Pane *p, wchar_t ch, LPARAM lp) {
+    if (p->composing) return;
+    if (p->swallow_char) {
+        p->swallow_char = false;
+        return;
+    }
+    if (!p->session) return;
+    (void)lp;
+    /* Control characters (Ctrl+letter / Ctrl+symbol, or Enter/Tab/Backspace/Esc if not already
+       consumed in WM_KEYDOWN) are sent verbatim; printable text is encoded as UTF-8 by libvterm. */
+    if (ch >= 1 && ch < 0x20) {
+        pane_send_unichar(p, (uint32_t)ch, VTERM_MOD_NONE);
+        return;
+    }
+    if (ch == 0) return;
+    if (ch >= 0xD800 && ch <= 0xDBFF) {
+        p->high_surrogate = ch;
+        return;
+    }
+    uint32_t cp = (uint32_t)ch;
+    if (ch >= 0xDC00 && ch <= 0xDFFF && p->high_surrogate) {
+        cp = 0x10000 + (((uint32_t)p->high_surrogate - 0xD800) << 10) + ((uint32_t)ch - 0xDC00);
+        p->high_surrogate = 0;
+    } else {
+        p->high_surrogate = 0;
+    }
+    pane_send_unichar(p, cp, VTERM_MOD_NONE);
+}
+
+/* ---------------- IME ---------------- */
+
+static void pane_ime_update_pos(Pane *p) {
+    if (!p || !p->hwnd) return;
+    HIMC himc = ImmGetContext(p->hwnd);
+    if (!himc) return;
+    int row = 0, col = 0;
+    if (p->frame.cells && p->frame.rows > 0 && p->frame.cols > 0) {
+        row = p->frame.cursor_row;
+        col = p->frame.cursor_col;
+        if (row < 0 || row >= p->frame.rows) row = 0;
+        if (col < 0 || col >= p->frame.cols) col = 0;
+    }
+    float cw = p->cell_w > 1.0f ? p->cell_w : 8.0f;
+    float ch = p->cell_h > 1.0f ? p->cell_h : 16.0f;
+    int x = p->margin_x + (int)(col * cw);
+    int y = p->margin_y + (int)(row * ch);
+    COMPOSITIONFORM cf;
+    memset(&cf, 0, sizeof cf);
+    cf.dwStyle = CFS_POINT;
+    cf.ptCurrentPos.x = x;
+    cf.ptCurrentPos.y = y;
+    ImmSetCompositionWindow(himc, &cf);
+    CANDIDATEFORM cand;
+    memset(&cand, 0, sizeof cand);
+    cand.dwIndex = 0;
+    cand.dwStyle = CFS_CANDIDATEPOS;
+    cand.ptCurrentPos.x = x;
+    cand.ptCurrentPos.y = y + (int)ch;
+    ImmSetCandidateWindow(himc, &cand);
+    ImmReleaseContext(p->hwnd, himc);
+}
+
+static void pane_ime_commit(Pane *p, const wchar_t *text, int n) {
+    for (int i = 0; i < n; i++) {
+        wchar_t ch = text[i];
+        uint32_t cp = (uint32_t)ch;
+        if (ch >= 0xD800 && ch <= 0xDBFF && i + 1 < n && text[i + 1] >= 0xDC00 && text[i + 1] <= 0xDFFF) {
+            cp = 0x10000 + (((uint32_t)ch - 0xD800) << 10) + ((uint32_t)text[i + 1] - 0xDC00);
+            i++;
+        }
+        pane_send_unichar(p, cp, VTERM_MOD_NONE);
+    }
+}
+
+static bool pane_on_ime_composition(Pane *p, LPARAM lp) {
+    HIMC himc = ImmGetContext(p->hwnd);
+    if (!himc) return false;
+    if (lp & GCS_RESULTSTR) {
+        LONG bytes = ImmGetCompositionStringW(himc, GCS_RESULTSTR, NULL, 0);
+        if (bytes > 0 && p->session) {
+            wchar_t *buf = xmalloc((size_t)bytes + sizeof(wchar_t));
+            LONG got = ImmGetCompositionStringW(himc, GCS_RESULTSTR, buf, (DWORD)bytes);
+            if (got > 0) pane_ime_commit(p, buf, (int)(got / (LONG)sizeof(wchar_t)));
+            free(buf);
+        }
+        p->composing = false;
+        p->comp[0] = 0;
+    } else if (lp & GCS_COMPSTR) {
+        LONG bytes = ImmGetCompositionStringW(himc, GCS_COMPSTR, NULL, 0);
+        if (bytes > 0) {
+            LONG cap = (LONG)((sizeof p->comp / sizeof p->comp[0]) - 1);
+            LONG want = bytes / (LONG)sizeof(wchar_t);
+            if (want > cap) want = cap;
+            if (want > 0) {
+                LONG got = ImmGetCompositionStringW(himc, GCS_COMPSTR, p->comp, (DWORD)(want * sizeof(wchar_t)));
+                int n = got > 0 ? (int)(got / (LONG)sizeof(wchar_t)) : 0;
+                p->comp[n] = 0;
+            } else {
+                p->comp[0] = 0;
+            }
+        } else {
+            p->comp[0] = 0;
+        }
+        p->composing = true;
+        pane_ime_update_pos(p);
+    }
+    ImmReleaseContext(p->hwnd, himc);
+    pane_invalidate(p);
+    return true;
+}
+
+/* ---------------- context menu ---------------- */
+
+void pane_open_context_menu(Pane *p, int screen_x, int screen_y, HWND from_hwnd) {
+    if (!p) return;
+    Pane *ap = App_ActivePane();
+    bool has_sel = p->sel_active;
+    bool has_sess = p->session != NULL;
+    bool conn = p->session && session_connected(p->session);
+    bool busy = p->session && p->state != SS_IDLE && p->state != SS_DISCONNECTED && p->state != SS_FAILED;
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING | (has_sel ? 0 : MF_GRAYED), IDM_EDIT_COPY, L"复制(&C)\tCtrl+Insert");
+    AppendMenuW(m, MF_STRING | (conn ? 0 : MF_GRAYED), IDM_EDIT_PASTE, L"粘贴(&P)\tShift+Insert");
+    AppendMenuW(m, MF_STRING | (has_sel ? 0 : MF_GRAYED), IDM_EDIT_SELECT_ALL, L"全选(&A)");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, IDM_TAB_NEW, L"新建标签页(&N)");
+    AppendMenuW(m, MF_STRING | (ap ? 0 : MF_GRAYED), IDM_VIEW_SPLIT_H, L"左右分屏(&H)");
+    AppendMenuW(m, MF_STRING | (ap ? 0 : MF_GRAYED), IDM_VIEW_SPLIT_V, L"上下分屏(&V)");
+    AppendMenuW(m, MF_STRING, IDM_VIEW_CLOSE_PANE, L"关闭窗格(&W)");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING | (conn ? 0 : MF_GRAYED), IDM_TOOLS_LOG, p->logging ? L"停止日志记录(&L)" : L"开始日志记录(&L)");
+    AppendMenuW(m, MF_STRING | (busy ? 0 : MF_GRAYED), IDM_TOOLS_DISCONNECT, L"断开连接(&D)");
+    AppendMenuW(m, MF_STRING | (p->has_profile ? 0 : MF_GRAYED), IDM_TOOLS_RECONNECT, L"重新连接(&R)");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, IDM_TAB_CLOSE, L"关闭标签页(&C)");
+    HWND owner = from_hwnd ? from_hwnd : (p->hwnd ? p->hwnd : g_app.main);
+    SetForegroundWindow(owner);
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, screen_x, screen_y, 0, owner,
+                             NULL);
+    DestroyMenu(m);
+    PostMessageW(owner, WM_NULL, 0, 0);
+    if (cmd) PostMessageW(g_app.main, WM_COMMAND, MAKEWPARAM(cmd, 0), 0);
+    (void)has_sess;
+}
+
+/* ---------------- session events ---------------- */
+
+static void pane_handle_event(Pane *p, SessionEvent *ev) {
+    if (!p || !ev) return;
+    switch (ev->type) {
+        case SEV_TERM: {
+            if (p->session) {
+                bool had = p->frame.cells != NULL && p->frame.rows > 0;
+                int old_sb = p->frame.sb_count;
+                bool old_alt = p->frame.alt_screen;
+                int old_off = p->scroll_offset;
+                if (had) pane_refresh_frame(p);
+                if (had && !old_alt && !p->frame.alt_screen) {
+                    int delta = p->frame.sb_count - old_sb;
+                    if (delta > 0) {
+                        /* Keep scroll position and selection anchored while new lines scroll in. */
+                        if (p->sel_active) {
+                            p->sel_line0 += delta;
+                            p->sel_line1 += delta;
+                            if (p->sel_anchor_set) p->anchor_line += delta;
+                        }
+                        if (old_off > 0) {
+                            int want = old_off + delta;
+                            if (want > p->frame.sb_count) want = p->frame.sb_count;
+                            p->scroll_offset = want;
+                        }
+                    }
+                } else if (had && old_alt != p->frame.alt_screen) {
+                    p->sel_active = false;
+                    p->dragging = false;
+                    p->sel_anchor_set = false;
+                    p->scroll_offset = 0;
+                }
+                session_ack_update(p->session);
+            }
+            pane_invalidate(p);
+            break;
+        }
+        case SEV_STATE: {
+            int prev = p->state;
+            p->state = ev->state;
+            str_copy(p->state_text, sizeof p->state_text, ev->text);
+            if (ev->state == SS_CONNECTED && prev != SS_CONNECTED) {
+                p->scroll_offset = 0;
+                pane_invalidate(p);
+            }
+            if (ev->state == SS_DISCONNECTED || ev->state == SS_FAILED) {
+                p->logging = p->session && session_log_active(p->session);
+                if (!p->logging) p->log_path[0] = 0;
+                p->mouse_report_down = false;
+                p->mouse_report_right = false;
+            }
+            App_RefreshChrome();
+            break;
+        }
+        case SEV_PROMPT: {
+            if (!p->session) break;
+            SessionPrompt sp;
+            memset(&sp, 0, sizeof sp);
+            if (!session_prompt_get(p->session, &sp)) break;
+            wchar_t *wt = utf8_to_wide(sp.title);
+            wchar_t *wx = utf8_to_wide(sp.text);
+            wchar_t answer[512];
+            answer[0] = 0;
+            bool ask_echo = sp.echo || sp.kind == PROMPT_HOSTKEY;
+            bool ok = dialogs_ask_prompt(p->hwnd ? p->hwnd : g_app.main, wt, wx, ask_echo, answer, 512);
+            free(wt);
+            free(wx);
+            if (sp.kind == PROMPT_HOSTKEY) {
+                session_prompt_answer(p->session, ok, ok, NULL);
+            } else if (ok) {
+                char *ans = wide_to_utf8(answer);
+                session_prompt_answer(p->session, true, false, ans ? ans : "");
+                if (ans) {
+                    SecureZeroMemory(ans, strlen(ans));
+                    free(ans);
+                }
+            } else {
+                session_prompt_answer(p->session, false, false, NULL);
+            }
+            SecureZeroMemory(answer, sizeof answer);
+            pane_invalidate(p);
+            break;
+        }
+        case SEV_TITLE:
+            App_SetPaneTitle(p, ev->text);
+            break;
+        case SEV_BELL:
+            MessageBeep(MB_OK);
+            break;
+        case SEV_LOG:
+            App_OnSessionLog(p, ev->state != 0, ev->state != 0 ? ev->text : NULL, ev->state != 0 ? NULL : ev->text);
+            break;
+        default:
+            break;
+    }
+}
+
+/* ---------------- mouse handling ---------------- */
+
+static void mouse_select_drag(Pane *p, int x, int y, WPARAM wp) {
+    (void)wp;
+    if (!p->dragging || !p->sel_anchor_set) return;
+    RECT crc;
+    GetClientRect(p->hwnd, &crc);
+    bool scrolled = false;
+    if (y < p->margin_y) {
+        pane_scroll_by(p, 1);
+        scrolled = true;
+    } else if (y >= crc.bottom - p->margin_y) {
+        pane_scroll_by(p, -1);
+        scrolled = true;
+    }
+    if (scrolled) pane_refresh_frame(p);
+    if (!p->frame.cells || p->frame.rows <= 0) return;
+    int col, row;
+    pane_cell_at(p, x, y, &col, &row);
+    if (y < p->margin_y) row = 0;
+    if (y >= crc.bottom - p->margin_y) row = p->frame.rows - 1;
+    int abs = p->frame.view_top + row;
+    if (abs < 0) abs = 0;
+    if (abs >= p->frame.total_lines) abs = p->frame.total_lines > 0 ? p->frame.total_lines - 1 : 0;
+    if (abs != p->anchor_line || col != p->anchor_col) p->drag_moved = true;
+    if (p->drag_moved) {
+        selection_update(p, p->anchor_line, p->anchor_col, abs, col);
+        pane_invalidate(p);
+    }
+}
+
+static void pane_on_lbutton_down(Pane *p, WPARAM wp, LPARAM lp) {
+    int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+    if (!p->session) {
+        p->click_count = 0;
+        return;
+    }
+    pane_refresh_frame(p);
+    p->mouse_report_down = false;
+    RECT crc;
+    GetClientRect(p->hwnd, &crc);
+    int mm = p->frame.mouse_mode;
+    bool shift = (wp & MK_SHIFT) != 0;
+    int col, row;
+    pane_cell_at(p, x, y, &col, &row);
+    if (mm && !shift) {
+        mouse_report_press(p, 1, row, col, mouse_mods(wp), true);
+        p->mouse_report_down = true;
+        return;
+    }
+    if (!p->frame.alt_screen && x >= crc.right - p->sb_width) {
+        int page = p->rows > 1 ? p->rows - 1 : 1;
+        pane_scroll_by(p, y < crc.bottom / 2 ? page : -page);
+        return;
+    }
+    if (!p->frame.cells || p->frame.rows <= 0) return;
+    int abs = p->frame.view_top + row;
+    p->sel_anchor_set = true;
+    p->anchor_line = abs;
+    p->anchor_col = col;
+    p->dragging = true;
+    p->drag_moved = false;
+    p->sel_active = false;
+    p->last_click_ms = now_ms();
+    p->last_click_line = abs;
+    p->last_click_col = col;
+    p->click_count = 1;
+    SetCapture(p->hwnd);
+    pane_invalidate(p);
+    App_RefreshChrome();
+}
+
+static void pane_on_lbutton_dblclk(Pane *p, WPARAM wp, LPARAM lp) {
+    int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+    if (!p->session) return;
+    pane_refresh_frame(p);
+    if (!p->frame.cells || p->frame.rows <= 0) return;
+    int col, row;
+    pane_cell_at(p, x, y, &col, &row);
+    int abs = p->frame.view_top + row;
+    int mm = p->frame.mouse_mode;
+    bool shift = (wp & MK_SHIFT) != 0;
+    if (mm && !shift) {
+        if (p->mouse_report_down) mouse_report_press(p, 1, row, col, mouse_mods(wp), false);
+        mouse_report_press(p, 1, row, col, mouse_mods(wp), true);
+        p->mouse_report_down = true;
+        return;
+    }
+    uint64_t now = now_ms();
+    if (abs == p->last_click_line && col == p->last_click_col && now - p->last_click_ms < 600) {
+        p->click_count++;
+    } else {
+        p->click_count = 1;
+    }
+    p->last_click_ms = now;
+    p->last_click_line = abs;
+    p->last_click_col = col;
+    p->dragging = false;
+    p->drag_moved = false;
+    p->sel_anchor_set = false;
+    if (p->click_count >= 3) {
+        select_line_at(p, abs);
+    } else {
+        p->click_count = 2;
+        Term *t = session_term(p->session);
+        int sl = abs, sc = col, el = abs, ec = col;
+        if (t && term_select_word(t, abs, col, &sl, &sc, &el, &ec)) {
+            p->sel_line0 = sl;
+            p->sel_col0 = sc;
+            p->sel_line1 = el;
+            p->sel_col1 = ec;
+            p->sel_active = true;
+        } else {
+            p->sel_line0 = abs;
+            p->sel_col0 = col;
+            p->sel_line1 = abs;
+            p->sel_col1 = col;
+            p->sel_active = true;
+        }
+    }
+    pane_invalidate(p);
+    if (p->sel_active && g_app.cfg && g_app.cfg->copy_on_select) pane_copy(p);
+    App_RefreshChrome();
+}
+
+static void pane_on_lbutton_up(Pane *p, WPARAM wp, LPARAM lp) {
+    int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+    if (GetCapture() == p->hwnd) ReleaseCapture();
+    RECT crc;
+    GetClientRect(p->hwnd, &crc);
+    int col, row;
+    pane_cell_at(p, x, y, &col, &row);
+    if (!p->session) {
+        p->dragging = false;
+        return;
+    }
+    pane_refresh_frame(p);
+    if (p->mouse_report_down) {
+        mouse_report_press(p, 1, row, col, mouse_mods(wp), false);
+        p->mouse_report_down = false;
+        return;
+    }
+    if (!p->dragging) return;
+    p->dragging = false;
+    if (p->sel_active && p->drag_moved) {
+        if (g_app.cfg && g_app.cfg->copy_on_select) pane_copy(p);
+    } else if (!p->drag_moved) {
+        if (p->sel_active) {
+            p->sel_active = false;
+            pane_invalidate(p);
+        }
+    }
+    p->sel_anchor_set = false;
+    App_RefreshChrome();
+    (void)crc;
+}
+
+static void pane_on_rbutton_down(Pane *p, WPARAM wp, LPARAM lp) {
+    int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+    if (!p->session) return;
+    pane_refresh_frame(p);
+    int mm = p->frame.mouse_mode;
+    bool shift = (wp & MK_SHIFT) != 0;
+    if (mm && !shift) {
+        int col, row;
+        pane_cell_at(p, x, y, &col, &row);
+        mouse_report_press(p, 3, row, col, mouse_mods(wp), true);
+        p->mouse_report_right = true;
+    }
+}
+
+static void pane_on_rbutton_up(Pane *p, WPARAM wp, LPARAM lp) {
+    int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+    if (p->session) {
+        pane_refresh_frame(p);
+        int mm = p->frame.mouse_mode;
+        bool shift = (wp & MK_SHIFT) != 0;
+        if (mm && !shift && p->mouse_report_right) {
+            int col, row;
+            pane_cell_at(p, x, y, &col, &row);
+            mouse_report_press(p, 3, row, col, mouse_mods(wp), false);
+            p->mouse_report_right = false;
+            return;
+        }
+    }
+    p->mouse_report_right = false;
+    POINT sp;
+    sp.x = x;
+    sp.y = y;
+    ClientToScreen(p->hwnd, &sp);
+    pane_open_context_menu(p, sp.x, sp.y, p->hwnd);
+}
+
+static void pane_on_mousemove(Pane *p, WPARAM wp, LPARAM lp) {
+    int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+    if (!p->session) return;
+    pane_refresh_frame(p);
+    int mm = p->frame.mouse_mode;
+    bool shift = (wp & MK_SHIFT) != 0;
+    if (mm && !shift && p->frame.rows > 0 && p->frame.cols > 0) {
+        int col, row;
+        pane_cell_at(p, x, y, &col, &row);
+        mouse_report_move(p, row, col, mouse_mods(wp));
+        return;
+    }
+    if (p->dragging && p->sel_anchor_set) {
+        mouse_select_drag(p, x, y, wp);
+    }
+}
+
+static void pane_on_mbutton(Pane *p, WPARAM wp, LPARAM lp, bool down) {
+    int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+    if (!p->session) return;
+    pane_refresh_frame(p);
+    int mm = p->frame.mouse_mode;
+    bool shift = (wp & MK_SHIFT) != 0;
+    if (mm && !shift) {
+        int col, row;
+        pane_cell_at(p, x, y, &col, &row);
+        mouse_report_press(p, 2, row, col, mouse_mods(wp), down);
+    }
+}
+
+static void pane_on_wheel(Pane *p, WPARAM wp, LPARAM lp) {
+    POINT pt;
+    pt.x = GET_X_LPARAM(lp);
+    pt.y = GET_Y_LPARAM(lp);
+    ScreenToClient(p->hwnd, &pt);
+    int delta = GET_WHEEL_DELTA_WPARAM(wp);
+    int state = GET_KEYSTATE_WPARAM(wp);
+    bool ctrl = (state & MK_CONTROL) != 0 || (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    if (ctrl) {
+        App_ZoomFont(delta > 0 ? 1 : -1);
+        return;
+    }
+    if (!p->session) return;
+    pane_refresh_frame(p);
+    int mm = p->frame.mouse_mode;
+    int notches = delta / WHEEL_DELTA;
+    if (notches == 0) notches = delta > 0 ? 1 : -1;
+    if (mm && !(state & MK_SHIFT)) {
+        int col, row;
+        pane_cell_at(p, (int)pt.x, (int)pt.y, &col, &row);
+        int btn = notches > 0 ? 4 : 5;
+        int n = notches > 0 ? notches : -notches;
+        for (int i = 0; i < n; i++) {
+            mouse_report_press(p, btn, row, col, mouse_mods(state), true);
+            mouse_report_press(p, btn, row, col, mouse_mods(state), false);
+        }
+        return;
+    }
+    pane_scroll_by(p, notches * 3);
+}
+
+/* ---------------- window procedure ---------------- */
+
+static LRESULT CALLBACK pane_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    Pane *p = (Pane *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_CREATE: {
+            CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+            return 0;
+        }
+        case WM_SIZE:
+            if (p) pane_resize_now(p);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            if (!p) break;
+            if (p->renderer) {
+                PAINTSTRUCT ps;
+                BeginPaint(hwnd, &ps);
+                renderer_paint(p);
+                EndPaint(hwnd, &ps);
+            } else {
+                PAINTSTRUCT ps;
+                HDC dc = BeginPaint(hwnd, &ps);
+                RECT rc;
+                GetClientRect(hwnd, &rc);
+                FillRect(dc, &rc, (HBRUSH)GetStockObject(BLACK_BRUSH));
+                EndPaint(hwnd, &ps);
+            }
+            return 0;
+        }
+        case WM_SETFOCUS:
+            if (p) App_OnPaneFocused(p);
+            return 0;
+        case WM_MOUSEACTIVATE:
+            return MA_ACTIVATE;
+        case WM_SETCURSOR:
+            if (LOWORD(lp) == HTCLIENT) {
+                SetCursor(LoadCursorW(NULL, IDC_IBEAM));
+                return TRUE;
+            }
+            break;
+        case WM_KEYDOWN:
+            if (p && pane_on_keydown(p, wp, lp)) p->swallow_char = key_produces_char(wp);
+            return 0;
+        case WM_SYSKEYDOWN:
+            if (p && pane_on_syskeydown(p, wp, lp)) return 0;
+            break;
+        case WM_SYSCHAR: {
+            if (p && p->swallow_char) {
+                p->swallow_char = false;
+                return 0;
+            }
+            bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0 || (lp & (1 << 29)) != 0;
+            if (p && alt && ctrl) {
+                if (p->session && wp >= 0x20) pane_send_unichar(p, (uint32_t)wp, VTERM_MOD_NONE);
+                return 0;
+            }
+            break;
+        }
+        case WM_CHAR:
+            if (p) pane_on_char(p, (wchar_t)wp, lp);
+            return 0;
+        case WM_IME_SETCONTEXT:
+            lp &= ~(LPARAM)ISC_SHOWUICOMPOSITIONWINDOW;
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_IME_STARTCOMPOSITION:
+            if (p) {
+                p->composing = true;
+                p->comp[0] = 0;
+                pane_ime_update_pos(p);
+                pane_invalidate(p);
+            }
+            return 0;
+        case WM_IME_COMPOSITION:
+            if (p) pane_on_ime_composition(p, lp);
+            return 0;
+        case WM_IME_ENDCOMPOSITION:
+            if (p) {
+                p->composing = false;
+                p->comp[0] = 0;
+                pane_invalidate(p);
+            }
+            return 0;
+        case WM_IME_CHAR:
+            return 0;
+        case WM_LBUTTONDOWN:
+            if (p) {
+                SetFocus(hwnd);
+                App_OnPaneFocused(p);
+                pane_on_lbutton_down(p, wp, lp);
+            }
+            return 0;
+        case WM_LBUTTONDBLCLK:
+            if (p) {
+                SetFocus(hwnd);
+                App_OnPaneFocused(p);
+                pane_on_lbutton_dblclk(p, wp, lp);
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            if (p) pane_on_lbutton_up(p, wp, lp);
+            return 0;
+        case WM_MOUSEMOVE:
+            if (p) pane_on_mousemove(p, wp, lp);
+            return 0;
+        case WM_RBUTTONDOWN:
+            if (p) {
+                SetFocus(hwnd);
+                App_OnPaneFocused(p);
+                pane_on_rbutton_down(p, wp, lp);
+            }
+            return 0;
+        case WM_RBUTTONUP:
+            if (p) pane_on_rbutton_up(p, wp, lp);
+            return 0;
+        case WM_MBUTTONDOWN:
+            if (p) pane_on_mbutton(p, wp, lp, true);
+            return 0;
+        case WM_MBUTTONUP:
+            if (p) pane_on_mbutton(p, wp, lp, false);
+            return 0;
+        case WM_MOUSEWHEEL:
+            if (p) pane_on_wheel(p, wp, lp);
+            return 0;
+        case WM_CONTEXTMENU: {
+            if (!p) break;
+            POINT sp;
+            if (lp == (LPARAM)-1) {
+                GetCursorPos(&sp);
+            } else {
+                sp.x = GET_X_LPARAM(lp);
+                sp.y = GET_Y_LPARAM(lp);
+            }
+            pane_open_context_menu(p, sp.x, sp.y, hwnd);
+            return 0;
+        }
+        case WM_CAPTURECHANGED:
+            if (p) p->dragging = false;
+            return 0;
+        case WM_DESTROY:
+            if (p) SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            return 0;
+        case PLEX_WM_SESSION_EVENT: {
+            SessionEvent *ev = (SessionEvent *)lp;
+            if (p && ev) pane_handle_event(p, ev);
+            free(ev);
+            return 0;
+        }
+        default:
+            break;
+    }
+    if (msg == PLEX_WM_SESSION_EVENT) return 0;
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+bool pane_register_class(HINSTANCE inst) {
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+    wc.lpfnWndProc = pane_proc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursorW(NULL, IDC_IBEAM);
+    wc.hbrBackground = NULL;
+    wc.lpszClassName = PANE_CLASS;
+    if (RegisterClassExW(&wc)) return true;
+    return GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+}
+
+Pane *pane_create(Tab *tab, HWND parent, int pane_id) {
+    Pane *p = xcalloc(1, sizeof *p);
+    if (!p) return NULL;
+    p->tab = tab;
+    p->pane_id = pane_id;
+    p->state = SS_IDLE;
+    p->dpi = g_app.dpi > 0 ? g_app.dpi : 96;
+    p->margin_x = MulDiv(6, p->dpi, 96);
+    p->margin_y = MulDiv(4, p->dpi, 96);
+    p->sb_width = MulDiv(16, p->dpi, 96);
+    p->hwnd = CreateWindowExW(0, PANE_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 100, 100,
+                              parent, NULL, g_app.inst, p);
+    if (!p->hwnd) {
+        free(p);
+        return NULL;
+    }
+    int font_pt = g_app.cfg ? g_app.cfg->font_size : 12;
+    p->renderer = renderer_create(p->hwnd, font_pt, p->dpi);
+    renderer_get_cell(p->renderer, &p->cell_w, &p->cell_h);
+    if (p->cell_w < 1.0f) p->cell_w = 8.0f;
+    if (p->cell_h < 1.0f) p->cell_h = 16.0f;
+    p->cols = 0;
+    p->rows = 0;
+    pane_resize_now(p);
+    return p;
+}
+
+void pane_destroy(Pane *p) {
+    if (!p) return;
+    if (p->session) {
+        session_destroy(p->session);
+        p->session = NULL;
+    }
+    /* Remove any events that were posted while the worker was shutting down. */
+    if (p->hwnd) {
+        MSG msg;
+        while (PeekMessageW(&msg, p->hwnd, PLEX_WM_SESSION_EVENT, PLEX_WM_SESSION_EVENT, PM_REMOVE)) {
+            free((void *)msg.lParam);
+        }
+        DestroyWindow(p->hwnd);
+        p->hwnd = NULL;
+    }
+    if (p->renderer) {
+        renderer_destroy(p->renderer);
+        p->renderer = NULL;
+    }
+    term_frame_free(&p->frame);
+    free(p);
+}

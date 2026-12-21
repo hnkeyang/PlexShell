@@ -1,0 +1,664 @@
+#include "ui/app.h"
+#include "core/util.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+App g_app;
+
+/* ---------------- small helpers ---------------- */
+
+static int tab_index_of(Tab *tab) {
+    for (int i = 0; i < g_app.tab_count; i++) {
+        if (g_app.tabs[i] == tab) return i;
+    }
+    return -1;
+}
+
+static SplitNode *node_new_leaf(Pane *p) {
+    SplitNode *n = xcalloc(1, sizeof *n);
+    n->leaf = true;
+    n->pane = p;
+    n->ratio = 0.5f;
+    return n;
+}
+
+static SplitNode *node_new_split(int dir, SplitNode *a, SplitNode *b, HWND parent) {
+    SplitNode *n = xcalloc(1, sizeof *n);
+    n->leaf = false;
+    n->dir = dir;
+    n->ratio = 0.5f;
+    n->a = a;
+    n->b = b;
+    n->splitter = CreateWindowExW(0, L"PlexSplitter", L"", WS_CHILD | WS_VISIBLE, 0, 0, 6, 6, parent, NULL, g_app.inst, n);
+    return n;
+}
+
+static void node_destroy(SplitNode *n, bool destroy_panes) {
+    if (!n) return;
+    if (!n->leaf) {
+        if (n->splitter) DestroyWindow(n->splitter);
+        node_destroy(n->a, destroy_panes);
+        node_destroy(n->b, destroy_panes);
+    } else if (destroy_panes && n->pane) {
+        pane_destroy(n->pane);
+    }
+    free(n);
+}
+
+static SplitNode **find_leaf_link(SplitNode **link, Pane *p) {
+    SplitNode *n = *link;
+    if (!n) return NULL;
+    if (n->leaf) return n->pane == p ? link : NULL;
+    SplitNode **r = find_leaf_link(&n->a, p);
+    if (r) return r;
+    return find_leaf_link(&n->b, p);
+}
+
+static bool remove_leaf_node(SplitNode **link, Pane *p) {
+    SplitNode *n = *link;
+    if (!n || n->leaf) return false;
+    if (n->a && n->a->leaf && n->a->pane == p) {
+        SplitNode *b = n->b;
+        if (n->splitter) DestroyWindow(n->splitter);
+        free(n->a);
+        free(n);
+        *link = b;
+        return true;
+    }
+    if (n->b && n->b->leaf && n->b->pane == p) {
+        SplitNode *a = n->a;
+        if (n->splitter) DestroyWindow(n->splitter);
+        free(n->b);
+        free(n);
+        *link = a;
+        return true;
+    }
+    return remove_leaf_node(&n->a, p) || remove_leaf_node(&n->b, p);
+}
+
+static int count_leaves(SplitNode *n) {
+    if (!n) return 0;
+    if (n->leaf) return 1;
+    return count_leaves(n->a) + count_leaves(n->b);
+}
+
+static void node_for_each(SplitNode *n, void (*fn)(Pane *, void *), void *ctx) {
+    if (!n) return;
+    if (n->leaf) {
+        if (n->pane) fn(n->pane, ctx);
+    } else {
+        node_for_each(n->a, fn, ctx);
+        node_for_each(n->b, fn, ctx);
+    }
+}
+
+static void node_visual(SplitNode *n, bool tab_active, Pane *active) {
+    if (!n) return;
+    if (n->leaf) {
+        if (n->pane) pane_set_active_visual(n->pane, tab_active && n->pane == active);
+    } else {
+        node_visual(n->a, tab_active, active);
+        node_visual(n->b, tab_active, active);
+    }
+}
+
+static void update_visuals(void) {
+    for (int i = 0; i < g_app.tab_count; i++) {
+        Tab *tab = g_app.tabs[i];
+        if (!tab) continue;
+        node_visual(tab->root, i == g_app.active_tab, tab->active);
+    }
+}
+
+static void sync_tab_title(Tab *tab) {
+    if (!tab) return;
+    if (tab->active && tab->active->remote_title[0]) {
+        wcsncpy(tab->title, tab->active->remote_title, 255);
+        tab->title[255] = 0;
+    } else if (tab->active && tab->active->has_profile) {
+        wchar_t *wn = utf8_to_wide(tab->active->profile.name);
+        _snwprintf(tab->title, 256, L"%ls", wn[0] ? wn : L"新会话");
+        free(wn);
+        tab->title[255] = 0;
+    } else {
+        wcsncpy(tab->title, L"新会话", 255);
+        tab->title[255] = 0;
+    }
+}
+
+static bool node_any_connected(SplitNode *n) {
+    if (!n) return false;
+    if (n->leaf) return n->pane && n->pane->session && session_connected(n->pane->session);
+    return node_any_connected(n->a) || node_any_connected(n->b);
+}
+
+static bool node_any_busy(SplitNode *n) {
+    if (!n) return false;
+    if (n->leaf) {
+        Pane *p = n->pane;
+        if (!p || !p->session) return false;
+        return p->state != SS_IDLE && p->state != SS_DISCONNECTED && p->state != SS_FAILED;
+    }
+    return node_any_busy(n->a) || node_any_busy(n->b);
+}
+
+/* ---------------- query ---------------- */
+
+Tab *App_ActiveTab(void) {
+    if (g_app.active_tab < 0 || g_app.active_tab >= g_app.tab_count) return NULL;
+    return g_app.tabs[g_app.active_tab];
+}
+
+Pane *App_ActivePane(void) {
+    Tab *tab = App_ActiveTab();
+    return tab ? tab->active : NULL;
+}
+
+Pane *App_FirstPane(Tab *tab) {
+    if (!tab || !tab->root) return NULL;
+    SplitNode *n = tab->root;
+    while (!n || !n->leaf) {
+        if (!n) return NULL;
+        n = n->a ? n->a : n->b;
+    }
+    return n->pane;
+}
+
+void App_ForEachPane(Tab *tab, void (*fn)(Pane *, void *), void *ctx) {
+    if (!tab || !tab->root || !fn) return;
+    node_for_each(tab->root, fn, ctx);
+}
+
+bool App_AnySessionConnected(void) {
+    for (int i = 0; i < g_app.tab_count; i++) {
+        if (g_app.tabs[i] && node_any_connected(g_app.tabs[i]->root)) return true;
+    }
+    return false;
+}
+
+int App_GetDpi(HWND hwnd) {
+    typedef UINT(WINAPI * GetDpiForWindowFn)(HWND);
+    static GetDpiForWindowFn fn = NULL;
+    static bool resolved = false;
+    if (!resolved) {
+        resolved = true;
+        HMODULE user = GetModuleHandleW(L"user32.dll");
+        if (user) fn = (GetDpiForWindowFn)(void *)GetProcAddress(user, "GetDpiForWindow");
+    }
+    if (fn) {
+        UINT d = fn(hwnd ? hwnd : g_app.main);
+        if (d >= 72) return (int)d;
+    }
+    HDC dc = GetDC(NULL);
+    int d = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 96;
+    if (dc) ReleaseDC(NULL, dc);
+    return d >= 72 ? d : 96;
+}
+
+/* ---------------- chrome refresh ---------------- */
+
+void App_RefreshChrome(void) {
+    chrome_refresh(&g_app);
+}
+
+void App_UpdateMenuChecks(void) {
+    chrome_update_menu_checks(&g_app);
+}
+
+void App_Layout(void) {
+    chrome_layout(&g_app);
+}
+
+void App_PanelRefresh(void) {
+    if (g_app.panel) InvalidateRect(g_app.panel, NULL, FALSE);
+}
+
+void App_StatusRefresh(void) {
+    if (g_app.status) InvalidateRect(g_app.status, NULL, FALSE);
+}
+
+void App_ToolbarRefresh(void) {
+    if (g_app.toolbar) InvalidateRect(g_app.toolbar, NULL, FALSE);
+}
+
+void App_TabbarRefresh(void) {
+    if (g_app.tabbar) InvalidateRect(g_app.tabbar, NULL, FALSE);
+}
+
+void App_SaveConfig(void) {
+    if (g_app.cfg) config_save(g_app.cfg);
+}
+
+void App_UpdateWindowTitle(void) {
+    if (!g_app.main) return;
+    wchar_t title[512];
+    Tab *tab = App_ActiveTab();
+    if (tab && tab->title[0]) {
+        _snwprintf(title, 512, L"%ls - PlexShell", tab->title);
+    } else {
+        _snwprintf(title, 512, L"PlexShell");
+    }
+    title[511] = 0;
+    SetWindowTextW(g_app.main, title);
+}
+
+void App_PanelRebuild(void) {
+    App *app = &g_app;
+    Config *cfg = app->cfg;
+    app->panel_row_count = 0;
+    if (!cfg) return;
+    char folders[PLEX_MAX_PROFILES][128];
+    int folder_count = 0;
+    for (int i = 0; i < cfg->profile_count; i++) {
+        const char *f = cfg->profiles[i].folder;
+        bool found = false;
+        for (int j = 0; j < folder_count; j++) {
+            if (str_ieq(folders[j], f)) {
+                found = true;
+                break;
+            }
+        }
+        if (!found && folder_count < PLEX_MAX_PROFILES) str_copy(folders[folder_count++], sizeof folders[0], f);
+    }
+    for (int j = 0; j < folder_count; j++) {
+        if (app->panel_row_count >= PLEX_MAX_PROFILES * 2) break;
+        PanelRow *h = &app->panel_rows[app->panel_row_count++];
+        memset(h, 0, sizeof *h);
+        h->header = true;
+        h->profile = -1;
+        str_copy(h->folder, sizeof h->folder, folders[j]);
+        for (int i = 0; i < cfg->profile_count; i++) {
+            if (app->panel_row_count >= PLEX_MAX_PROFILES * 2) break;
+            if (str_ieq(cfg->profiles[i].folder, folders[j])) {
+                PanelRow *r = &app->panel_rows[app->panel_row_count++];
+                memset(r, 0, sizeof *r);
+                r->header = false;
+                r->profile = i;
+                str_copy(r->folder, sizeof r->folder, cfg->profiles[i].folder);
+            }
+        }
+    }
+    if (cfg->profile_count == 0) app->panel_selected = -1;
+    else if (app->panel_selected >= cfg->profile_count) app->panel_selected = cfg->profile_count - 1;
+    app->panel_scroll = 0;
+    App_PanelRefresh();
+    App_TabbarRefresh();
+    App_ToolbarRefresh();
+    App_StatusRefresh();
+}
+
+void App_PanesChanged(void) {
+    update_visuals();
+    App_RefreshChrome();
+    App_UpdateWindowTitle();
+}
+
+/* ---------------- fonts / dpi ---------------- */
+
+static void make_ui_fonts(int dpi) {
+    if (g_app.font) {
+        DeleteObject(g_app.font);
+        g_app.font = NULL;
+    }
+    if (g_app.font_bold) {
+        DeleteObject(g_app.font_bold);
+        g_app.font_bold = NULL;
+    }
+    g_app.font_icon = NULL;
+    int h = -MulDiv(9, dpi, 72);
+    if (h > -10) h = -10;
+    g_app.font = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+    g_app.font_bold = CreateFontW(h, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                  CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
+}
+
+static void pane_apply_metrics(Pane *p, void *ctx) {
+    int dpi = *(int *)ctx;
+    p->dpi = dpi;
+    p->margin_x = MulDiv(6, dpi, 96);
+    p->margin_y = MulDiv(4, dpi, 96);
+    p->sb_width = MulDiv(16, dpi, 96);
+    if (g_app.cfg) renderer_set_font(p->renderer, g_app.cfg->font_size, dpi);
+    renderer_get_cell(p->renderer, &p->cell_w, &p->cell_h);
+    if (p->cell_w < 1.0f) p->cell_w = 8.0f;
+    if (p->cell_h < 1.0f) p->cell_h = 16.0f;
+    pane_resize_now(p);
+}
+
+void App_ApplyDpi(int dpi) {
+    if (dpi < 72) dpi = 96;
+    g_app.dpi = dpi;
+    make_ui_fonts(dpi);
+    for (int i = 0; i < g_app.tab_count; i++) {
+        if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], pane_apply_metrics, &dpi);
+    }
+    chrome_apply_fonts(&g_app);
+    App_Layout();
+}
+
+void App_ZoomFont(int delta) {
+    if (!g_app.cfg) return;
+    int fs = delta == 0 ? 12 : g_app.cfg->font_size + delta;
+    if (fs < 6) fs = 6;
+    if (fs > 32) fs = 32;
+    if (fs == g_app.cfg->font_size) return;
+    g_app.cfg->font_size = fs;
+    int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
+    for (int i = 0; i < g_app.tab_count; i++) {
+        if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], pane_apply_metrics, &dpi);
+    }
+    App_RefreshChrome();
+    config_save(g_app.cfg);
+}
+
+/* ---------------- tabs / focus ---------------- */
+
+void App_OnPaneFocused(Pane *p) {
+    if (!p || !p->tab) return;
+    Tab *tab = p->tab;
+    int ti = tab_index_of(tab);
+    if (ti < 0) return;
+    bool changed = false;
+    if (g_app.active_tab != ti) {
+        g_app.active_tab = ti;
+        for (int i = 0; i < g_app.tab_count; i++) {
+            Tab *t = g_app.tabs[i];
+            if (t && t->view) ShowWindow(t->view, i == ti ? SW_SHOW : SW_HIDE);
+        }
+        changed = true;
+    }
+    if (tab->active != p) {
+        tab->active = p;
+        sync_tab_title(tab);
+        changed = true;
+    }
+    if (changed) {
+        App_Layout();
+        update_visuals();
+        App_UpdateWindowTitle();
+    }
+    App_RefreshChrome();
+}
+
+void App_SetActiveTab(int index) {
+    if (index < 0 || index >= g_app.tab_count) return;
+    g_app.active_tab = index;
+    for (int i = 0; i < g_app.tab_count; i++) {
+        Tab *t = g_app.tabs[i];
+        if (t && t->view) ShowWindow(t->view, i == index ? SW_SHOW : SW_HIDE);
+    }
+    App_Layout();
+    Tab *tab = g_app.tabs[index];
+    if (tab) {
+        Pane *p = tab->active ? tab->active : App_FirstPane(tab);
+        tab->active = p;
+        sync_tab_title(tab);
+        update_visuals();
+        if (p) {
+            if (p->hwnd) SetFocus(p->hwnd);
+            App_OnPaneFocused(p);
+        }
+    }
+    App_RefreshChrome();
+    App_UpdateWindowTitle();
+}
+
+Tab *App_NewEmptyTab(void) {
+    if (g_app.tab_count >= PLEX_MAX_TABS) return NULL;
+    Tab *tab = xcalloc(1, sizeof *tab);
+    tab->id = ++g_app.next_tab_id;
+    tab->view = tabview_create(tab);
+    if (!tab->view) {
+        free(tab);
+        return NULL;
+    }
+    Pane *p = pane_create(tab, tab->view, ++g_app.next_pane_id);
+    if (!p) {
+        tabview_destroy(tab);
+        free(tab);
+        return NULL;
+    }
+    tab->root = node_new_leaf(p);
+    tab->active = p;
+    wcsncpy(tab->title, L"新会话", 255);
+    tab->title[255] = 0;
+    int idx = g_app.tab_count;
+    g_app.tabs[g_app.tab_count++] = tab;
+    g_app.active_tab = idx;
+    App_SetActiveTab(idx);
+    return tab;
+}
+
+Tab *App_NewTabWithProfile(const Profile *profile, bool connect) {
+    if (!profile) return NULL;
+    Tab *tab = App_NewEmptyTab();
+    if (!tab) return NULL;
+    if (connect) {
+        App_ConnectPane(tab->active, profile);
+    } else if (tab->active) {
+        tab->active->profile = *profile;
+        tab->active->has_profile = true;
+        App_SetPaneTitle(tab->active, profile->name);
+    }
+    return tab;
+}
+
+void App_ConnectPane(Pane *p, const Profile *profile) {
+    if (!p || !profile) return;
+    Profile prof = *profile;
+    pane_connect(p, &prof);
+    Tab *tab = p->tab;
+    int ti = tab_index_of(tab);
+    if (ti >= 0 && tab) {
+        g_app.active_tab = ti;
+        tab->active = p;
+    }
+    App_SetPaneTitle(p, prof.name);
+    update_visuals();
+    App_RefreshChrome();
+    App_UpdateWindowTitle();
+    if (p->hwnd) SetFocus(p->hwnd);
+}
+
+Pane *App_ConnectInActivePaneOrNewTab(const Profile *profile, bool connect) {
+    Pane *ap = App_ActivePane();
+    if (ap && !ap->session) {
+        if (connect) App_ConnectPane(ap, profile);
+        else {
+            ap->profile = *profile;
+            ap->has_profile = true;
+            App_SetPaneTitle(ap, profile->name);
+        }
+        return ap;
+    }
+    Tab *t = App_NewTabWithProfile(profile, connect);
+    return t ? t->active : NULL;
+}
+
+void App_SplitActive(int dir) {
+    Tab *tab = App_ActiveTab();
+    if (!tab || !tab->active) return;
+    Pane *cur = tab->active;
+    SplitNode **link = find_leaf_link(&tab->root, cur);
+    if (!link) return;
+    if (count_leaves(tab->root) >= 16) {
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+    Pane *np = pane_create(tab, tab->view, ++g_app.next_pane_id);
+    if (!np) return;
+    SplitNode *old = *link;
+    SplitNode *nn = node_new_split(dir, old, node_new_leaf(np), tab->view);
+    if (!nn) {
+        pane_destroy(np);
+        return;
+    }
+    *link = nn;
+    tab->active = np;
+    App_Layout();
+    update_visuals();
+    if (np->hwnd) SetFocus(np->hwnd);
+    App_OnPaneFocused(np);
+    if (cur->has_profile && cur->session) {
+        App_ConnectPane(np, &cur->profile);
+    }
+    App_UpdateWindowTitle();
+}
+
+void App_ClosePane(Pane *p) {
+    if (!p || !p->tab) return;
+    Tab *tab = p->tab;
+    if (tab->root && tab->root->leaf) {
+        App_CloseTab(tab, true);
+        return;
+    }
+    bool was_active = tab->active == p;
+    if (!remove_leaf_node(&tab->root, p)) return;
+    if (was_active) tab->active = NULL;
+    pane_destroy(p);
+    if (was_active) {
+        tab->active = App_FirstPane(tab);
+        sync_tab_title(tab);
+    }
+    App_Layout();
+    update_visuals();
+    if (tab->active) {
+        if (tab->active->hwnd) SetFocus(tab->active->hwnd);
+        App_OnPaneFocused(tab->active);
+    }
+    App_RefreshChrome();
+    App_UpdateWindowTitle();
+}
+
+void App_CloseTabByIndex(int index, bool confirm) {
+    if (index < 0 || index >= g_app.tab_count) return;
+    App_CloseTab(g_app.tabs[index], confirm);
+}
+
+void App_CloseTab(Tab *tab, bool confirm) {
+    int idx = tab_index_of(tab);
+    if (idx < 0) return;
+    if (confirm && !g_app.closing) {
+        if (node_any_busy(tab->root)) {
+            wchar_t msg[512];
+            _snwprintf(msg, 512, L"标签页 \"%ls\" 中存在会话，确定要关闭吗？", tab->title);
+            msg[511] = 0;
+            if (MessageBoxW(g_app.main, msg, L"关闭标签页", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+        }
+    }
+    if (tab->root) node_destroy(tab->root, true);
+    tab->root = NULL;
+    tab->active = NULL;
+    if (tab->view) tabview_destroy(tab);
+    free(tab);
+    for (int i = idx; i < g_app.tab_count - 1; i++) g_app.tabs[i] = g_app.tabs[i + 1];
+    g_app.tab_count--;
+    g_app.tabs[g_app.tab_count] = NULL;
+    if (g_app.closing) return;
+    if (g_app.tab_count == 0) {
+        g_app.active_tab = -1;
+    } else if (g_app.active_tab == idx) {
+        g_app.active_tab = idx < g_app.tab_count ? idx : g_app.tab_count - 1;
+    } else if (g_app.active_tab > idx) {
+        g_app.active_tab--;
+    }
+    App_Layout();
+    Tab *nt = App_ActiveTab();
+    if (nt) {
+        if (nt->view) ShowWindow(nt->view, SW_SHOW);
+        if (nt->active && nt->active->hwnd) SetFocus(nt->active->hwnd);
+        if (nt->active) App_OnPaneFocused(nt->active);
+    }
+    update_visuals();
+    App_RefreshChrome();
+    App_UpdateWindowTitle();
+}
+
+void App_SetPaneTitle(Pane *p, const char *utf8) {
+    if (!p || !p->tab) return;
+    wchar_t w[256];
+    w[0] = 0;
+    if (utf8 && utf8[0]) {
+        utf8_to_wide_buf(utf8, w, 256);
+    }
+    wcscpy(p->remote_title, w);
+    p->remote_title[255] = 0;
+    Tab *tab = p->tab;
+    tab->title_from_remote = w[0] != 0;
+    if (tab->active == p) {
+        sync_tab_title(tab);
+        App_TabbarRefresh();
+        App_UpdateWindowTitle();
+    }
+}
+
+/* ---------------- session commands ---------------- */
+
+void App_ShowSessionDialog(int profile_index) {
+    dialogs_show_session(g_app.main, profile_index);
+}
+
+void App_ShowQuickConnectDialog(void) {
+    dialogs_show_quick(g_app.main);
+}
+
+void App_ToggleLog(Pane *p, bool show_errors) {
+    if (!p || !p->session) {
+        if (show_errors) {
+            MessageBoxW(g_app.main, L"当前窗格没有可用的会话。", L"日志记录", MB_OK | MB_ICONINFORMATION);
+        }
+        return;
+    }
+    Session *s = p->session;
+    bool enable = !session_log_active(s);
+    bool now_active = false;
+    char path[1024] = "";
+    char err[512] = "";
+    bool ok = session_log_toggle(s, enable, &now_active, path, sizeof path, err, sizeof err);
+    if (!ok) {
+        if (show_errors && err[0]) {
+            wchar_t *we = utf8_to_wide(err);
+            MessageBoxW(g_app.main, we, L"日志记录", MB_OK | MB_ICONWARNING);
+            free(we);
+        }
+    } else {
+        p->logging = now_active;
+        if (now_active && path[0]) str_copy(p->log_path, sizeof p->log_path, path);
+        if (!now_active) p->log_path[0] = 0;
+    }
+    App_RefreshChrome();
+}
+
+void App_OnSessionLog(Pane *p, bool active, const char *path, const char *err) {
+    if (!p) return;
+    p->logging = active;
+    if (active && path) str_copy(p->log_path, sizeof p->log_path, path);
+    if (!active) p->log_path[0] = 0;
+    if (err && err[0]) {
+        wchar_t *we = utf8_to_wide(err);
+        wchar_t msg[600];
+        _snwprintf(msg, 600, L"无法开始日志记录：%ls", we);
+        msg[599] = 0;
+        free(we);
+        MessageBoxW(g_app.main, msg, L"日志记录", MB_OK | MB_ICONWARNING);
+    }
+    App_RefreshChrome();
+}
+
+void App_DisconnectPane(Pane *p) {
+    if (!p || !p->session) return;
+    pane_disconnect(p, true);
+    update_visuals();
+    App_RefreshChrome();
+    App_UpdateWindowTitle();
+}
+
+void App_ReconnectPane(Pane *p) {
+    if (!p || !p->has_profile) return;
+    Profile prof = p->profile;
+    App_ConnectPane(p, &prof);
+}

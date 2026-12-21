@@ -1,0 +1,1336 @@
+#include "ui/app.h"
+#include "core/util.h"
+
+#include <shellapi.h>
+#include <windowsx.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+#define CLR_TOOLBAR_BG RGB(240, 240, 240)
+#define CLR_BORDER RGB(166, 166, 166)
+#define CLR_ACCENT RGB(58, 110, 165)
+#define CLR_HOVER_BG RGB(220, 235, 250)
+#define CLR_HOVER_BORDER RGB(134, 182, 232)
+#define CLR_TEXT RGB(30, 30, 30)
+#define CLR_TEXT_DIS RGB(165, 165, 165)
+#define CLR_PANEL_BG RGB(255, 255, 255)
+#define CLR_HEADER_BG RGB(230, 236, 243)
+#define CLR_TAB_INACTIVE RGB(222, 222, 222)
+#define CLR_TAB_HOVER RGB(238, 238, 238)
+#define CLR_SELECTION RGB(204, 228, 247)
+
+static const wchar_t *TOOLBAR_CLASS = L"PlexToolbar";
+static const wchar_t *TABBAR_CLASS = L"PlexTabBar";
+static const wchar_t *PANEL_CLASS = L"PlexPanel";
+static const wchar_t *STATUS_CLASS = L"PlexStatusBar";
+static const wchar_t *TABVIEW_CLASS = L"PlexTabView";
+static const wchar_t *SPLITTER_CLASS = L"PlexSplitter";
+
+static HFONT select_ui_font(HDC dc, bool bold, HFONT *old) {
+    HFONT f = bold && g_app.font_bold ? g_app.font_bold : g_app.font;
+    if (!f) f = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    *old = (HFONT)SelectObject(dc, f);
+    return *old;
+}
+
+static void fill_col(HDC dc, int x, int y, int w, int h, COLORREF col) {
+    RECT r = {x, y, x + w, y + h};
+    HBRUSH b = CreateSolidBrush(col);
+    FillRect(dc, &r, b);
+    DeleteObject(b);
+}
+
+static void frame_col(HDC dc, int x, int y, int w, int h, COLORREF col, int thick) {
+    fill_col(dc, x, y, w, thick, col);
+    fill_col(dc, x, y + h - thick, w, thick, col);
+    fill_col(dc, x, y, thick, h, col);
+    fill_col(dc, x + w - thick, y, thick, h, col);
+}
+
+static void line_col(HDC dc, int x0, int y0, int x1, int y1, COLORREF col, int thick) {
+    HPEN pen = CreatePen(PS_SOLID, thick, col);
+    HGDIOBJ old = SelectObject(dc, pen);
+    MoveToEx(dc, x0, y0, NULL);
+    LineTo(dc, x1, y1);
+    SelectObject(dc, old);
+    DeleteObject(pen);
+}
+
+static void draw_text_rect(HDC dc, const wchar_t *text, RECT rc, COLORREF col, UINT flags, bool bold) {
+    HFONT old;
+    select_ui_font(dc, bold, &old);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, col);
+    DrawTextW(dc, text, -1, &rc, flags);
+    SelectObject(dc, old);
+}
+
+static HDC begin_buffer(HWND hwnd, PAINTSTRUCT *ps, HBITMAP *bmp, HGDIOBJ *old, int *w, int *h) {
+    HDC dc = BeginPaint(hwnd, ps);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    *w = rc.right - rc.left;
+    *h = rc.bottom - rc.top;
+    if (*w < 1) *w = 1;
+    if (*h < 1) *h = 1;
+    HDC mem = CreateCompatibleDC(dc);
+    *bmp = CreateCompatibleBitmap(dc, *w, *h);
+    *old = SelectObject(mem, *bmp);
+    return mem;
+}
+
+static void end_buffer(HWND hwnd, PAINTSTRUCT *ps, HDC mem, HBITMAP bmp, HGDIOBJ old, int w, int h) {
+    BitBlt(ps->hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    EndPaint(hwnd, ps);
+}
+
+/* ---------------- Toolbar ---------------- */
+
+typedef struct {
+    int id;
+    const wchar_t *label;
+    bool sep_before;
+} ToolbarItem;
+
+static const ToolbarItem g_tb_items[] = {
+    {IDM_FILE_NEW_SESSION, L"新建", false},
+    {IDM_FILE_QUICK_CONNECT, L"快速连接", false},
+    {IDM_VIEW_PANEL, L"会话管理器", true},
+    {IDM_VIEW_SPLIT_H, L"左右分屏", true},
+    {IDM_VIEW_SPLIT_V, L"上下分屏", false},
+    {IDM_EDIT_COPY, L"复制", true},
+    {IDM_EDIT_PASTE, L"粘贴", false},
+    {IDM_TOOLS_LOG, L"日志", true},
+    {IDM_TOOLS_DISCONNECT, L"断开", false},
+};
+#define TB_COUNT ((int)(sizeof(g_tb_items) / sizeof(g_tb_items[0])))
+
+static RECT g_tb_rc[TB_COUNT];
+static int g_tb_hover = -1;
+static bool g_tb_tracking = false;
+
+int chrome_toolbar_height(void) {
+    return g_app.show_toolbar ? MulDiv(40, g_app.dpi, 96) : 0;
+}
+
+static bool toolbar_enabled(int id) {
+    Pane *p = App_ActivePane();
+    bool has = p != NULL;
+    bool conn = p && session_connected(p->session);
+    switch (id) {
+        case IDM_EDIT_COPY: return has && p->sel_active;
+        case IDM_EDIT_PASTE: return conn;
+        case IDM_TOOLS_LOG: return conn;
+        case IDM_TOOLS_DISCONNECT: return p && p->session && p->state != SS_IDLE && p->state != SS_DISCONNECTED && p->state != SS_FAILED;
+        case IDM_VIEW_SPLIT_H:
+        case IDM_VIEW_SPLIT_V: return has;
+        default: return true;
+    }
+}
+
+static void toolbar_calc(HWND hwnd) {
+    HDC dc = GetDC(hwnd);
+    HFONT old;
+    select_ui_font(dc, false, &old);
+    int x = 4;
+    for (int i = 0; i < TB_COUNT; i++) {
+        if (g_tb_items[i].sep_before) x += 9;
+        SIZE sz;
+        GetTextExtentPoint32W(dc, g_tb_items[i].label, (int)wcslen(g_tb_items[i].label), &sz);
+        int w = 6 + 24 + 5 + sz.cx + 8;
+        g_tb_rc[i].left = x;
+        g_tb_rc[i].top = 4;
+        g_tb_rc[i].right = x + w;
+        g_tb_rc[i].bottom = chrome_toolbar_height() - 4;
+        x += w;
+    }
+    SelectObject(dc, old);
+    ReleaseDC(hwnd, dc);
+}
+
+static void tb_fill(HDC dc, int x, int y, int w, int h, COLORREF c) {
+    RECT r = {x, y, x + w, y + h};
+    HBRUSH b = CreateSolidBrush(c);
+    FillRect(dc, &r, b);
+    DeleteObject(b);
+}
+
+static void draw_tool_icon(HDC dc, int id, int x, int y, bool disabled) {
+    COLORREF blue = disabled ? RGB(170, 170, 170) : RGB(58, 110, 165);
+    COLORREF lblue = disabled ? RGB(205, 205, 205) : RGB(176, 205, 235);
+    COLORREF green = disabled ? RGB(170, 170, 170) : RGB(40, 160, 80);
+    COLORREF yellow = disabled ? RGB(180, 180, 180) : RGB(240, 190, 40);
+    COLORREF red = disabled ? RGB(170, 170, 170) : RGB(205, 60, 50);
+    COLORREF white = RGB(255, 255, 255);
+    COLORREF gray = disabled ? RGB(170, 170, 170) : RGB(120, 120, 120);
+    switch (id) {
+        case IDM_FILE_NEW_SESSION:
+            frame_col(dc, x + 1, y + 3, 17, 12, blue, 2);
+            tb_fill(dc, x + 4, y + 6, 11, 1, lblue);
+            tb_fill(dc, x + 7, y + 14, 7, 2, blue);
+            tb_fill(dc, x + 15, y + 13, 8, 2, green);
+            tb_fill(dc, x + 18, y + 10, 2, 8, green);
+            break;
+        case IDM_FILE_QUICK_CONNECT: {
+            POINT pts[7] = {{x + 12, y + 1}, {x + 5, y + 13}, {x + 11, y + 13}, {x + 9, y + 22},
+                            {x + 18, y + 10}, {x + 12, y + 10}, {x + 15, y + 1}};
+            HBRUSH b = CreateSolidBrush(yellow);
+            HGDIOBJ ob = SelectObject(dc, b);
+            HPEN p = CreatePen(PS_SOLID, 1, disabled ? gray : RGB(190, 130, 10));
+            HGDIOBJ op = SelectObject(dc, p);
+            Polygon(dc, pts, 7);
+            SelectObject(dc, op);
+            SelectObject(dc, ob);
+            DeleteObject(p);
+            DeleteObject(b);
+            break;
+        }
+        case IDM_VIEW_PANEL:
+            frame_col(dc, x + 1, y + 3, 22, 17, blue, 1);
+            tb_fill(dc, x + 2, y + 4, 7, 15, lblue);
+            tb_fill(dc, x + 10, y + 6, 11, 1, blue);
+            tb_fill(dc, x + 10, y + 9, 9, 1, blue);
+            tb_fill(dc, x + 10, y + 12, 11, 1, blue);
+            tb_fill(dc, x + 10, y + 15, 7, 1, blue);
+            break;
+        case IDM_VIEW_SPLIT_H:
+            frame_col(dc, x + 1, y + 3, 22, 17, blue, 1);
+            tb_fill(dc, x + 2, y + 4, 9, 15, lblue);
+            tb_fill(dc, x + 12, y + 4, 10, 15, white);
+            line_col(dc, x + 11, y + 3, x + 11, y + 20, blue, 2);
+            break;
+        case IDM_VIEW_SPLIT_V:
+            frame_col(dc, x + 1, y + 3, 22, 17, blue, 1);
+            tb_fill(dc, x + 2, y + 4, 20, 6, lblue);
+            tb_fill(dc, x + 2, y + 12, 20, 7, white);
+            line_col(dc, x + 1, y + 11, x + 22, y + 11, blue, 2);
+            break;
+        case IDM_EDIT_COPY:
+            frame_col(dc, x + 7, y + 3, 13, 16, gray, 1);
+            tb_fill(dc, x + 8, y + 4, 11, 14, white);
+            frame_col(dc, x + 3, y + 6, 13, 16, blue, 1);
+            tb_fill(dc, x + 4, y + 7, 11, 14, white);
+            tb_fill(dc, x + 6, y + 10, 7, 1, blue);
+            tb_fill(dc, x + 6, y + 13, 7, 1, blue);
+            tb_fill(dc, x + 6, y + 16, 5, 1, blue);
+            break;
+        case IDM_EDIT_PASTE:
+            tb_fill(dc, x + 4, y + 2, 15, 4, gray);
+            frame_col(dc, x + 3, y + 4, 18, 18, blue, 1);
+            tb_fill(dc, x + 4, y + 5, 16, 16, white);
+            tb_fill(dc, x + 8, y + 2, 7, 4, gray);
+            tb_fill(dc, x + 7, y + 10, 10, 1, blue);
+            tb_fill(dc, x + 7, y + 13, 10, 1, blue);
+            tb_fill(dc, x + 7, y + 16, 7, 1, blue);
+            break;
+        case IDM_TOOLS_LOG:
+            frame_col(dc, x + 4, y + 2, 15, 20, blue, 1);
+            tb_fill(dc, x + 5, y + 3, 13, 18, white);
+            tb_fill(dc, x + 7, y + 7, 9, 1, blue);
+            tb_fill(dc, x + 7, y + 10, 9, 1, blue);
+            tb_fill(dc, x + 7, y + 13, 9, 1, blue);
+            tb_fill(dc, x + 7, y + 16, 6, 1, blue);
+            break;
+        case IDM_TOOLS_DISCONNECT:
+            line_col(dc, x + 5, y + 5, x + 19, y + 19, red, 3);
+            line_col(dc, x + 19, y + 5, x + 5, y + 19, red, 3);
+            break;
+        default:
+            frame_col(dc, x + 2, y + 3, 20, 18, gray, 1);
+            break;
+    }
+    (void)id;
+}
+
+static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_SIZE:
+            toolbar_calc(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HBITMAP bmp;
+            HGDIOBJ old;
+            int w, h;
+            HDC dc = begin_buffer(hwnd, &ps, &bmp, &old, &w, &h);
+            toolbar_calc(hwnd);
+            HBRUSH bg = CreateSolidBrush(CLR_TOOLBAR_BG);
+            FillRect(dc, &ps.rcPaint, bg);
+            RECT all = {0, 0, w, h};
+            FillRect(dc, &all, bg);
+            DeleteObject(bg);
+            fill_col(dc, 0, 0, w, 1, RGB(255, 255, 255));
+            fill_col(dc, 0, h - 1, w, 1, CLR_BORDER);
+            for (int i = 0; i < TB_COUNT; i++) {
+                if (g_tb_items[i].sep_before) {
+                    int sx = g_tb_rc[i].left - 5;
+                    line_col(dc, sx, 7, sx, h - 7, RGB(190, 190, 190), 1);
+                    line_col(dc, sx + 1, 7, sx + 1, h - 7, RGB(255, 255, 255), 1);
+                }
+                RECT r = g_tb_rc[i];
+                bool en = toolbar_enabled(g_tb_items[i].id);
+                bool checked = false;
+                if (g_tb_items[i].id == IDM_VIEW_PANEL) checked = g_app.show_panel;
+                if (g_tb_hover == i && en) {
+                    fill_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, en ? CLR_HOVER_BG : CLR_TOOLBAR_BG);
+                    frame_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, CLR_HOVER_BORDER, 1);
+                } else if (checked) {
+                    fill_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, RGB(226, 236, 248));
+                    frame_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, RGB(180, 200, 225), 1);
+                }
+                draw_tool_icon(dc, g_tb_items[i].id, r.left + 6, r.top + (r.bottom - r.top - 24) / 2, !en);
+                RECT tr = {r.left + 6 + 24 + 4, r.top, r.right - 6, r.bottom};
+                draw_text_rect(dc, g_tb_items[i].label, tr, en ? CLR_TEXT : CLR_TEXT_DIS,
+                               DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS, false);
+            }
+            end_buffer(hwnd, &ps, dc, bmp, old, w, h);
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (!g_tb_tracking) {
+                TRACKMOUSEEVENT tme = {sizeof tme, TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&tme);
+                g_tb_tracking = true;
+            }
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            int hit = -1;
+            for (int i = 0; i < TB_COUNT; i++) {
+                if (PtInRect(&g_tb_rc[i], pt)) {
+                    hit = i;
+                    break;
+                }
+            }
+            if (hit != g_tb_hover) {
+                g_tb_hover = hit;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            g_tb_tracking = false;
+            g_tb_hover = -1;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_LBUTTONDOWN: {
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            for (int i = 0; i < TB_COUNT; i++) {
+                if (PtInRect(&g_tb_rc[i], pt)) {
+                    if (toolbar_enabled(g_tb_items[i].id)) {
+                        Pane *ap = App_ActivePane();
+                        if (ap && ap->hwnd) SetFocus(ap->hwnd);
+                        PostMessageW(g_app.main, WM_COMMAND, (WPARAM)g_tb_items[i].id, 0);
+                    }
+                    return 0;
+                }
+            }
+            return 0;
+        }
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+/* ---------------- Tab bar ---------------- */
+
+typedef struct {
+    RECT rc[PLEX_MAX_TABS];
+    RECT close_rc[PLEX_MAX_TABS];
+    RECT plus_rc;
+    RECT left_rc, right_rc;
+    bool has_overflow;
+    int scroll;
+    int visible_count;
+    int vis_index[PLEX_MAX_TABS];
+} TabBarGeom;
+
+static TabBarGeom g_tabgeom;
+static int g_tab_hover = -1; /* tab index or -1 */
+static int g_tab_hover_close = -1;
+static bool g_tab_hover_plus = false;
+static bool g_tab_hover_left = false, g_tab_hover_right = false;
+static bool g_tab_tracking = false;
+
+int chrome_tabbar_height(void) {
+    return g_app.show_tabbar ? MulDiv(28, g_app.dpi, 96) : 0;
+}
+
+static int tabbar_arrow_w(void) {
+    return MulDiv(18, g_app.dpi, 96);
+}
+
+static void tabbar_calc(HWND hwnd) {
+    memset(&g_tabgeom, 0, sizeof g_tabgeom);
+    memset(g_tabgeom.rc, 0, sizeof g_tabgeom.rc);
+    memset(g_tabgeom.close_rc, 0, sizeof g_tabgeom.close_rc);
+    RECT crc;
+    GetClientRect(hwnd, &crc);
+    int cw = crc.right - crc.left;
+    int ch = crc.bottom - crc.top;
+    HDC dc = GetDC(hwnd);
+    HFONT old;
+    select_ui_font(dc, false, &old);
+    int widths[PLEX_MAX_TABS];
+    int total = 0;
+    for (int i = 0; i < g_app.tab_count; i++) {
+        SIZE sz;
+        GetTextExtentPoint32W(dc, g_app.tabs[i]->title, (int)wcslen(g_app.tabs[i]->title), &sz);
+        int w = sz.cx + 46;
+        if (w < 108) w = 108;
+        if (w > 210) w = 210;
+        widths[i] = w;
+        total += w;
+    }
+    SelectObject(dc, old);
+    ReleaseDC(hwnd, dc);
+    int plus_w = MulDiv(28, g_app.dpi, 96);
+    int content = total + plus_w + 4;
+    int arrows = tabbar_arrow_w();
+    int avail = cw;
+    g_tabgeom.has_overflow = content > cw;
+    if (g_tabgeom.has_overflow) {
+        avail = cw - arrows * 2;
+        if (avail < 50) avail = 50;
+    }
+    /* Keep the active tab visible. */
+    if (g_app.active_tab >= 0 && g_app.active_tab < g_app.tab_count) {
+        int left = 4, right = 4;
+        for (int i = 0; i < g_app.tab_count; i++) {
+            if (i < g_app.active_tab) left += widths[i];
+            if (i <= g_app.active_tab) right += widths[i];
+        }
+        if (left - g_tabgeom.scroll < 0) g_tabgeom.scroll = left;
+        if (right - g_tabgeom.scroll > avail) g_tabgeom.scroll = right - avail;
+    }
+    int maxscroll = content - avail;
+    if (maxscroll < 0) maxscroll = 0;
+    if (g_tabgeom.scroll > maxscroll) g_tabgeom.scroll = maxscroll;
+    if (g_tabgeom.scroll < 0) g_tabgeom.scroll = 0;
+
+    int x = 4 - g_tabgeom.scroll;
+    for (int i = 0; i < g_app.tab_count; i++) {
+        RECT rc = {x, MulDiv(3, g_app.dpi, 96), x + widths[i], ch};
+        if (rc.right > 0 && rc.left < avail) {
+            g_tabgeom.rc[i] = rc;
+            g_tabgeom.vis_index[g_tabgeom.visible_count++] = i;
+            int cw_close = MulDiv(18, g_app.dpi, 96);
+            RECT cl = {rc.right - cw_close - 4, rc.top + (rc.bottom - rc.top - cw_close) / 2,
+                       rc.right - 4, rc.top + (rc.bottom - rc.top - cw_close) / 2 + cw_close};
+            g_tabgeom.close_rc[i] = cl;
+        } else {
+            SetRectEmpty(&g_tabgeom.rc[i]);
+            SetRectEmpty(&g_tabgeom.close_rc[i]);
+        }
+        x += widths[i];
+    }
+    int plus_x = 4 + total - g_tabgeom.scroll;
+    if (!g_tabgeom.has_overflow && plus_x + plus_w > cw) plus_x = cw - plus_w;
+    if (plus_x >= 0 && plus_x + plus_w <= avail) {
+        g_tabgeom.plus_rc.left = plus_x;
+        g_tabgeom.plus_rc.right = plus_x + plus_w;
+        g_tabgeom.plus_rc.top = MulDiv(4, g_app.dpi, 96);
+        g_tabgeom.plus_rc.bottom = ch - MulDiv(2, g_app.dpi, 96);
+    } else {
+        SetRectEmpty(&g_tabgeom.plus_rc);
+    }
+    if (g_tabgeom.has_overflow) {
+        g_tabgeom.left_rc.left = cw - arrows * 2;
+        g_tabgeom.left_rc.right = cw - arrows;
+        g_tabgeom.left_rc.top = 2;
+        g_tabgeom.left_rc.bottom = ch - 1;
+        g_tabgeom.right_rc.left = cw - arrows;
+        g_tabgeom.right_rc.right = cw;
+        g_tabgeom.right_rc.top = 2;
+        g_tabgeom.right_rc.bottom = ch - 1;
+    }
+}
+
+static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_SIZE:
+            tabbar_calc(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HBITMAP bmp;
+            HGDIOBJ old;
+            int w, h;
+            HDC dc = begin_buffer(hwnd, &ps, &bmp, &old, &w, &h);
+            tabbar_calc(hwnd);
+            HBRUSH bg = CreateSolidBrush(RGB(214, 214, 214));
+            RECT all = {0, 0, w, h};
+            FillRect(dc, &all, bg);
+            DeleteObject(bg);
+            fill_col(dc, 0, 0, w, 1, RGB(250, 250, 250));
+            fill_col(dc, 0, h - 1, w, 1, RGB(140, 140, 140));
+            HFONT f_old;
+            select_ui_font(dc, false, &f_old);
+            for (int vi = 0; vi < g_tabgeom.visible_count; vi++) {
+                int i = g_tabgeom.vis_index[vi];
+                Tab *tab = g_app.tabs[i];
+                RECT rc = g_tabgeom.rc[i];
+                bool active = i == g_app.active_tab;
+                COLORREF bgc = active ? RGB(255, 255, 255) : (g_tab_hover == i ? CLR_TAB_HOVER : CLR_TAB_INACTIVE);
+                fill_col(dc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, bgc);
+                if (active) {
+                    fill_col(dc, rc.left, rc.top, rc.right - rc.left, 2, CLR_ACCENT);
+                } else {
+                    fill_col(dc, rc.left, rc.top, 1, rc.bottom - rc.top, RGB(190, 190, 190));
+                }
+                fill_col(dc, rc.right - 1, rc.top, 1, rc.bottom - rc.top, RGB(190, 190, 190));
+                RECT tr = {rc.left + 8, rc.top, rc.right - 26, rc.bottom};
+                HFONT f = active && g_app.font_bold ? g_app.font_bold : g_app.font;
+                HFONT of = (HFONT)SelectObject(dc, f ? f : (HFONT)GetStockObject(DEFAULT_GUI_FONT));
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, active ? RGB(20, 20, 20) : RGB(70, 70, 70));
+                DrawTextW(dc, tab->title, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+                SelectObject(dc, of);
+                /* Close glyph: two slanted lines. */
+                RECT cl = g_tabgeom.close_rc[i];
+                bool hov_close = g_tab_hover_close == i;
+                int cx = (cl.left + cl.right) / 2, cy = (cl.top + cl.bottom) / 2;
+                int d = MulDiv(4, g_app.dpi, 96);
+                if (hov_close) fill_col(dc, cl.left, cl.top, cl.right - cl.left, cl.bottom - cl.top, RGB(210, 90, 80));
+                COLORREF xc = hov_close ? RGB(255, 255, 255) : RGB(90, 90, 90);
+                line_col(dc, cx - d, cy - d, cx + d, cy + d, xc, 1);
+                line_col(dc, cx + d, cy - d, cx - d, cy + d, xc, 1);
+            }
+            SelectObject(dc, f_old);
+            /* Plus button */
+            if (!IsRectEmpty(&g_tabgeom.plus_rc)) {
+                RECT pr = g_tabgeom.plus_rc;
+                if (g_tab_hover_plus) fill_col(dc, pr.left, pr.top, pr.right - pr.left, pr.bottom - pr.top, CLR_HOVER_BG);
+                int cx = (pr.left + pr.right) / 2, cy = (pr.top + pr.bottom) / 2;
+                int r = MulDiv(6, g_app.dpi, 96);
+                COLORREF pc = g_tab_hover_plus ? CLR_ACCENT : RGB(70, 70, 70);
+                line_col(dc, cx - r, cy, cx + r, cy, pc, 2);
+                line_col(dc, cx, cy - r, cx, cy + r, pc, 2);
+            }
+            if (g_tabgeom.has_overflow) {
+                int arrows = tabbar_arrow_w();
+                bool left_h = g_tab_hover_left, right_h = g_tab_hover_right;
+                if (left_h) fill_col(dc, g_tabgeom.left_rc.left, g_tabgeom.left_rc.top, arrows, g_tabgeom.left_rc.bottom - g_tabgeom.left_rc.top, CLR_HOVER_BG);
+                if (right_h) fill_col(dc, g_tabgeom.right_rc.left, g_tabgeom.right_rc.top, arrows, g_tabgeom.right_rc.bottom - g_tabgeom.right_rc.top, CLR_HOVER_BG);
+                int lx = (g_tabgeom.left_rc.left + g_tabgeom.left_rc.right) / 2, ly = h / 2;
+                int rx = (g_tabgeom.right_rc.left + g_tabgeom.right_rc.right) / 2;
+                line_col(dc, lx + 3, ly - 4, lx - 3, ly, RGB(70, 70, 70), 2);
+                line_col(dc, lx - 3, ly, lx + 3, ly + 4, RGB(70, 70, 70), 2);
+                line_col(dc, rx - 3, ly - 4, rx + 3, ly, RGB(70, 70, 70), 2);
+                line_col(dc, rx + 3, ly, rx - 3, ly + 4, RGB(70, 70, 70), 2);
+            }
+            end_buffer(hwnd, &ps, dc, bmp, old, w, h);
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (!g_tab_tracking) {
+                TRACKMOUSEEVENT tme = {sizeof tme, TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&tme);
+                g_tab_tracking = true;
+            }
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            int nh = -1, nclose = -1;
+            bool nplus = false, nleft = false, nright = false;
+            for (int i = 0; i < g_app.tab_count; i++) {
+                if (PtInRect(&g_tabgeom.close_rc[i], pt)) {
+                    nh = i;
+                    nclose = i;
+                    break;
+                }
+                if (PtInRect(&g_tabgeom.rc[i], pt)) {
+                    nh = i;
+                    break;
+                }
+            }
+            if (nh < 0) {
+                if (PtInRect(&g_tabgeom.plus_rc, pt)) nplus = true;
+                if (g_tabgeom.has_overflow && PtInRect(&g_tabgeom.left_rc, pt)) nleft = true;
+                if (g_tabgeom.has_overflow && PtInRect(&g_tabgeom.right_rc, pt)) nright = true;
+            }
+            if (nh != g_tab_hover || nclose != g_tab_hover_close || nplus != g_tab_hover_plus || nleft != g_tab_hover_left ||
+                nright != g_tab_hover_right) {
+                g_tab_hover = nh;
+                g_tab_hover_close = nclose;
+                g_tab_hover_plus = nplus;
+                g_tab_hover_left = nleft;
+                g_tab_hover_right = nright;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            g_tab_tracking = false;
+            g_tab_hover = -1;
+            g_tab_hover_close = -1;
+            g_tab_hover_plus = g_tab_hover_left = g_tab_hover_right = false;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_LBUTTONDOWN: {
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            for (int i = 0; i < g_app.tab_count; i++) {
+                if (PtInRect(&g_tabgeom.close_rc[i], pt)) {
+                    App_CloseTabByIndex(i, true);
+                    return 0;
+                }
+                if (PtInRect(&g_tabgeom.rc[i], pt)) {
+                    App_SetActiveTab(i);
+                    return 0;
+                }
+            }
+            if (PtInRect(&g_tabgeom.plus_rc, pt)) {
+                App_NewEmptyTab();
+                dialogs_show_quick(g_app.main);
+                return 0;
+            }
+            if (g_tabgeom.has_overflow && PtInRect(&g_tabgeom.left_rc, pt)) {
+                g_tabgeom.scroll -= MulDiv(140, g_app.dpi, 96);
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+            if (g_tabgeom.has_overflow && PtInRect(&g_tabgeom.right_rc, pt)) {
+                g_tabgeom.scroll += MulDiv(140, g_app.dpi, 96);
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+            return 0;
+        }
+        case WM_LBUTTONDBLCLK: {
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            bool on_tab = false;
+            for (int i = 0; i < g_app.tab_count; i++) {
+                if (PtInRect(&g_tabgeom.rc[i], pt) || PtInRect(&g_tabgeom.close_rc[i], pt)) on_tab = true;
+            }
+            if (!on_tab && !PtInRect(&g_tabgeom.plus_rc, pt)) {
+                App_NewEmptyTab();
+                dialogs_show_quick(g_app.main);
+            }
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            if (delta > 0) {
+                g_tabgeom.scroll -= MulDiv(60, g_app.dpi, 96);
+                InvalidateRect(hwnd, NULL, FALSE);
+            } else if (delta < 0) {
+                g_tabgeom.scroll += MulDiv(60, g_app.dpi, 96);
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+/* ---------------- Session manager panel ---------------- */
+
+static RECT g_panel_btn_rc[4];
+static int g_panel_hover_btn = -1;
+static int g_panel_content_h = 0;
+static bool g_panel_tracking = false;
+
+int chrome_panel_width(void) {
+    return g_app.show_panel ? MulDiv(214, g_app.dpi, 96) : 0;
+}
+
+static int panel_header_h(void) { return MulDiv(28, g_app.dpi, 96); }
+static int panel_footer_h(void) { return MulDiv(32, g_app.dpi, 96); }
+static int panel_row_header_h(void) { return MulDiv(22, g_app.dpi, 96); }
+static int panel_row_session_h(void) { return MulDiv(24, g_app.dpi, 96); }
+
+static void panel_calc_buttons(HWND hwnd, int w, int h) {
+    int fh = panel_footer_h();
+    int top = h - fh + 4;
+    int bh = fh - 8;
+    const int gap = 3;
+    int bw = (w - 8 - gap * 3) / 4;
+    for (int i = 0; i < 4; i++) {
+        g_panel_btn_rc[i].left = 4 + i * (bw + gap);
+        g_panel_btn_rc[i].right = g_panel_btn_rc[i].left + bw;
+        g_panel_btn_rc[i].top = top;
+        g_panel_btn_rc[i].bottom = top + bh;
+    }
+}
+
+static void panel_draw_icon(HDC dc, bool folder, int x, int y, COLORREF c) {
+    if (folder) {
+        fill_col(dc, x, y + 2, 12, 9, RGB(240, 200, 90));
+        fill_col(dc, x, y + 1, 5, 3, RGB(214, 170, 60));
+        fill_col(dc, x + 1, y + 4, 10, 1, RGB(255, 230, 150));
+    } else {
+        frame_col(dc, x, y + 1, 13, 9, c, 1);
+        fill_col(dc, x + 2, y + 3, 9, 6, RGB(235, 244, 255));
+        fill_col(dc, x + 5, y + 10, 3, 2, c);
+        fill_col(dc, x + 2, y + 12, 9, 1, c);
+    }
+}
+
+static void panel_context_menu(HWND hwnd, int profile_index, int sx, int sy) {
+    if (profile_index < 0 || profile_index >= g_app.cfg->profile_count) return;
+    g_app.panel_selected = profile_index;
+    InvalidateRect(hwnd, NULL, FALSE);
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, 1, L"连接");
+    AppendMenuW(m, MF_STRING, 2, L"编辑");
+    AppendMenuW(m, MF_STRING, 3, L"复制");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, 4, L"删除");
+    Pane *ap = App_ActivePane();
+    HWND owner = ap && ap->hwnd ? ap->hwnd : g_app.main;
+    SetForegroundWindow(owner);
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, sx, sy, 0, owner, NULL);
+    DestroyMenu(m);
+    PostMessageW(g_app.main, WM_NULL, 0, 0);
+    if (cmd == 1) {
+        App_NewTabWithProfile(&g_app.cfg->profiles[profile_index], true);
+    } else if (cmd == 2) {
+        dialogs_show_session(g_app.main, profile_index);
+    } else if (cmd == 3) {
+        PostMessageW(g_app.main, WM_COMMAND, MAKEWPARAM(IDC_PANEL_DUPLICATE_INTERNAL, 0), 0);
+    } else if (cmd == 4) {
+        PostMessageW(g_app.main, WM_COMMAND, MAKEWPARAM(IDC_PANEL_DELETE_INTERNAL, 0), 0);
+    }
+}
+
+static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_SIZE:
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HBITMAP bmp;
+            HGDIOBJ old;
+            int w, h;
+            HDC dc = begin_buffer(hwnd, &ps, &bmp, &old, &w, &h);
+            HBRUSH bg = CreateSolidBrush(CLR_PANEL_BG);
+            RECT all = {0, 0, w, h};
+            FillRect(dc, &all, bg);
+            DeleteObject(bg);
+            fill_col(dc, w - 1, 0, 1, h, RGB(190, 190, 190));
+            int hh = panel_header_h();
+            fill_col(dc, 0, 0, w - 1, hh, CLR_HEADER_BG);
+            fill_col(dc, 0, hh - 1, w - 1, 1, RGB(185, 195, 208));
+            RECT hr = {MulDiv(10, g_app.dpi, 96), 0, w - 8, hh};
+            draw_text_rect(dc, L"会话管理器", hr, RGB(35, 55, 80), DT_SINGLELINE | DT_VCENTER | DT_LEFT, true);
+
+            int fh = panel_footer_h();
+            int list_top = hh;
+            int list_bottom = h - fh;
+            HRGN clip = CreateRectRgn(0, list_top, w, list_bottom);
+            SelectClipRgn(dc, clip);
+            int y = list_top - g_app.panel_scroll;
+            HFONT ofont;
+            select_ui_font(dc, false, &ofont);
+            SetBkMode(dc, TRANSPARENT);
+            int rh = panel_row_header_h();
+            int rs = panel_row_session_h();
+            int dpi = g_app.dpi;
+            if (g_app.cfg->profile_count == 0) {
+                RECT er = {12, list_top + 30, w - 12, list_top + 90};
+                SetTextColor(dc, RGB(140, 140, 140));
+                DrawTextW(dc, L"暂无会话\n点击下方“新建”创建 SSH 会话", -1, &er, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+            }
+            for (int i = 0; i < g_app.panel_row_count; i++) {
+                PanelRow *row = &g_app.panel_rows[i];
+                int row_h = row->header ? rh : rs;
+                if (y + row_h >= list_top && y <= list_bottom) {
+                    if (row->header) {
+                        fill_col(dc, 4, y, w - 10, row_h, RGB(246, 247, 249));
+                        panel_draw_icon(dc, true, MulDiv(10, dpi, 96), y + (row_h - 14) / 2, RGB(200, 160, 60));
+                        int count = 0;
+                        for (int j = i + 1; j < g_app.panel_row_count && !g_app.panel_rows[j].header; j++) count++;
+                        wchar_t label[160], cnt[32];
+                        wchar_t *wf = utf8_to_wide(row->folder[0] ? row->folder : "默认");
+                        _snwprintf(label, 160, L"%ls", wf);
+                        free(wf);
+                        _snwprintf(cnt, 32, L"(%d)", count);
+                        RECT rr = {MulDiv(28, dpi, 96), y, w - 40, y + row_h};
+                        SetTextColor(dc, RGB(60, 75, 95));
+                        HFONT fo = (HFONT)SelectObject(dc, g_app.font_bold ? g_app.font_bold : g_app.font);
+                        DrawTextW(dc, label, -1, &rr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+                        SelectObject(dc, fo);
+                        SIZE csz;
+                        GetTextExtentPoint32W(dc, cnt, (int)wcslen(cnt), &csz);
+                        RECT cr = {w - csz.cx - 14, y, w - 8, y + row_h};
+                        SetTextColor(dc, RGB(140, 150, 165));
+                        DrawTextW(dc, cnt, -1, &cr, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+                    } else {
+                        int pi = row->profile;
+                        bool selected = pi == g_app.panel_selected;
+                        if (selected) fill_col(dc, 4, y, w - 10, row_h, CLR_SELECTION);
+                        panel_draw_icon(dc, false, MulDiv(24, dpi, 96), y + (row_h - 14) / 2, selected ? CLR_ACCENT : RGB(80, 110, 145));
+                        wchar_t *wn = utf8_to_wide(g_app.cfg->profiles[pi].name);
+                        RECT rr = {MulDiv(44, dpi, 96), y, w - 12, y + row_h};
+                        SetTextColor(dc, RGB(25, 25, 25));
+                        DrawTextW(dc, wn, -1, &rr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+                        free(wn);
+                    }
+                }
+                y += row_h;
+            }
+            SelectObject(dc, ofont);
+            g_panel_content_h = (y + g_app.panel_scroll) - list_top;
+            SelectClipRgn(dc, NULL);
+            DeleteObject(clip);
+            /* Scrollbar */
+            if (g_panel_content_h > list_bottom - list_top) {
+                int track = list_bottom - list_top;
+                int maxs = g_panel_content_h - track;
+                int thumb = track * track / g_panel_content_h;
+                if (thumb < 24) thumb = 24;
+                int ty = list_top + (track - thumb) * g_app.panel_scroll / (maxs > 0 ? maxs : 1);
+                fill_col(dc, w - 7, ty, 5, thumb, RGB(170, 180, 190));
+            }
+            /* Footer buttons */
+            panel_calc_buttons(hwnd, w, h);
+            const wchar_t *labels[4] = {L"新建", L"编辑", L"复制", L"删除"};
+            bool sel = g_app.panel_selected >= 0 && g_app.panel_selected < g_app.cfg->profile_count;
+            fill_col(dc, 0, h - fh, w - 1, fh, RGB(244, 244, 244));
+            fill_col(dc, 0, h - fh, w - 1, 1, RGB(210, 210, 210));
+            for (int i = 0; i < 4; i++) {
+                RECT r = g_panel_btn_rc[i];
+                bool en = i == 0 || sel;
+                if (g_panel_hover_btn == i && en) fill_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, CLR_HOVER_BG);
+                frame_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, en ? RGB(190, 195, 200) : RGB(222, 222, 222), 1);
+                draw_text_rect(dc, labels[i], r, en ? RGB(40, 40, 40) : CLR_TEXT_DIS, DT_SINGLELINE | DT_VCENTER | DT_CENTER, false);
+            }
+            end_buffer(hwnd, &ps, dc, bmp, old, w, h);
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (!g_panel_tracking) {
+                TRACKMOUSEEVENT tme = {sizeof tme, TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&tme);
+                g_panel_tracking = true;
+            }
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            int hb = -1;
+            for (int i = 0; i < 4; i++) {
+                if (PtInRect(&g_panel_btn_rc[i], pt)) hb = i;
+            }
+            if (hb != g_panel_hover_btn) {
+                g_panel_hover_btn = hb;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            g_panel_tracking = false;
+            g_panel_hover_btn = -1;
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_LBUTTONDOWN: {
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            SetFocus(g_app.main);
+            RECT crc;
+            GetClientRect(hwnd, &crc);
+            panel_calc_buttons(hwnd, crc.right, crc.bottom);
+            for (int i = 0; i < 4; i++) {
+                if (PtInRect(&g_panel_btn_rc[i], pt)) {
+                    bool sel = g_app.panel_selected >= 0 && g_app.panel_selected < g_app.cfg->profile_count;
+                    if (i == 0) dialogs_show_session(g_app.main, -1);
+                    else if (i == 1 && sel) dialogs_show_session(g_app.main, g_app.panel_selected);
+                    else if (i == 2 && sel) PostMessageW(g_app.main, WM_COMMAND, MAKEWPARAM(IDC_PANEL_DUPLICATE_INTERNAL, 0), 0);
+                    else if (i == 3 && sel) PostMessageW(g_app.main, WM_COMMAND, MAKEWPARAM(IDC_PANEL_DELETE_INTERNAL, 0), 0);
+                    return 0;
+                }
+            }
+            int hh = panel_header_h();
+            int fh = panel_footer_h();
+            if (pt.y >= hh && pt.y < crc.bottom - fh) {
+                int y = hh - g_app.panel_scroll;
+                for (int i = 0; i < g_app.panel_row_count; i++) {
+                    PanelRow *row = &g_app.panel_rows[i];
+                    int row_h = row->header ? panel_row_header_h() : panel_row_session_h();
+                    if (pt.y >= y && pt.y < y + row_h) {
+                        if (!row->header) {
+                            g_app.panel_selected = row->profile;
+                            InvalidateRect(hwnd, NULL, FALSE);
+                        }
+                        break;
+                    }
+                    y += row_h;
+                }
+            }
+            return 0;
+        }
+        case WM_LBUTTONDBLCLK: {
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            int hh = panel_header_h();
+            RECT crc;
+            GetClientRect(hwnd, &crc);
+            int fh = panel_footer_h();
+            if (pt.y >= hh && pt.y < crc.bottom - fh) {
+                int y = hh - g_app.panel_scroll;
+                for (int i = 0; i < g_app.panel_row_count; i++) {
+                    PanelRow *row = &g_app.panel_rows[i];
+                    int row_h = row->header ? panel_row_header_h() : panel_row_session_h();
+                    if (pt.y >= y && pt.y < y + row_h) {
+                        if (!row->header) {
+                            g_app.panel_selected = row->profile;
+                            App_NewTabWithProfile(&g_app.cfg->profiles[row->profile], true);
+                        }
+                        break;
+                    }
+                    y += row_h;
+                }
+            }
+            return 0;
+        }
+        case WM_RBUTTONUP: {
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            RECT crc;
+            GetClientRect(hwnd, &crc);
+            int hh = panel_header_h();
+            int fh = panel_footer_h();
+            if (pt.y >= hh && pt.y < crc.bottom - fh) {
+                int y = hh - g_app.panel_scroll;
+                for (int i = 0; i < g_app.panel_row_count; i++) {
+                    PanelRow *row = &g_app.panel_rows[i];
+                    int row_h = row->header ? panel_row_header_h() : panel_row_session_h();
+                    if (pt.y >= y && pt.y < y + row_h) {
+                        if (!row->header) {
+                            POINT sp = pt;
+                            ClientToScreen(hwnd, &sp);
+                            panel_context_menu(hwnd, row->profile, sp.x, sp.y);
+                        }
+                        break;
+                    }
+                    y += row_h;
+                }
+            }
+            return 0;
+        }
+        case WM_MOUSEWHEEL: {
+            int delta = GET_WHEEL_DELTA_WPARAM(wp);
+            chrome_scroll_panel(&g_app, delta > 0 ? -60 : 60);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+void chrome_scroll_panel(App *app, int delta) {
+    (void)app;
+    RECT crc;
+    if (!g_app.panel) return;
+    GetClientRect(g_app.panel, &crc);
+    int track = (crc.bottom - crc.top) - panel_header_h() - panel_footer_h();
+    int maxs = g_panel_content_h - track;
+    if (maxs < 0) maxs = 0;
+    g_app.panel_scroll += delta;
+    if (g_app.panel_scroll < 0) g_app.panel_scroll = 0;
+    if (g_app.panel_scroll > maxs) g_app.panel_scroll = maxs;
+    InvalidateRect(g_app.panel, NULL, FALSE);
+}
+
+void chrome_panel_click_profile(int profile_index, bool dbl) {
+    if (profile_index < 0 || profile_index >= g_app.cfg->profile_count) return;
+    g_app.panel_selected = profile_index;
+    if (dbl) App_NewTabWithProfile(&g_app.cfg->profiles[profile_index], true);
+}
+
+/* ---------------- Status bar ---------------- */
+
+int chrome_status_height(void) {
+    return g_app.show_statusbar ? MulDiv(24, g_app.dpi, 96) : 0;
+}
+
+static const wchar_t *state_label(int st) {
+    switch (st) {
+        case SS_CONNECTING: return L"正在连接";
+        case SS_HANDSHAKING: return L"正在握手";
+        case SS_HOSTKEY: return L"确认主机密钥";
+        case SS_AUTHENTICATING: return L"正在认证";
+        case SS_OPENING: return L"正在打开会话";
+        case SS_CONNECTED: return L"已连接";
+        case SS_DISCONNECTED: return L"已断开";
+        case SS_FAILED: return L"连接失败";
+        default: return L"未连接";
+    }
+}
+
+static LRESULT CALLBACK status_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_SIZE:
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_LBUTTONDBLCLK:
+            return 0;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HBITMAP bmp;
+            HGDIOBJ old;
+            int w, h;
+            HDC dc = begin_buffer(hwnd, &ps, &bmp, &old, &w, &h);
+            HBRUSH bg = CreateSolidBrush(RGB(240, 240, 240));
+            RECT all = {0, 0, w, h};
+            FillRect(dc, &all, bg);
+            DeleteObject(bg);
+            fill_col(dc, 0, 0, w, 1, RGB(200, 200, 200));
+            Pane *p = App_ActivePane();
+            int dpi = g_app.dpi;
+            int pad = MulDiv(8, dpi, 96);
+            int seg1 = MulDiv(320, dpi, 96);
+            int seg2 = MulDiv(110, dpi, 96);
+            int seg3 = MulDiv(190, dpi, 96);
+            fill_col(dc, seg1, 4, 1, h - 8, RGB(200, 200, 200));
+            fill_col(dc, seg1 + seg2, 4, 1, h - 8, RGB(200, 200, 200));
+            fill_col(dc, seg1 + seg2 + seg3, 4, 1, h - 8, RGB(200, 200, 200));
+            wchar_t text[512];
+            COLORREF dot = RGB(140, 140, 140);
+            if (!p) {
+                _snwprintf(text, 512, L"就绪");
+            } else if (!p->session) {
+                _snwprintf(text, 512, L"就绪");
+            } else {
+                int st = p->state;
+                wchar_t wuser[128], whost[256];
+                utf8_to_wide_buf(p->profile.username, wuser, 128);
+                utf8_to_wide_buf(p->profile.host, whost, 256);
+                if (!wuser[0]) wcscpy(wuser, L"?");
+                if (!whost[0]) wcscpy(whost, L"?");
+                if (st == SS_CONNECTING || st == SS_HANDSHAKING) dot = RGB(230, 150, 30);
+                else if (st == SS_HOSTKEY || st == SS_AUTHENTICATING || st == SS_OPENING) dot = RGB(60, 130, 210);
+                else if (st == SS_CONNECTED) dot = RGB(40, 170, 80);
+                else if (st == SS_FAILED) dot = RGB(210, 60, 50);
+                if (st == SS_FAILED) {
+                    wchar_t *wm = utf8_to_wide(p->state_text[0] ? p->state_text : "连接失败");
+                    wchar_t brief[160];
+                    _snwprintf(brief, 160, L"%ls", wm);
+                    free(wm);
+                    for (wchar_t *q = brief; *q; q++) {
+                        if (*q == L'\n' || *q == L'\r') {
+                            *q = 0;
+                            break;
+                        }
+                    }
+                    _snwprintf(text, 512, L"SSH2 %ls@%ls:%d  %ls", wuser, whost, p->profile.port, brief);
+                } else {
+                    _snwprintf(text, 512, L"SSH2  %ls@%ls:%d  %ls", wuser, whost, p->profile.port, state_label(st));
+                }
+                text[511] = 0;
+            }
+            int dot_x = pad, dot_y = (h - MulDiv(8, dpi, 96)) / 2;
+            fill_col(dc, dot_x, dot_y, MulDiv(8, dpi, 96), MulDiv(8, dpi, 96), dot);
+            RECT r1 = {dot_x + MulDiv(16, dpi, 96), 0, seg1 - 6, h};
+            draw_text_rect(dc, text, r1, RGB(40, 40, 40), DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX, false);
+
+            wchar_t sztext[64] = L"尺寸: -";
+            if (p) _snwprintf(sztext, 64, L"尺寸: %dx%d", p->cols, p->rows);
+            RECT r2 = {seg1 + pad, 0, seg1 + seg2 - 6, h};
+            draw_text_rect(dc, sztext, r2, RGB(60, 60, 60), DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX, false);
+
+            const wchar_t *logtext = L"日志: 关闭";
+            COLORREF logcol = RGB(110, 110, 110);
+            if (p && p->logging && session_log_active(p->session)) {
+                logtext = L"日志: 记录中";
+                logcol = RGB(30, 140, 70);
+            }
+            RECT r3 = {seg1 + seg2 + pad, 0, seg1 + seg2 + seg3 - 6, h};
+            draw_text_rect(dc, logtext, r3, logcol, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX, false);
+
+            const wchar_t *hint = L"PlexShell 0.1";
+            RECT r4 = {seg1 + seg2 + seg3 + pad, 0, w - pad, h};
+            draw_text_rect(dc, hint, r4, RGB(130, 130, 130), DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX, false);
+            end_buffer(hwnd, &ps, dc, bmp, old, w, h);
+            return 0;
+        }
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+/* ---------------- Tab view and splitter ---------------- */
+
+static void node_layout(SplitNode *n, int x, int y, int w, int h) {
+    if (!n) return;
+    n->rect.left = x;
+    n->rect.top = y;
+    n->rect.right = x + w;
+    n->rect.bottom = y + h;
+    if (n->leaf) {
+        if (n->pane && n->pane->hwnd) {
+            MoveWindow(n->pane->hwnd, x, y, w, h, TRUE);
+        }
+        return;
+    }
+    int gap = MulDiv(6, g_app.dpi, 96);
+    if (x + w <= 0 || y + h <= 0) return;
+    if (n->dir == 0) {
+        int avail = w - gap;
+        if (avail < 2) avail = 2;
+        int wa = (int)(avail * n->ratio);
+        if (wa < 1) wa = 1;
+        int wb = avail - wa;
+        if (wb < 1) wb = 1;
+        node_layout(n->a, x, y, wa, h);
+        if (n->splitter) MoveWindow(n->splitter, x + wa, y, gap, h, TRUE);
+        node_layout(n->b, x + wa + gap, y, wb, h);
+    } else {
+        int avail = h - gap;
+        if (avail < 2) avail = 2;
+        int ha = (int)(avail * n->ratio);
+        if (ha < 1) ha = 1;
+        int hb = avail - ha;
+        if (hb < 1) hb = 1;
+        node_layout(n->a, x, y, w, ha);
+        if (n->splitter) MoveWindow(n->splitter, x, y + ha, w, gap, TRUE);
+        node_layout(n->b, x, y + ha + gap, w, hb);
+    }
+}
+
+void tabview_layout(Tab *tab) {
+    if (!tab || !tab->view || !tab->root) return;
+    RECT rc;
+    GetClientRect(tab->view, &rc);
+    node_layout(tab->root, 0, 0, rc.right - rc.left, rc.bottom - rc.top);
+}
+
+static LRESULT CALLBACK tabview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    Tab *tab = (Tab *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_CREATE: {
+            CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+            return 0;
+        }
+        case WM_SIZE:
+            if (tab) tabview_layout(tab);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(hwnd, &ps);
+            HBRUSH bg = CreateSolidBrush(RGB(40, 40, 40));
+            FillRect(dc, &ps.rcPaint, bg);
+            DeleteObject(bg);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+HWND tabview_create(Tab *tab) {
+    return CreateWindowExW(0, TABVIEW_CLASS, L"", WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 10, 10, g_app.main,
+                           NULL, g_app.inst, tab);
+}
+
+void tabview_destroy(Tab *tab) {
+    if (tab && tab->view) {
+        DestroyWindow(tab->view);
+        tab->view = NULL;
+    }
+}
+
+static LRESULT CALLBACK splitter_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    SplitNode *node = (SplitNode *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_CREATE: {
+            CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+            return 0;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(hwnd, &ps);
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            HBRUSH bg = CreateSolidBrush(RGB(224, 224, 224));
+            FillRect(dc, &rc, bg);
+            DeleteObject(bg);
+            if (node) {
+                if (node->dir == 0) {
+                    int cx = (rc.left + rc.right) / 2;
+                    fill_col(dc, cx, 0, 1, rc.bottom, RGB(160, 160, 160));
+                    fill_col(dc, cx + 1, 0, 1, rc.bottom, RGB(250, 250, 250));
+                } else {
+                    int cy = (rc.top + rc.bottom) / 2;
+                    fill_col(dc, 0, cy, rc.right, 1, RGB(160, 160, 160));
+                    fill_col(dc, 0, cy + 1, rc.right, 1, RGB(250, 250, 250));
+                }
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_SETCURSOR:
+            if (node) {
+                SetCursor(LoadCursorW(NULL, node->dir == 0 ? IDC_SIZEWE : IDC_SIZENS));
+                return TRUE;
+            }
+            break;
+        case WM_LBUTTONDOWN:
+            if (node) {
+                SetCapture(hwnd);
+                return 0;
+            }
+            break;
+        case WM_MOUSEMOVE:
+            if (node && GetCapture() == hwnd) {
+                HWND parent = GetParent(hwnd);
+                Tab *tab = (Tab *)GetWindowLongPtrW(parent, GWLP_USERDATA);
+                POINT pt;
+                GetCursorPos(&pt);
+                ScreenToClient(parent, &pt);
+                int w = node->rect.right - node->rect.left;
+                int h = node->rect.bottom - node->rect.top;
+                float ratio;
+                if (node->dir == 0) ratio = w > 0 ? (float)(pt.x - node->rect.left) / (float)w : 0.5f;
+                else ratio = h > 0 ? (float)(pt.y - node->rect.top) / (float)h : 0.5f;
+                if (ratio < 0.08f) ratio = 0.08f;
+                if (ratio > 0.92f) ratio = 0.92f;
+                node->ratio = ratio;
+                if (tab) tabview_layout(tab);
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+            break;
+        case WM_LBUTTONUP:
+            if (GetCapture() == hwnd) ReleaseCapture();
+            return 0;
+        case WM_LBUTTONDBLCLK:
+            if (node) {
+                HWND parent = GetParent(hwnd);
+                Tab *tab = (Tab *)GetWindowLongPtrW(parent, GWLP_USERDATA);
+                node->ratio = 0.5f;
+                if (tab) tabview_layout(tab);
+                return 0;
+            }
+            break;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static bool register_one(const wchar_t *name, WNDPROC proc, UINT style, LPCWSTR cursor_id, HBRUSH brush) {
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.style = style;
+    wc.lpfnWndProc = proc;
+    wc.hInstance = g_app.inst;
+    wc.hCursor = LoadCursorW(NULL, cursor_id);
+    wc.hbrBackground = brush;
+    wc.lpszClassName = name;
+    if (RegisterClassExW(&wc)) return true;
+    return GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+}
+
+bool chrome_register_classes(HINSTANCE inst) {
+    (void)inst;
+    bool ok = true;
+    ok &= register_one(TOOLBAR_CLASS, toolbar_proc, CS_HREDRAW | CS_VREDRAW, IDC_ARROW, NULL);
+    ok &= register_one(TABBAR_CLASS, tabbar_proc, CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS, IDC_ARROW, NULL);
+    ok &= register_one(PANEL_CLASS, panel_proc, CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS, IDC_ARROW, NULL);
+    ok &= register_one(STATUS_CLASS, status_proc, CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS, IDC_ARROW, NULL);
+    ok &= register_one(TABVIEW_CLASS, tabview_proc, CS_HREDRAW | CS_VREDRAW, IDC_ARROW, NULL);
+    ok &= register_one(SPLITTER_CLASS, splitter_proc, CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS, IDC_ARROW, NULL);
+    return ok;
+}
+
+void chrome_create(App *app) {
+    app->toolbar = CreateWindowExW(0, TOOLBAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 100, 40, app->main,
+                                   NULL, app->inst, NULL);
+    app->tabbar = CreateWindowExW(0, TABBAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 100, 28, app->main,
+                                  NULL, app->inst, NULL);
+    app->panel = CreateWindowExW(0, PANEL_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 214, 200, app->main,
+                                 NULL, app->inst, NULL);
+    app->status = CreateWindowExW(0, STATUS_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 100, 24, app->main,
+                                  NULL, app->inst, NULL);
+}
+
+void chrome_refresh(App *app) {
+    if (app->toolbar) InvalidateRect(app->toolbar, NULL, FALSE);
+    if (app->tabbar) InvalidateRect(app->tabbar, NULL, FALSE);
+    if (app->panel) InvalidateRect(app->panel, NULL, FALSE);
+    if (app->status) InvalidateRect(app->status, NULL, FALSE);
+    if (app->main) DrawMenuBar(app->main);
+}
+
+void chrome_apply_fonts(App *app) {
+    (void)app;
+    /* Fonts are owned by app.c; repaint everything after a DPI change. */
+    if (app->toolbar) InvalidateRect(app->toolbar, NULL, FALSE);
+    if (app->tabbar) InvalidateRect(app->tabbar, NULL, FALSE);
+    if (app->panel) InvalidateRect(app->panel, NULL, FALSE);
+    if (app->status) InvalidateRect(app->status, NULL, FALSE);
+}
+
+void chrome_layout(App *app) {
+    RECT rc;
+    GetClientRect(app->main, &rc);
+    int w = rc.right - rc.left;
+    int h = rc.bottom - rc.top;
+    int y = 0;
+    int th = chrome_toolbar_height();
+    if (th) {
+        MoveWindow(app->toolbar, 0, y, w, th, TRUE);
+        ShowWindow(app->toolbar, SW_SHOW);
+        y += th;
+    } else {
+        ShowWindow(app->toolbar, SW_HIDE);
+    }
+    int tb = chrome_tabbar_height();
+    if (tb) {
+        MoveWindow(app->tabbar, 0, y, w, tb, TRUE);
+        ShowWindow(app->tabbar, SW_SHOW);
+        y += tb;
+    } else {
+        ShowWindow(app->tabbar, SW_HIDE);
+    }
+    int sh = chrome_status_height();
+    int bottom = h - sh;
+    if (sh) {
+        MoveWindow(app->status, 0, bottom, w, sh, TRUE);
+        ShowWindow(app->status, SW_SHOW);
+    } else {
+        ShowWindow(app->status, SW_HIDE);
+    }
+    int pw = chrome_panel_width();
+    if (pw) {
+        MoveWindow(app->panel, 0, y, pw, bottom - y, TRUE);
+        ShowWindow(app->panel, SW_SHOW);
+    } else {
+        ShowWindow(app->panel, SW_HIDE);
+    }
+    int vx = pw, vy = y, vw = w - pw, vh = bottom - y;
+    if (vw < 10) vw = 10;
+    if (vh < 10) vh = 10;
+    for (int i = 0; i < app->tab_count; i++) {
+        Tab *tab = app->tabs[i];
+        if (!tab || !tab->view) continue;
+        MoveWindow(tab->view, vx, vy, vw, vh, TRUE);
+        tabview_layout(tab);
+        ShowWindow(tab->view, i == app->active_tab ? SW_SHOW : SW_HIDE);
+    }
+}
+
+void chrome_update_menu_checks(App *app) {
+    if (!app->menu_view) return;
+    CheckMenuItem(app->menu_view, IDM_VIEW_PANEL, MF_BYCOMMAND | (app->show_panel ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->menu_view, IDM_VIEW_TOOLBAR, MF_BYCOMMAND | (app->show_toolbar ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->menu_view, IDM_VIEW_TABBAR, MF_BYCOMMAND | (app->show_tabbar ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(app->menu_view, IDM_VIEW_STATUSBAR, MF_BYCOMMAND | (app->show_statusbar ? MF_CHECKED : MF_UNCHECKED));
+}

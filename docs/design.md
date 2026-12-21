@@ -1,0 +1,575 @@
+# PlexShell 设计文档（第一阶段）
+
+> 版本：0.1.0
+> 适用代码：`src/`、`tests/`、`CMakeLists.txt`
+> 文档状态：与当前实现同步
+
+---
+
+## 1. 概述
+
+PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH 终端，界面基线为 **Xshell 5 经典浅色桌面风格**（标题栏 + 菜单栏 + 经典工具栏 + 标签栏 + 会话管理器 + 状态栏）。
+
+主窗口布局：
+
+```
+┌ 标题栏（会话标题 - PlexShell）────────────────────────────────────────┐
+│ 文件  编辑  查看  工具  标签页  帮助                                   │ 菜单栏
+├ [新建][快速连接] | [会话管理器][左右分屏][上下分屏] | [复制][粘贴] | [日志][断开] ┤ 工具栏
+├ [ 新会话 × ][ 新会话 × ] [ + ]                                       ┤ 标签栏
+├──────────────┬──────────────────────────┬───────────────────────────┤
+│ 会话管理器    │ 窗格 1（活动窗格边框）     │ 窗格 2                    │
+│  文件夹      │  PlexPane + Direct2D      │  PlexPane                 │
+│   └ 会话     │                          │                           │
+│ [新建][编辑] │  ← PlexSplitter 拖动调整  → │                           │
+│ [复制][删除] │                          │                           │
+├──────────────┴──────────────────────────┴───────────────────────────┤
+│ ● SSH2 user@host:port 状态   尺寸: 列x行   日志: 关闭   PlexShell 0.1  │ 状态栏
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+第一阶段交付范围：
+
+| 能力 | 说明 |
+| --- | --- |
+| 连接管理 | 会话管理器（文件夹分组、新建/编辑/复制/删除）、快速连接、主机密钥校验、密码/公钥/键盘交互认证 |
+| 多标签 | 标签栏切换、关闭、新建、溢出滚动 |
+| 分屏 | 左右/上下分屏（二叉树嵌套）、拖动分隔条、双击居中、关闭窗格 |
+| 复制粘贴 | 鼠标选区（单击/拖动/双击选词/三击选行）、复制/粘贴、全选、多行粘贴确认、bracketed paste |
+| 日志记录 | TXT / HTML 两种格式，自动或手动启停，可选时间戳 |
+
+不在第一阶段范围内（详见 §12）：SSH 端口转发 / SFTP / Zmodem / 代理 / 密钥管理 UI / 多语言 / 主题系统等。
+
+---
+
+## 2. 技术选型
+
+| 维度 | 选型 | 理由 |
+| --- | --- | --- |
+| 语言 | C17（MSYS2 UCRT64 GCC，MinGW-w64） | 用户要求“最好用 C”；直接调用 Win32 / COM ABI |
+| 构建 | CMake ≥ 3.20 + Ninja | 单命令构建应用与测试 |
+| 窗口与控件 | Win32 原生窗口，自绘工具栏/标签栏/会话管理器/状态栏/分隔条/终端画布 | 不引入 GTK/Qt/ImGui 等大型依赖；保持 Xshell 5 经典外观且体积小 |
+| 终端画布渲染 | Direct2D + DirectWrite | 硬件加速、亚像素文本、CJK 回退字体、DPI 缩放方便 |
+| 终端内核 | libvterm 0.3.3（MIT） | 解析器/屏幕状态机成熟；外层自研滚动缓冲、选区、输入编码、IME、日志与渲染 |
+| SSH | libssh2 1.11.1 + OpenSSL 4 | Windows 上成熟、支持密码/公钥/键盘交互、非阻塞模式 |
+| JSON | cJSON 1.7.19 | 体积小、单文件 |
+| 加密 | Windows DPAPI（`CryptProtectData`）、BCrypt SHA-256 | 不引入额外运行时即可安全保存密码/口令与主机指纹 |
+
+UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对话框/控件；主窗口的标题栏与菜单栏使用系统非客户区与 `HMENU`；工具栏、标签栏、会话管理器、状态栏、分隔条、终端画布自绘。
+
+---
+
+## 3. 总体架构
+
+```
+┌──────────────────────────────── UI 层（src/main.c, src/ui/）────────────────────────────────┐
+│ main.c     入口 / 菜单 / WM_COMMAND 分发 / 关闭确认 / DPI                          │
+│ app.c      App 全局逻辑：标签与分屏树、焦点、会话路由、标题、字体与缩放              │
+│ chrome.c   经典控件：工具栏、标签栏、会话管理器、状态栏、TabView、分隔条、布局      │
+│ pane.c     终端窗格：键盘/IME/鼠标输入、选区、剪贴板、右键菜单、会话事件处理        │
+│ render.c   Direct2D/DirectWrite 终端渲染（背景、文本、光标、选区、IME 预览、滚动条）│
+│ dialogs.c  会话属性 / 快速连接 / 提示框 / 文件与目录选择                            │
+└──────────────────────────────────────────┬──────────────────────────────────────────────────┘
+               │ App_* / pane_* / chrome_*  │ term_*（UI 线程直接调用，内部加锁）   │ session_* + PostMessage 事件
+┌────────────────────── term/ 终端适配层 ──┴────────────┐   ┌──────────── ssh/ 会话层 ─────────────────┐
+│ term.c  libvterm 实例、滚动缓冲、PlexFrame 快照、       │   │ session.c  每会话一个 worker 线程：      │
+│         键盘/粘贴/鼠标编码、拷贝范围、选词             │   │  TCP → 握手 → 主机密钥 → 认证 → PTY+shel │
+└──────────────────────────┬────────────────────────────┘   └──────────────────┬──────────────────────┘
+┌──────────────────────────┴──────────── core/ 基础层 ────────────────────────┴──────────────────────┐
+│ util.c        xmalloc、StrBuf、UTF-8/宽字符、时间、目录、原子写入                                   │
+│ config.c      Profile/Config、sessions.json/settings.json、DPAPI、增删改查                          │
+│ known_hosts.c 主机密钥指纹、known_hosts 读写                                                        │
+│ logger.c      ANSI-tap 状态机驱动的 TXT/HTML 日志                                                   │
+│ style.h       主题色、调色板、属性位、xterm-256 色表                                                │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+依赖方向自上而下；`term/` 不依赖 `ssh/` 与 `ui/`，`ssh/session.c` 依赖 `core/` 与 `term/`（用于 PTY 尺寸、终端喂数据与编码回复），`ui/` 依赖全部。
+
+### 3.1 模块文件清单
+
+| 文件 | 职责 | 关键接口 / 符号 |
+| --- | --- | --- |
+| `src/main.c` | 入口 `wWinMain`、DPI 感知、菜单构建、主窗口过程、`WM_COMMAND` 分发、删除/复制会话、退出清理 | `main_proc`、`build_menu` |
+| `src/ui/app.h` | UI 公共数据结构与函数声明 | `App`、`Tab`、`SplitNode`、`Pane`、`App_*` |
+| `src/ui/app.c` | 全局 `g_app`、标签/分屏树操作、焦点与标题、面板分组重建、字体/DPI/缩放、日志与重连命令 | `App_NewEmptyTab`、`App_SplitActive`、`App_CloseTab`、`App_ConnectPane`、`App_ApplyDpi` |
+| `src/ui/pane.c` | 终端窗格窗口类 `PlexPane` 与输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_proc` |
+| `src/ui/chrome.c` | 六个自绘控件窗口类、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
+| `src/ui/render.c` | Direct2D/DirectWrite 渲染器 | `renderer_create`、`renderer_paint`、`renderer_set_font` |
+| `src/ui/dialogs.c` | 资源对话框逻辑 | `dialogs_show_session`、`dialogs_show_quick`、`dialogs_ask_prompt` |
+| `src/ui/resources.rc` / `resource.h` / `resources.manifest` | 对话框资源、命令与控件 ID、清单（Common Controls v6、PerMonitorV2、longPathAware） | `IDD_*`、`IDC_*`、`IDM_*` |
+| `src/term/term.c` | libvterm 封装 | `Term`、`term_create`、`term_feed`、`term_snapshot`、`term_encode_*`、`term_mouse_*`、`term_copy_range` |
+| `src/ssh/session.c` | SSH 会话 worker 线程与事件上报 | `Session`、`session_create`、`session_start`、`session_prompt_get/answer` |
+| `src/core/util.c` | 基础工具 | `StrBuf`、`xmalloc`、`utf8_*`、`win_atomic_write` |
+| `src/core/config.c` | 配置加载/保存、DPAPI、Profile 管理 | `config_load/save`、`profile_*`、`secret_protect_b64` |
+| `src/core/known_hosts.c` | known_hosts 校验与写入 | `known_hosts_check`、`known_hosts_add` |
+| `src/core/logger.c` | 日志记录器 | `logger_start`、`logger_feed`、`logger_stop` |
+| `src/core/style.h` | 主题与调色板 | `PLEX_THEME_*`、`PLEX_PALETTE`、`plex_xterm256` |
+| `tests/test_main.c` | 单元测试（84 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term` |
+
+---
+
+## 4. 数据模型
+
+### 4.1 窗口层级：Window → Tab → SplitNode → Pane
+
+```
+g_app (App)
+ ├─ tabs[32]                     最多 32 个标签页
+ │   └─ Tab { id, view(HWND), root(SplitNode*), active(Pane*), title[256], title_from_remote }
+ │        └─ SplitNode（二叉树，最多 16 个叶子）
+ │             ├─ leaf=true  → pane(Pane*)
+ │             └─ leaf=false → dir(0=左右,1=上下), ratio(0.5), a, b, splitter(HWND), rect(RECT)
+ │                  └─ Pane { hwnd(HWND), session, profile, has_profile, frame, cols/rows, 选区, 状态, 日志, renderer ... }
+ ├─ toolbar / tabbar / panel / status (HWND)
+ └─ cfg (Config*), show_panel/toolbar/tabbar/statusbar, dpi, menu/menu_view/menu_tools ...
+```
+
+- 每个 `Tab` 拥有一个 `PlexTabView` 子窗口（`tab->view`），其子窗口为所有 `PlexPane` 与 `PlexSplitter`。
+- 每个 `Pane` 拥有一个 `PlexPane` 子窗口；`Session` 在连接时创建，断开后保留（终端内容与滚动缓冲仍可查看），重连时销毁重建。
+- 每个 `Tab` 记录活动窗格 `tab->active`；全局记录 `g_app.active_tab`。窗格获得焦点（`WM_SETFOCUS` / 鼠标点击）触发 `App_OnPaneFocused`，同步活动标签与窗格、重排视觉边框、刷新菜单/工具栏/状态栏。
+- 视觉状态：非活动窗格光标为空心方框，活动窗格光标为半透明亮块，活动窗格四周绘制 2px `#3A6EA5` 边框。
+
+### 4.2 分屏树操作（`src/ui/app.c`）
+
+| 操作 | 算法 |
+| --- | --- |
+| 分屏 `App_SplitActive(dir)` | 找到当前窗格叶子节点在树中的链接指针 `SplitNode **link`；创建新 `Pane` 与新叶子；新建内部节点 `nn = {leaf=false, dir, ratio=0.5, a=旧叶子, b=新叶子}` 并替换 `*link`；在 `tab->view` 中创建 `PlexSplitter` 子窗口；`tab->active` 设为新窗格；若原窗格已配置过档案（`has_profile && session`），自动以同一档案在新窗格发起连接（即“克隆会话”）。叶子数上限 16。 |
+| 关闭窗格 `App_ClosePane(p)` | 若标签页只剩一个叶子，则转为关闭标签页（带确认）；否则 `remove_leaf_node(&tab->root, p)`：若某个内部节点的直接子节点是该叶子，则用兄弟节点替换该内部节点并释放内部节点与分隔条窗口；销毁 `Pane`；若关闭的是活动窗格则选新树的首个叶子为活动窗格。 |
+| 关闭标签页 `App_CloseTab(tab, confirm)` | 若含活动会话（非 IDLE/DISCONNECTED/FAILED 状态）则弹出确认框；`node_destroy` 递归销毁分隔条与窗格（含 `session_destroy` 停线程）；销毁 `tab->view`；从 `tabs[]` 移除并修正 `active_tab`；重新布局、聚焦新活动窗格。 |
+| 布局 `chrome_layout → node_layout` | 递归按 `ratio` 切分 `rect`，分隔条宽/高为 `MulDiv(6, dpi, 96)`；左右分屏分隔条放在 `a` 右侧，上下分屏放在 `a` 下方。分隔条拖动时把指针位置换算为 `ratio`，限制在 `[0.08, 0.92]`；双击重置为 `0.5`。 |
+
+### 4.3 配置模型（`src/core/config.h`）
+
+```
+Config
+ ├─ profiles[256]（Profile）
+ ├─ profile_count
+ ├─ scrollback_lines        默认 2000（加载后限制 100..50000）
+ ├─ confirm_multiline_paste 默认 true
+ ├─ copy_on_select          默认 false
+ ├─ font_size               默认 12（加载后限制 8..28；运行期缩放在 6..32 之间）
+ ├─ log_dir                 默认 %USERPROFILE%\Documents\PlexShell\Logs
+ └─ last_profile
+
+Profile
+ ├─ id（GUID 字符串） name folder
+ ├─ host port username
+ ├─ auth_method             0=password, 1=publickey, 2=keyboard-interactive
+ ├─ remember_password password_enc（DPAPI+Base64）
+ ├─ key_path remember_passphrase passphrase_enc
+ ├─ log_auto log_format(0=txt,1=html) log_timestamps log_dir
+ └─ cols rows               默认 120×32（加载后 cols 限制 20..1000，rows 限制 5..300）
+```
+
+`Profile` / `Config` 体积较大（`Profile` 约 5 KB、`Config` 约 1.3 MB），因此 `g_app.cfg` 与对话框临时数据均使用堆分配（`xcalloc`），避免占用线程栈。
+
+### 4.4 终端快照模型（`src/term/term.h`）
+
+```
+PlexCell { ch(u32), fg, bg, flags, width /*0=宽字符尾格, 1, 2*/ }
+PlexFrame {
+  rows, cols, sb_count, total_lines, view_top, scroll_offset,
+  cells[rows*cols], wrapped[rows],
+  cursor_row, cursor_col, cursor_visible, cursor_shape,
+  mouse_mode, alt_screen
+}
+```
+
+- 坐标系统一为“**绝对行号**”：`view_top + row`，其中回滚缓冲行在前、实时屏幕行在后；`PlexFrame` 只包含当前可见窗口的单元格。
+- 颜色：`PLEX_COLOR_DEFAULT = 0xFFFFFFFF` 表示跟随默认前景/背景色；`resolve_style` 依据反转属性互换后再解析为 RGB。
+- `sb_count` 为当前可见的回滚行数（备用屏状态下恒为 0）。
+
+---
+
+## 5. 线程与事件模型
+
+### 5.1 线程划分
+
+- **UI 线程**：唯一的窗口消息循环（`main.c`），负责全部窗口、渲染、终端快照、输入编码、剪贴板、对话框、配置读写。所有 `Term` 操作通过内部 `CRITICAL_SECTION` 加锁，允许与 worker 线程并发安全访问。
+- **每会话一个 worker 线程**（`_beginthreadex` → `worker_main`）：负责 TCP 连接、SSH 握手、认证、打开通道、非阻塞收发循环、Keepalive、日志写入（`logger_feed`）。worker 不直接碰任何窗口或 UI 数据。
+
+### 5.2 worker → UI 事件
+
+worker 通过 `PostMessageW(s->notify, PLEX_WM_SESSION_EVENT, 0, (LPARAM)ev)` 向所属 **Pane 窗口** 投递堆分配的 `SessionEvent`；`pane_proc` 收到后调用 `pane_handle_event` 并 `free(ev)`。
+
+| `type` | 含义 | 字段 | UI 处理 |
+| --- | --- | --- | --- |
+| `SEV_STATE` | 会话状态变化 | `state`、`text` | 更新窗格状态文本；连接成功重置滚动；断开/失败清理日志状态；刷新工具栏/状态栏/菜单 |
+| `SEV_PROMPT` | 需要用户交互（认证/主机密钥） | `code` = `PromptKind` | 读取 `SessionPrompt`，调用 `dialogs_ask_prompt`，再 `session_prompt_answer` |
+| `SEV_TITLE` | 远端设置了窗口标题（OSC 0/2） | `text` | `App_SetPaneTitle` 更新标签页与主窗口标题 |
+| `SEV_BELL` | BEL | — | `MessageBeep(MB_OK)` |
+| `SEV_TERM` | 终端内容已更新（合并投递） | — | 调整滚动/选区锚点，`session_ack_update`，`InvalidateRect` |
+| `SEV_LOG` | 自动日志已启动或失败 | `state=1` 时 `text`=路径；`state=0` 时 `text`=错误 | `App_OnSessionLog`：更新状态栏日志状态；失败弹提示 |
+
+**合并与背压**：worker 每次 `mark_dirty` 用 `InterlockedExchange(&update_pending, 1)`，仅当从 0 变 1 时投递一次 `SEV_TERM`；UI 在处理完 `SEV_TERM` 后调用 `session_ack_update` 清零，保证大量输出时消息队列不膨胀。
+
+### 5.3 交互提示（认证/主机密钥）同步
+
+1. worker 在 `prompt_request()` 中填写 `s->prompt`，置 `prompt_waiting = true`，`ResetEvent(prompt_event)`，投递 `SEV_PROMPT`；
+2. worker 等待 `{prompt_event, cancel_event}`；
+3. UI 收到 `SEV_PROMPT` 后以模态对话框收集输入，调用 `session_prompt_answer(s, ok, trust, answer)`：写入 `prompt_answer`、`SetEvent(prompt_event)`；
+4. worker 被唤醒，拷贝答案并在临界区内清零内部缓冲；若期间会话被断开（`cancel_event` 触发），`prompt_request` 立即返回 false。
+
+### 5.4 UI → worker 输入与唤醒
+
+- 键盘/粘贴/鼠标上报编码后的字节由 UI 线程调用 `session_send()` 追加到 `s->input` 队列并 `SetEvent(wake_event)` 唤醒 worker。
+- PTY 尺寸变化由 `session_resize()` 写入 `resize_pending/resize_cols/resize_rows/resize_gen` 并唤醒 worker。
+- 断开：`session_disconnect()` 置位 `cancel_event`、`shutdown(sock)`，等待线程退出、`logger_stop`；`session_destroy()` 额外释放终端、日志器、事件与临界区。
+
+### 5.5 销毁与竞态处理
+
+- `pane_destroy` 先 `session_destroy`（等待 worker 结束、此后不会再产生新事件），随后排空该窗口队列中尚未处理的 `PLEX_WM_SESSION_EVENT` 并释放其 `SessionEvent`，最后销毁窗口、渲染器与快照。
+- `pane_connect` / `pane_disconnect` 在销毁或停止旧会话后同样排空事件队列（`pane_drain_events`），避免旧会话的状态事件串入新会话（例如连接中点击“重新连接”）。
+- worker 投递事件时若目标窗口已销毁，`PostMessageW` 失败，worker 立即 `free(ev)`。
+
+---
+
+## 6. SSH 会话层（`src/ssh/session.c`）
+
+### 6.1 状态机
+
+```
+SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS_HOSTKEY ──▶ SS_AUTHENTICATING
+                                                                           │
+                    ┌──────────────────────────────────────────────────────┘
+                    ▼
+               SS_OPENING ──▶ SS_CONNECTED ──(EOF/错误/断开/Keepalive 超时)──▶ SS_DISCONNECTED | SS_FAILED
+任何阶段被取消 ──▶ SS_DISCONNECTED；任何阶段失败 ──▶ SS_FAILED（携带错误文本）
+```
+
+| 状态 | 触发 | 说明 |
+| --- | --- | --- |
+| `SS_CONNECTING` | worker 启动 | TCP 连接 |
+| `SS_HANDSHAKING` | TCP 成功 | `libssh2_session_handshake`（阻塞模式） |
+| `SS_HOSTKEY` | 主机密钥不在 known_hosts | 弹窗确认并写入 known_hosts |
+| `SS_AUTHENTICATING` | 主机密钥通过 | 按配置选择认证方式 |
+| `SS_OPENING` | 认证成功 | `channel_open_session` → `request_pty_ex("xterm-256color", cols, rows)` → `shell` |
+| `SS_CONNECTED` | shell 启动 | 非阻塞工作循环；自动日志在此启动 |
+| `SS_DISCONNECTED` / `SS_FAILED` | 退出 | `text` 为原因/错误信息，UI 显示在状态栏（失败时弹提示的文本来源） |
+
+### 6.2 TCP 连接（`tcp_connect`）
+
+`getaddrinfo(AF_UNSPEC, SOCK_STREAM)` 遍历地址：非阻塞 `connect` → `select` 写/异常集合 100ms 轮询，总超时 15s → `getsockopt(SO_ERROR)` 判定；成功后恢复阻塞模式并设置 `SO_RCVTIMEO/SO_SNDTIMEO = 20s`（握手/认证阶段阻塞调用不会永久挂死）与 `TCP_NODELAY`。整个等待期间检查 `cancel_event`；socket 发布在 `s->sock`（加锁），断开时可 `shutdown` 打断。
+
+### 6.3 主机密钥校验（`src/core/known_hosts.c`）
+
+- 通过 `libssh2_session_hostkey` 获取算法与公钥 blob；算法名映射为 `ssh-rsa` / `ssh-dss` / `ecdsa-sha2-nistp256/384/521` / `ssh-ed25519`。
+- 指纹格式：`SHA256:<无填充 Base64>`（BCrypt SHA-256 计算公钥 blob 摘要）。
+- 文件位置：`%LOCALAPPDATA%\PlexShell\known_hosts`，可用环境变量 `PLEXSHELL_KNOWN_HOSTS` 覆盖。父目录自动创建。
+- 行格式：`host algo base64key`；非 22 端口写作 `[host]:port algo base64key`。
+- 结果：
+  - `KH_OK`：继续；
+  - `KH_UNKNOWN`：弹出包含主机、算法、指纹的确认框（`PROMPT_HOSTKEY`，OK=信任），确认后追加写入并继续；
+  - `KH_MISMATCH`：直接失败并给出“主机密钥不匹配”警告文本，不提供继续选项；
+  - `KH_ERROR`：失败。
+
+### 6.4 认证（`do_authenticate`）
+
+先用 `libssh2_userauth_list` 检查服务器支持的方式，再按 `profile.auth_method` 执行：
+
+| 方式 | 实现 |
+| --- | --- |
+| 密码 (`password`) | 优先使用 DPAPI 解出的已保存密码；否则通过 `PROMPT_PASSWORD` 弹窗。`libssh2_userauth_password` 后在栈上清零。 |
+| 公钥 (`publickey`) | 读入私钥（≤4 MB）及可选 `<key>.pub`；`profile_get_passphrase` 有保存则直接用，否则遇到失败时通过 `PROMPT_PASSPHRASE` 询问（允许空口令直接确定）；`libssh2_userauth_publickey_frommemory`。用完清零私钥与口令缓冲。 |
+| 键盘交互 (`keyboard-interactive`) | `*libssh2_session_abstract(ssh) = s`；`libssh2_userauth_keyboard_interactive_ex` 的回调对每个 prompt 调用 `prompt_request(PROMPT_KBDINT, ...)`，按 `echo` 标志决定是否掩码输入；用户取消时返回空应答。 |
+
+所有路径在收到取消信号后返回“已断开连接”，不会误报认证失败。
+
+### 6.5 非阻塞主循环
+
+连接成功后 `libssh2_session_set_blocking(ssh, 0)`，`libssh2_keepalive_config(ssh, 1, 30)`，置 `connected=1`，随后每轮循环：
+
+1. **读远端输出**：`libssh2_channel_read` 直到 `EAGAIN`；每块数据依次送入 `logger_feed`（logging）与 `term_feed`（libvterm），检查 `term_take_title` / `term_take_bell` 并投递事件，`term_drain_output` 收集终端自动应答（如 DA、DSR、OSC 回复），合并到待发送缓冲 `OutBuf`；`mark_dirty` 通知 UI。
+2. **PTY 尺寸**：若 `resize_pending`，调用 `libssh2_channel_request_pty_size_ex`，成功后按 `resize_gen` 清除标记（失败且非 `EAGAIN` 同样清除，避免死循环）。
+3. **发送数据**：从 `s->input` 队列取出到 `OutBuf`，循环 `libssh2_channel_write` 直到写完或 `EAGAIN`（未写完部分留在 `OutBuf` 下一轮继续）。
+4. **Keepalive**：每 ≥1s 调用一次 `libssh2_keepalive_send`；返回错误且非 `EAGAIN` 时以 `SS_FAILED` 退出。
+5. `WaitForSingleObject(wake_event, pending ? 2 : 12)` 短暂休眠等待唤醒（有新输入、尺寸变化或需继续写时 2ms，否则 12ms）。
+
+结束路径统一：回 `connected=0`；在清理段把 libssh2 切回阻塞并设置 800ms socket 超时，发送 EOF / 关闭并释放 channel 与 session；关闭 socket；`logger_stop`；投递最终 `SEV_STATE`。若期间用户主动取消，则结束状态归一为 `SS_DISCONNECTED`（“已断开连接”）。
+
+### 6.6 日志接入
+
+- 自动日志：状态进入 `SS_CONNECTED` 后若 `profile.log_auto`，在 worker 中直接调用 `logger_start`（日志目录由 `config_effective_log_dir` 决定：Profile 指定 > 全局设置 > 默认文档目录），成功投递 `SEV_LOG(1, path)`，失败投递 `SEV_LOG(0, err)` 由 UI 弹窗提示。
+- 手动日志：UI 线程调用 `session_log_toggle`（内部 `logger_start/stop`）；worker 的 `logger_feed` 在未激活时为空操作，因此无需额外同步。
+- `logger_stop` 会刷出剩余行并闭合 HTML 文档。
+
+---
+
+## 7. 终端内核（`src/term/term.c`）
+
+### 7.1 libvterm 配置
+
+- `vterm_new(rows, cols)`、`vterm_set_utf8(1)`、`vterm_output_set_callback` 捕获终端应答。
+- 使用 `vterm_obtain_screen` / `vterm_obtain_state`；启用 `vterm_screen_enable_altscreen` 与 `vterm_screen_enable_reflow`；`VTERM_DAMAGE_SCROLL` 合并 damage。
+- 调色板：创建后把 `PLEX_PALETTE`/`plex_xterm256` 的 256 色注入 `vterm_state_set_palette_color`，默认前/背景色设为 `PLEX_THEME_FG/BG`，使 libvterm 输出的颜色与渲染器、日志器一致。
+- 屏幕回调：`damage`、`movecursor`、`settermprop`（光标可见性/形状、标题、鼠标模式由 libvterm 状态同步）、`bell`、`resize`、`sb_pushline`、`sb_popline`、`sb_clear`、`sb_clear`。
+
+### 7.2 滚动缓冲
+
+- `PlexLine { PlexCell *cells; int cols; bool wrapped; }` 环形缓冲，容量 `scrollback_lines`；`sb_pushline` 时把顶部被滚出的行转换成 `PlexCell` 存入；回滚缓冲与实时屏幕行在快照中拼接为统一绝对行号。
+- `sb_popline` 用于终端缩放/reflow 时回填。
+- 软换行判定：行最后一个有效单元格非空 → `wrapped=1`，供 `term_copy_range` 在软换行处不插入 CRLF、以及帧的 `wrapped` 输出。
+
+### 7.3 单元格转换
+
+- `vcell_to_plex`：libvterm 宽字符的尾格 `chars[0] == 0xFFFFFFFF` 转换为 `width=0`；宽字符基格 `width=2`；颜色通过 `vcol_to_rgb` 处理 `VTERM_COLOR_DEFAULT_MASK` 得到 `PLEX_COLOR_DEFAULT`。
+- 属性位映射：bold/italic/underline/blink/reverse/strike/conceal → `PLEX_ATTR_*`。
+- 光标：快照时用 `vterm_state_get_cursorpos` 取实时光标；滚动离开底部时隐藏光标。
+
+### 7.4 输入编码
+
+- `term_encode_key(t, VTERM_KEY_*, VTERM_MOD_*)`：方向键/功能键/Enter/Tab/Backspace/Esc 等交 libvterm 编码（遵循 DECCKM 应用光标、modifier 参数等）。
+- `term_encode_unichar(t, cp, mods)`：可打印字符、Ctrl 控制字符与 Alt 前缀编码。
+- 粘贴：`term_encode_paste_marker(start/end)` 在远端开启 bracketed paste 时输出 `ESC[200~` / `ESC[201~`；内容字符逐个 `encode_unichar`，换行统一归一为 `\r`。
+- 鼠标：`term_mouse_move` / `term_mouse_button` 交给 libvterm，由远端启用的模式决定是否输出（支持 SGR 1006 等）。
+
+### 7.5 选词与复制范围
+
+- `term_select_word(t, abs_line, col, &sl,&sc,&el,&ec)`：按 `word_char` 规则（字母数字及 `_ - . / : @ % + ~ = ? & # ,`、非 ASCII 视为词字符）扩展选区；非词字符（如空格）则选择连续相同字符。
+- `term_copy_range`：在统一绝对坐标上按行提取；越过软换行继续拼接、不插 CRLF；每行去除尾部空格；跨行用 `\r\n` 连接；宽字符正确跳过尾格/自动吸收。
+
+### 7.6 快照
+
+`term_snapshot(t, scroll_offset, f)`：加锁，校正 `scroll_offset ∈ [0, sb_count]`，计算 `top = total_lines - rows - scroll_offset`，填充 `cells/wrapped`，设置 `view_top/sb_count/total_lines/alt_screen/cursor_*/mouse_mode` 等字段；`cells` 按需 `xrealloc` 复用。
+
+---
+
+## 8. 渲染（`src/ui/render.c`）
+
+- **设备资源**：进程级单例 `ID2D1Factory` 与 `IDWriteFactory`（`InitOnceExecuteOnce`）；每个 `Pane` 一个 `Renderer`，持有 `ID2D1HwndRenderTarget`、单色画刷、文本格式。
+- **字体格式**：等宽 `Consolas` 的 normal/bold/italic/bold-italic 四种（失败时回退 `Cascadia Mono`），CJK/非 ASCII 使用 `Microsoft YaHei UI`，占位/居中文字使用 `fmt_ui`。`cell_w` 通过 `CreateTextLayout(L"M")` 的 `GetMetrics` 实测宽度；`cell_h = height + 2`。
+- **绘制流程**（`renderer_paint`）：
+  1. 获取/重建目标（`D2DERR_RECREATE_TARGET` 时释放并在下一帧重建；尺寸变化调用 `Resize`）；
+  2. 清屏为 `PLEX_THEME_BG`（黑）；
+  3. 若 `p->session == NULL`：绘制未连接占位提示（三行居中文字）；
+  4. 否则先 `term_snapshot(t, p->scroll_offset, &p->frame)`；
+  5. 背景层：按行合并连续相同背景色的单元格批量 `FillRectangle`，覆盖选区底色 `#3A6EA5`（选中格前景白色）；
+  6. 文字层：ASCII 可打印字符按相同样式批量 `DrawText`；非 ASCII 与 CJK 逐字符绘制（宽字符占 2 格并水平居中）；处理下划线/删除线/隐藏属性；
+  7. 光标（活动窗格半透明块 / 非活动窗格空心框）；
+  8. IME 内联组合预览（在当前光标位置绘制深蓝底白字的 `p->comp` 与下划线）；
+  9. 滚动条：非备用屏且 `sb_count > 0` 时在右侧绘制轨道与滑块，位置由 `scroll_offset / sb_count` 决定；
+  10. 活动窗格 2px 边框；
+  11. `EndDraw`。
+- **主题常量**（`src/core/style.h`）：默认前景 `0xD4D4D4`、默认背景 `0x000000`、选区背景 `0x3A6EA5`；16 色标准调色板 + xterm 256 色表。
+- **DPI**：`renderer_set_font(font_pt, dpi)` 在字体或 DPI 变化时重建文本格式与度量；`App_ApplyDpi` 遍历所有窗格更新并触发重排。
+
+---
+
+## 9. UI 与交互（`src/ui/chrome.c`, `src/ui/pane.c`, `src/main.c`）
+
+### 9.1 窗口结构
+
+| 窗口类 | 创建者 | 说明 |
+| --- | --- | --- |
+| `PlexShellMainWindow` | `main.c` | 顶层窗口：系统标题栏与菜单栏；客户区放工具栏、标签栏、会话管理器、标签视图区、状态栏；无边框拖拽逻辑交给系统 |
+| `PlexToolbar` | `chrome_create` | 经典工具栏：9 个带自绘图标的按钮（新建、快速连接、会话管理器、左右分屏、上下分屏、复制、粘贴、日志、断开）；悬停高亮、按下效果、禁用变灰、`会话管理器` 复选状态；不可用时按钮点击无效并提示 |
+| `PlexTabBar` | `chrome_create` | 标签栏：标签宽度随标题文本自适应（最小 108 px、最大 210 px，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建空标签并弹出快速连接（`+` 按钮宽 28 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白新建标签 |
+| `PlexPanel` | `chrome_create` | 会话管理器面板：标题“会话管理器”；按文件夹分组显示会话（头部行 + 会话行）；底部“新建/编辑/复制/删除”按钮；右键菜单“连接/编辑/复制/删除”；双击会话连接；选中项高亮；滚轮滚动 |
+| `PlexStatusBar` | `chrome_create` | 状态栏：连接状态圆点与 `SSH2 user@host:port 状态`（失败时显示错误摘要）、当前窗格尺寸 `尺寸: 列x行`、日志状态 `日志: 记录中/关闭`、`PlexShell 版本` |
+| `PlexTabView` | `tabview_create` | 每个标签页的容器窗口，负责布局子窗格与分隔条（`WM_SIZE` → `tabview_layout`）；隐藏非活动标签视图 |
+| `PlexSplitter` | `app.c`（`node_new_split`） | 6px（DPI 缩放）分隔条，悬停/拖动调整 `ratio`，双击恢复 50/50 |
+| `PlexPane` | `pane_create` | 终端窗格：绘制终端、所有键盘/IME/鼠标交互、右键菜单、会话事件处理 |
+
+`chrome_layout(app)`（`WM_SIZE` 与显示/隐藏切换时调用）自顶向下计算：工具栏高度 `chrome_toolbar_height()`、标签栏 `chrome_tabbar_height()`、状态栏 `chrome_status_height()`、会话管理器宽度 `chrome_panel_width()`，然后放置各控件窗口、活动标签视图（其余标签视图隐藏并保持尺寸）、以及各标签的 `tabview_layout`。主窗口设置最小尺寸 640×420（按 DPI 缩放）。
+
+### 9.2 菜单与命令
+
+| 菜单 | 命令 | ID | 说明 |
+| --- | --- | --- | --- |
+| 文件 | 新建会话... | `IDM_FILE_NEW_SESSION` (1001) | 打开会话属性对话框（新建） |
+| 文件 | 快速连接... | `IDM_FILE_QUICK_CONNECT` (1002) | 快速连接对话框 |
+| 文件 | 退出 | `IDM_FILE_EXIT` (1003) | 转发 `WM_CLOSE`，有连接时确认 |
+| 编辑 | 复制 | `IDM_EDIT_COPY` (1010) | 当前活动窗格有选区时可用 |
+| 编辑 | 粘贴 | `IDM_EDIT_PASTE` (1011) | 已连接时可用 |
+| 编辑 | 全选 | `IDM_EDIT_SELECT_ALL` (1012) | 选中当前屏幕可见区域 |
+| 查看 | 会话管理器/工具栏/标签栏/状态栏 | 1020–1023 | 切换显示，菜单勾选与工具栏状态同步 |
+| 查看 | 左右分屏/上下分屏/关闭窗格 | 1024–1026 | `App_SplitActive(0/1)` / `App_ClosePane` |
+| 工具 | 日志记录/断开连接/重新连接 | 1030–1032 | `App_ToggleLog` / `App_DisconnectPane` / `App_ReconnectPane` |
+| 标签页 | 新建/关闭/下一个/上一个 | 1040–1043 | Ctrl+T / Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab 对应 |
+| 帮助 | 关于 PlexShell | 1050 | 版本与功能简介 |
+| 内部 | 面板复制/删除会话 | 2000/2001（`IDC_PANEL_*_INTERNAL`） | 面板右键菜单 `PostMessage(WM_COMMAND)` 内部端口 |
+
+会话管理器面板右键菜单项在 `pane_open_context_menu` / `chrome.c` 中直接复用上述命令 ID，通过 `PostMessage(g_app.main, WM_COMMAND, ...)` 统一由主窗口分发。
+
+### 9.3 快捷键
+
+| 快捷键 | 行为 |
+| --- | --- |
+| `Ctrl+Insert` / `Ctrl+Shift+C` / 有选区时 `Ctrl+C` | 复制选区到剪贴板（UTF-16 文本） |
+| 有选区时 `Ctrl+C` 以外的 `Ctrl+C`（无选区） | 发送 `^C`（0x03）给远端 |
+| `Shift+Insert` / `Ctrl+V` / `Ctrl+Shift+V` | 粘贴剪贴板文本（多行时按设置确认；bracketed paste；LF/CRLF → CR） |
+| `Ctrl+A` | 全选当前屏幕 |
+| `Ctrl+T` / `Ctrl+W` | 新建标签页 / 关闭标签页 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个标签页 |
+| `Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` | 放大 / 缩小 / 重置终端字号（保存到 `settings.json`） |
+| `Ctrl+滚轮` | 字号缩放 |
+| `Shift+PageUp` / `Shift+PageDown` | 回滚缓冲上/下翻一页 |
+| `Alt+键` | 发送 `ESC` + 字符（不拦截 `Alt+F4`、`Alt+Space`、`Alt+Tab` 等系统快捷键） |
+| 其他 `Ctrl+字母` | 生成对应控制字符（`^A`…`^Z`）发送；未处理的字符交由 `WM_CHAR` |
+| `F1`–`F12`、方向键、Home/End/Ins/Del/PgUp/PgDn、Enter/Tab/Backspace/Esc | 经 libvterm `term_encode_key` 编码，遵循远端应用光标/键盘模式 |
+
+实现说明：`pane_on_keydown` 仅对会被 `TranslateMessage` 再生成 `WM_CHAR` 的按键设置 `swallow_char`（由 `key_produces_char` 判断），避免方向键/Insert 等无字符按键误吞下一次正常输入。
+
+### 9.4 鼠标与选区
+
+- 普通模式（远端未开启鼠标上报，或按住 `Shift` 强制本地选择）：
+  - 左键按下：清除选区并设置锚点，`SetCapture`；拖动更新选区（越界时上下边缘自动滚动，每次 1 行）；
+  - 左键抬起：若未移动视为单击（ clearing selection）；若移动且有选区且 `copy_on_select` 开启则自动复制；
+  - 双击：选词（`term_select_word`）；600ms 内三击：选中整行；
+  - 右键抬起：弹出上下文菜单（复制/粘贴/全选/新建标签页/左右分屏/上下分屏/关闭窗格/日志记录/断开连接/重新连接/关闭标签页）；若远端开启鼠标上报则转发右键；
+  - 滚轮：普通模式滚动 3 行/格；鼠标上报模式下转发按钮 4/5；
+  - 点击右侧滚动条区域：上半页向上翻页、下半页向下翻页；
+  - 中键：鼠标上报模式下转发按钮 2。
+- 鼠标上报模式（远端开启 xterm 鼠标协议，`term_mouse_mode != 0`）：左/中/右按下与释放、移动、滚轮均通过 `term_mouse_move/button` 交给 libvterm 编码并发送；按住 `Shift` 仍可进行本地选择。
+- 窗口光标：`WM_SETCURSOR` 在客户区显示工字光标。
+
+### 9.5 复制 / 粘贴细节
+
+- 复制：`term_copy_range` 生成 UTF-8（CRLF 换行）→ `utf8_to_wide` → 写 `CF_UNICODETEXT`。
+- 粘贴：读取 `CF_UNICODETEXT`（无则 `CF_TEXT`）；如含 `\n`/`\r` 且 `confirm_multiline_paste` 为真，先用确认框显示大约行数；发送前统一换行为 `\r`，代理对字符按 Unicode 码点编码；若开启了 bracketed paste，则用 200~/201~ 包裹。
+
+### 9.6 IME（中文输入法）
+
+- 窗格接受 `WM_IME_STARTCOMPOSITION` / `WM_IME_COMPOSITION` / `WM_IME_ENDCOMPOSITION`；`WM_IME_SETCONTEXT` 隐藏系统默认组合窗（`ISC_SHOWUICOMPOSITIONWINDOW` 清零），由 Direct2D 在光标位置内联绘制组合串预览。
+- 每次组合更新时通过 `ImmSetCompositionWindow` / `ImmSetCandidateWindow` 把输入法组合窗与候选窗移动到终端光标位置（按单元格宽高与边距计算像素坐标）。
+- 收到 `GCS_RESULTSTR` 时把结果（含 UTF-16 代理对拆解为码点）通过 `term_encode_unichar` 发送；`WM_IME_CHAR` 被吞掉避免重复提交。
+- `WM_CHAR` 处理 BMP 与代理对组合，支持非 BMP 的 Unicode 字符。
+
+### 9.7 会话管理器面板
+
+- `App_PanelRebuild` 按 `cfg->profiles` 顺序收集文件夹（空串归入同一分组），生成 `PanelRow[]`：文件夹头行 + 会话行；选中索引 `panel_selected` 指向 profile 索引。
+- 交互：单击选中并刷新；双击连接（`chrome_panel_click_profile` → `App_ConnectInActivePaneOrNewTab(..., true)` 或新建标签）；右键菜单（连接/编辑/复制/删除）；底部按钮：新建（`IDM_FILE_NEW_SESSION`）、编辑（当前选中）、复制（内部 2000）、删除（内部 2001，带确认）。
+- 空状态绘制提示“暂无会话 / 点击下方‘新建’创建 SSH 会话”。
+
+### 9.8 标签页
+
+- 标题来源：连接时默认取 `profile.name`；远端通过 OSC 0/2 设置标题后由 `App_SetPaneTitle` 覆盖并置 `title_from_remote`；一个标签内有多个窗格时，标签标题跟随当前活动窗格。
+- 关闭：标签栏 `X` 或 `Ctrl+W`/菜单/右键；若含活动连接弹确认框。
+- 新建空标签为“新会话”，终端区绘制未连接占位提示（提示可双击左侧会话或使用快速连接）。
+
+---
+
+## 10. 配置、数据文件与安全
+
+### 10.1 目录与文件
+
+| 文件 | 路径 | 内容 |
+| --- | --- | --- |
+| `sessions.json` | `%APPDATA%\PlexShell\`（可用 `PLEXSHELL_DATA_DIR` 覆盖整个目录） | `version` + `profiles[]`（含 `password_enc`/`passphrase_enc`，仅在对应 `remember_*` 为真时写入非空值） |
+| `settings.json` | 同上 | `version`、`last_profile`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select`、`font_size`、`log_dir` |
+| `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts`（可用 `PLEXSHELL_KNOWN_HOSTS` 覆盖） | 每行 `host algo base64key`，非 22 端口 `[host]:port` |
+| 日志文件 | 默认 `%USERPROFILE%\Documents\PlexShell\Logs\`，可被全局 `log_dir` 或 Profile `log_dir` 覆盖 | `{安全化会话名}_{YYYYMMDD}_{HHMMSS}.{txt|html}`；同名冲突追加 `_1`、`_2`… |
+
+JSON 读写使用 UTF-8（读取时剥离 BOM），写入采用 `win_atomic_write`（临时文件 + 替换，降低崩溃写坏配置的风险）。
+
+### 10.2 凭据保护（DPAPI）
+
+- `profile_set_password` / `profile_set_passphrase`：明文先 `CryptProtectData`（当前用户作用域），结果 Base64 存入 `password_enc` / `passphrase_enc`；未勾选“记住”时清空。
+- `profile_get_password` / `profile_get_passphrase`：Base64 解码 → `CryptUnprotectData`；失败返回 false 并回退到交互式弹窗。
+- 约定：`sessions.json` 中绝不出现明文密码/口令；单元测试断言序列化文本不包含明文。
+
+### 10.3 日志记录器（`src/core/logger.c`）
+
+- 独立 ANSI-tap 状态机（`P_NORMAL / P_ESC / P_CSI / P_OSC / P_STR / P_CHARSET`），与 libvterm 并行消费相同的原始字节流；忽略 `:` 子参数，正确按 `;` 拆分 CSI 参数；解析 SGR 颜色/加粗/下划线/斜体/反转/删除线/隐藏等。
+- TXT：逐行刷出；`\r` 回退行缓冲光标，`\n` 输出当前行（行尾 `\n`）；可选时间戳前缀 `[HH:MM:SS]`。
+- HTML：文件头包含 `<meta charset="utf-8">` 与内联样式（黑底、`#d4d4d4`、Consolas/YaHei、`.line` 自动换行）；每行输出 `<div class="line">`，按样式分段 `<span style="color:...;background:...;font-weight:...">`，时间戳用 `<span class="ts">`；停止时刷出剩余行并写出 `</body></html>`。
+- 文件名清洗：会话名中的非法字符替换为 `_`，空名使用 `session`。
+
+---
+
+## 11. 构建、运行与测试
+
+### 11.1 依赖与工具链
+
+- MSYS2 UCRT64（GCC 16.2、CMake 4.5.2、Ninja、windres）
+- 包：`mingw-w64-ucrt-x86_64-libssh2`、`openssl`、`libvterm`、`cjson`
+- 链接库：`ws2_32 d2d1 dwrite d3d11 dxgi dcomp comctl32 comdlg32 imm32 dwmapi shlwapi gdi32 user32 shell32 ole32 uuid` + `crypt32 bcrypt`（core）+ `libvterm` / `libssh2` / `cjson`
+
+### 11.2 配置与构建
+
+```bash
+export PATH="/c/work/tools/msys64_good/ucrt64/bin:$PATH"
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+  -DCMAKE_C_COMPILER=gcc -DCMAKE_RC_COMPILER=windres \
+  -DCMAKE_PREFIX_PATH=C:/work/tools/msys64_good/ucrt64 \
+  -DPLEX_MINGW_BIN=C:/work/tools/msys64_good/ucrt64/bin
+cmake --build build
+```
+
+- `CMakeLists.txt` 中 `PLEX_MINGW_BIN` 负责在构建后把运行时 DLL（`libvterm-0.dll`、`libssh2-1.dll`、`libcrypto-4-x64.dll`、`libcjson-1.dll`、`libgnutls-30.dll` 等）复制到输出目录。
+- 资源编译使用 GNU windres 并附加 `-c 65001` 以正确处理 UTF-8 源文件中的中文资源。
+- 目标：`plexcore`（静态库，被应用与测试共用）、`PlexShell`（WIN32 GUI 可执行文件，`-municode`）、`plex_tests`（控制台测试程序）。
+
+### 11.3 运行
+
+直接运行 `build\PlexShell.exe`（同目录已包含所需 DLL）。数据目录可用环境变量 `PLEXSHELL_DATA_DIR` 隔离，主机密钥文件可用 `PLEXSHELL_KNOWN_HOSTS` 隔离。
+
+### 11.4 测试
+
+`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **84 项检查全部通过**：
+
+| 测试函数 | 覆盖内容 |
+| --- | --- |
+| `test_util` | `StrBuf`、`xmalloc`、UTF-8 编解码/清洗、时间格式化 |
+| `test_config_secret` | 默认配置、Profile 增删改查、JSON 读写、DPAPI 加密往返、序列化不落明文 |
+| `test_known_hosts` | 未知主机、添加、匹配、端口区分（`[host]:port`）、密钥不匹配检测、SHA-256 指纹格式 |
+| `test_logger` | TXT 与 HTML 输出、SGR 颜色/加粗、时间戳、`\r` 回退、多行、停止时闭合 HTML |
+| `test_term` | 颜色与真彩色、256 色调色板、CJK 宽字符与尾格、滚动缓冲与回滚、软换行复制、备用屏、应用光标/粘贴/鼠标编码、选词 |
+
+GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速连接对话框渲染与保存、会话管理器分组显示、快速连接失败路径（状态栏错误提示与按钮禁用状态）、左右/上下分屏与关闭窗格、新建/关闭标签页、面板显隐切换、Direct2D 渲染目标创建与 `EndDraw` 成功、经 `WM_CLOSE` 正常退出。
+
+**尚未验证**：真实 SSH 服务器端到端登录（认证、主机密钥弹窗、远端输出显示、回滚、复制粘贴、日志文件生成）；Direct2D 终端画布的实际视觉效果（开发环境无桌面捕获，仅能确认渲染调用成功）以及与本机 Xshell 5 的逐项视觉比对；IME 输入法的实机输入体验；鼠标上报在远端应用（如 vim/htop）中的实际表现。
+
+---
+
+## 12. 已知限制与后续规划
+
+### 12.1 当前限制
+
+- 分屏仅支持二叉树嵌套，每个标签页叶子数上限 16，标签页总数上限 32，会话档案上限 256。
+- 不支持分离窗格拖动到新标签页、标签拖拽重排、窗口外拖拽。
+- 没有设置对话框（`font_size`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select` 目前通过 `settings.json` 修改；字号可用缩放快捷键调整）。
+- 仅支持 `password` / `publickey`（libssh2 内存私钥，支持 `.pub` 可选） / `keyboard-interactive` 三种认证；不支持 PuTTY `.ppk` 专用格式转换、智能卡、Kerberos/GSSAPI。
+- 终端画布未做光标闪烁、未支持自定义颜色主题、未支持选中文本后按键自动清除选区等细节。
+- 键盘映射为内置固定规则，尚不支持自定义键映射或 Xshell 的 `.key` 映射文件。
+- 无窗口位置/大小记忆、无自动更新、无单实例限制、无命令行参数自动化。
+- 标签页关闭后不保留“最近关闭”恢复；启动时总是创建一个空标签页，不自动恢复上次会话。
+
+### 12.2 第二阶段候选
+
+1. 设置界面（终端字号/字体/配色/滚动缓冲/粘贴行为/日志默认目录）与主题（至少 Light/Dark 与若干经典配色）。
+2. 远程文件传输（SFTP 侧栏、拖拽上传下载）与 Zmodem。
+3. SSH 隧道/端口转发、跳板机、SOCKS/HTTP 代理、`ProxyCommand`。
+4. 更完整的键盘映射编辑器、Xshell 会话导入（`.xsh`/`.xcs`）。
+5. 外观打磨：标签拖拽重排与分离、窗格标题栏、同步输入、查找（Ctrl+F）、选中即复制默认项。
+6. 健壮性：自动重连、网络状态提示、日志滚动切割、崩溃恢复、高 DPI 图标资源与自定义应用图标。
+7. 测试与交付：搭建本地 SSH 测试服务做端到端自动化（认证/PTY/滚动/日志），与 Xshell 5 截图对照清单，CI 构建脚本与发布包。
+
+---
+
+## 13. 附录
+
+### 13.1 环境变量
+
+| 变量 | 作用 |
+| --- | --- |
+| `PLEXSHELL_DATA_DIR` | 覆盖配置数据目录（默认 `%APPDATA%\PlexShell`），测试时隔离数据 |
+| `PLEXSHELL_KNOWN_HOSTS` | 覆盖 known_hosts 文件路径（默认 `%LOCALAPPDATA%\PlexShell\known_hosts`） |
+
+### 13.2 默认快捷键与鼠标速查
+
+- 复制：`Ctrl+Insert`、`Ctrl+Shift+C`、有选区时 `Ctrl+C`
+- 粘贴：`Shift+Insert`、`Ctrl+V`、`Ctrl+Shift+V`
+- 全选：`Ctrl+A`
+- 发送中断：无选区时 `Ctrl+C`
+- 标签页：`Ctrl+T` 新建、`Ctrl+W` 关闭、`Ctrl+Tab` / `Ctrl+Shift+Tab` 切换
+- 字号：`Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` / `Ctrl+滚轮`
+- 回滚：滚轮、`Shift+PageUp` / `Shift+PageDown`、滚动条点击上下翻页
+- 选择：拖动、双击选词、三击选行；右键菜单
+- 鼠标上报模式下按住 `Shift` 可强制本地选择/滚轮滚动
+
+### 13.3 版本与代码对应关系
+
+- 文档版本 0.1.0 对应 `CMakeLists.txt` 中 `project(PlexShell VERSION 0.1.0)`。
+- 若后续调整了数据结构（`app.h` / `term.h` / `config.h`）、命令 ID（`resource.h`）、状态机或线程模型，应同步更新本文件对应章节。

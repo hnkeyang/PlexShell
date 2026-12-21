@@ -1,0 +1,482 @@
+#include "core/config.h"
+
+#include <cJSON.h>
+#include <dpapi.h>
+#include <objbase.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wincrypt.h>
+
+#define SESSIONS_FILE L"sessions.json"
+#define SETTINGS_FILE L"settings.json"
+
+static wchar_t *dir_data(void) {
+    const wchar_t *env = _wgetenv(L"PLEXSHELL_DATA_DIR");
+    wchar_t path[MAX_PATH];
+    if (env && env[0]) {
+        _snwprintf(path, MAX_PATH, L"%ls", env);
+    } else {
+        wchar_t *base = win_get_appdata_dir();
+        _snwprintf(path, MAX_PATH, L"%ls\\PlexShell", base ? base : L".");
+        free(base);
+    }
+    path[MAX_PATH - 1] = 0;
+    win_ensure_dir(path);
+    return _wcsdup(path);
+}
+
+static wchar_t *dir_local(void) {
+    const wchar_t *env = _wgetenv(L"PLEXSHELL_DATA_DIR");
+    wchar_t path[MAX_PATH];
+    if (env && env[0]) {
+        _snwprintf(path, MAX_PATH, L"%ls", env);
+    } else {
+        wchar_t *base = win_get_localappdata_dir();
+        _snwprintf(path, MAX_PATH, L"%ls\\PlexShell", base ? base : L".");
+        free(base);
+    }
+    path[MAX_PATH - 1] = 0;
+    win_ensure_dir(path);
+    return _wcsdup(path);
+}
+
+wchar_t *plex_local_dir(void) {
+    return dir_local();
+}
+
+char *make_id(void) {
+    GUID g;
+    if (FAILED(CoCreateGuid(&g))) {
+        static unsigned counter = 0;
+        char buf[PLEX_PROFILE_ID_LEN];
+        snprintf(buf, sizeof buf, "p-%08lx-%08x", (unsigned long)GetTickCount64(), ++counter);
+        return xstrdup(buf);
+    }
+    char buf[PLEX_PROFILE_ID_LEN];
+    snprintf(buf, sizeof buf, "%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             (unsigned long)g.Data1, g.Data2, g.Data3,
+             g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3],
+             g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
+    return xstrdup(buf);
+}
+
+char *secret_protect_b64(const char *plain) {
+    if (!plain) plain = "";
+    DATA_BLOB in;
+    in.pbData = (BYTE *)plain;
+    in.cbData = (DWORD)strlen(plain);
+    DATA_BLOB out = {0};
+    if (!CryptProtectData(&in, L"PlexShell", NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &out)) {
+        return NULL;
+    }
+    DWORD n = 0;
+    if (!CryptBinaryToStringA(out.pbData, out.cbData, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, NULL, &n)) {
+        LocalFree(out.pbData);
+        return NULL;
+    }
+    char *b64 = xmalloc(n + 1);
+    if (!CryptBinaryToStringA(out.pbData, out.cbData, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, b64, &n)) {
+        free(b64);
+        LocalFree(out.pbData);
+        return NULL;
+    }
+    b64[n] = 0;
+    LocalFree(out.pbData);
+    return b64;
+}
+
+char *secret_unprotect_b64(const char *blob) {
+    if (!blob || !blob[0]) return NULL;
+    DWORD n = 0;
+    if (!CryptStringToBinaryA(blob, 0, CRYPT_STRING_BASE64, NULL, &n, NULL, NULL)) return NULL;
+    BYTE *raw = xmalloc(n);
+    if (!CryptStringToBinaryA(blob, 0, CRYPT_STRING_BASE64, raw, &n, NULL, NULL)) {
+        free(raw);
+        return NULL;
+    }
+    DATA_BLOB in = {n, raw};
+    DATA_BLOB out = {0};
+    char *plain = NULL;
+    if (CryptUnprotectData(&in, NULL, NULL, NULL, NULL, CRYPTPROTECT_UI_FORBIDDEN, &out)) {
+        plain = xmalloc(out.cbData + 1);
+        memcpy(plain, out.pbData, out.cbData);
+        plain[out.cbData] = 0;
+        SecureZeroMemory(out.pbData, out.cbData);
+        LocalFree(out.pbData);
+    }
+    free(raw);
+    return plain;
+}
+
+void profile_set_password(Profile *p, const char *pw, bool remember) {
+    memset(p->password_enc, 0, sizeof p->password_enc);
+    p->remember_password = false;
+    if (remember && pw && pw[0]) {
+        char *enc = secret_protect_b64(pw);
+        if (enc) {
+            str_copy(p->password_enc, sizeof p->password_enc, enc);
+            p->remember_password = true;
+            free(enc);
+        }
+    }
+}
+
+bool profile_get_password(const Profile *p, char *out, size_t cap) {
+    if (!out || cap == 0) return false;
+    out[0] = 0;
+    if (!p->remember_password || !p->password_enc[0]) return false;
+    char *plain = secret_unprotect_b64(p->password_enc);
+    if (!plain) return false;
+    str_copy(out, cap, plain);
+    SecureZeroMemory(plain, strlen(plain));
+    free(plain);
+    return true;
+}
+
+void profile_set_passphrase(Profile *p, const char *pw, bool remember) {
+    memset(p->passphrase_enc, 0, sizeof p->passphrase_enc);
+    p->remember_passphrase = false;
+    if (remember && pw && pw[0]) {
+        char *enc = secret_protect_b64(pw);
+        if (enc) {
+            str_copy(p->passphrase_enc, sizeof p->passphrase_enc, enc);
+            p->remember_passphrase = true;
+            free(enc);
+        }
+    }
+}
+
+bool profile_get_passphrase(const Profile *p, char *out, size_t cap) {
+    if (!out || cap == 0) return false;
+    out[0] = 0;
+    if (!p->remember_passphrase || !p->passphrase_enc[0]) return false;
+    char *plain = secret_unprotect_b64(p->passphrase_enc);
+    if (!plain) return false;
+    str_copy(out, cap, plain);
+    SecureZeroMemory(plain, strlen(plain));
+    free(plain);
+    return true;
+}
+
+void config_default_log_dir(char *out, size_t cap) {
+    wchar_t *docs = win_get_documents_dir();
+    wchar_t wpath[MAX_PATH];
+    _snwprintf(wpath, MAX_PATH, L"%ls\\PlexShell\\Logs", docs ? docs : L".");
+    free(docs);
+    wpath[MAX_PATH - 1] = 0;
+    char *u = wide_to_utf8(wpath);
+    str_copy(out, cap, u);
+    free(u);
+}
+
+void config_effective_log_dir(const Config *cfg, const Profile *p, char *out, size_t cap) {
+    if (p && p->log_dir[0]) {
+        str_copy(out, cap, p->log_dir);
+    } else if (cfg && cfg->log_dir[0]) {
+        str_copy(out, cap, cfg->log_dir);
+    } else {
+        config_default_log_dir(out, cap);
+    }
+}
+
+void profile_init_defaults(Profile *p) {
+    memset(p, 0, sizeof *p);
+    p->port = 22;
+    p->auth_method = PLEX_AUTH_PASSWORD;
+    p->log_format = PLEX_LOG_TXT;
+    p->cols = 120;
+    p->rows = 32;
+}
+
+void profile_copy(Profile *dst, const Profile *src) {
+    memcpy(dst, src, sizeof *dst);
+}
+
+void config_defaults(Config *cfg) {
+    memset(cfg, 0, sizeof *cfg);
+    cfg->scrollback_lines = 2000;
+    cfg->confirm_multiline_paste = true;
+    cfg->copy_on_select = false;
+    cfg->font_size = 12;
+    config_default_log_dir(cfg->log_dir, sizeof cfg->log_dir);
+}
+
+const char *auth_method_key(int m) {
+    switch (m) {
+        case PLEX_AUTH_PUBLICKEY: return "publickey";
+        case PLEX_AUTH_KBDINT: return "keyboard-interactive";
+        default: return "password";
+    }
+}
+
+int auth_method_from_key(const char *s) {
+    if (!s) return PLEX_AUTH_PASSWORD;
+    if (str_ieq(s, "publickey")) return PLEX_AUTH_PUBLICKEY;
+    if (str_ieq(s, "keyboard-interactive") || str_ieq(s, "kbdint")) return PLEX_AUTH_KBDINT;
+    return PLEX_AUTH_PASSWORD;
+}
+
+static void jstr(const cJSON *o, const char *key, char *out, size_t cap) {
+    const cJSON *it = cJSON_GetObjectItemCaseSensitive(o, key);
+    if (cJSON_IsString(it) && it->valuestring) str_copy(out, cap, it->valuestring);
+}
+
+static bool jbool(const cJSON *o, const char *key, bool def) {
+    const cJSON *it = cJSON_GetObjectItemCaseSensitive(o, key);
+    if (cJSON_IsBool(it)) return cJSON_IsTrue(it);
+    if (cJSON_IsNumber(it)) return it->valueint != 0;
+    return def;
+}
+
+static int jint(const cJSON *o, const char *key, int def) {
+    const cJSON *it = cJSON_GetObjectItemCaseSensitive(o, key);
+    if (cJSON_IsNumber(it)) return it->valueint;
+    return def;
+}
+
+static char *read_utf8_file(const wchar_t *path, size_t *len_out) {
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart > 16 * 1024 * 1024) {
+        CloseHandle(h);
+        return NULL;
+    }
+    char *buf = xmalloc((size_t)sz.QuadPart + 1);
+    DWORD rd = 0;
+    if (!ReadFile(h, buf, (DWORD)sz.QuadPart, &rd, NULL)) rd = 0;
+    CloseHandle(h);
+    buf[rd] = 0;
+    /* Strip UTF-8 BOM if present. */
+    if (rd >= 3 && (unsigned char)buf[0] == 0xEF && (unsigned char)buf[1] == 0xBB && (unsigned char)buf[2] == 0xBF) {
+        memmove(buf, buf + 3, rd - 3 + 1);
+        rd -= 3;
+    }
+    if (len_out) *len_out = rd;
+    return buf;
+}
+
+static void parse_profile(const cJSON *pj, Profile *p) {
+    profile_init_defaults(p);
+    jstr(pj, "id", p->id, sizeof p->id);
+    jstr(pj, "name", p->name, sizeof p->name);
+    jstr(pj, "folder", p->folder, sizeof p->folder);
+    jstr(pj, "host", p->host, sizeof p->host);
+    jstr(pj, "username", p->username, sizeof p->username);
+    int port = jint(pj, "port", 22);
+    if (port < 1 || port > 65535) port = 22;
+    p->port = port;
+    char am[64] = "";
+    jstr(pj, "auth", am, sizeof am);
+    p->auth_method = auth_method_from_key(am);
+    p->remember_password = jbool(pj, "remember_password", false);
+    jstr(pj, "password_enc", p->password_enc, sizeof p->password_enc);
+    jstr(pj, "key_path", p->key_path, sizeof p->key_path);
+    p->remember_passphrase = jbool(pj, "remember_passphrase", false);
+    jstr(pj, "passphrase_enc", p->passphrase_enc, sizeof p->passphrase_enc);
+    p->log_auto = jbool(pj, "log_auto", false);
+    char lf[16] = "txt";
+    jstr(pj, "log_format", lf, sizeof lf);
+    p->log_format = str_ieq(lf, "html") ? PLEX_LOG_HTML : PLEX_LOG_TXT;
+    p->log_timestamps = jbool(pj, "log_timestamps", false);
+    jstr(pj, "log_dir", p->log_dir, sizeof p->log_dir);
+    p->cols = jint(pj, "cols", 120);
+    p->rows = jint(pj, "rows", 32);
+    if (p->cols < 20 || p->cols > 1000) p->cols = 120;
+    if (p->rows < 5 || p->rows > 300) p->rows = 32;
+    if (!p->id[0]) {
+        char *id = make_id();
+        str_copy(p->id, sizeof p->id, id);
+        free(id);
+    }
+}
+
+bool config_load(Config *cfg) {
+    config_defaults(cfg);
+    wchar_t *dir = dir_data();
+
+    /* settings.json */
+    wchar_t spath[MAX_PATH];
+    _snwprintf(spath, MAX_PATH, L"%ls\\%ls", dir, SETTINGS_FILE);
+    size_t len = 0;
+    char *text = read_utf8_file(spath, &len);
+    if (text) {
+        cJSON *root = cJSON_Parse(text);
+        if (root) {
+            cfg->scrollback_lines = jint(root, "scrollback_lines", cfg->scrollback_lines);
+            if (cfg->scrollback_lines < 100) cfg->scrollback_lines = 100;
+            if (cfg->scrollback_lines > 50000) cfg->scrollback_lines = 50000;
+            cfg->confirm_multiline_paste = jbool(root, "confirm_multiline_paste", true);
+            cfg->copy_on_select = jbool(root, "copy_on_select", false);
+            cfg->font_size = jint(root, "font_size", 12);
+            if (cfg->font_size < 8) cfg->font_size = 8;
+            if (cfg->font_size > 28) cfg->font_size = 28;
+            jstr(root, "log_dir", cfg->log_dir, sizeof cfg->log_dir);
+            jstr(root, "last_profile", cfg->last_profile, sizeof cfg->last_profile);
+            if (!cfg->log_dir[0]) config_default_log_dir(cfg->log_dir, sizeof cfg->log_dir);
+            cJSON_Delete(root);
+        }
+        free(text);
+    }
+
+    /* sessions.json */
+    wchar_t path[MAX_PATH];
+    _snwprintf(path, MAX_PATH, L"%ls\\%ls", dir, SESSIONS_FILE);
+    text = read_utf8_file(path, &len);
+    if (text) {
+        cJSON *root = cJSON_Parse(text);
+        if (root) {
+            const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "profiles");
+            if (cJSON_IsArray(arr)) {
+                const cJSON *it = NULL;
+                cJSON_ArrayForEach(it, arr) {
+                    if (!cJSON_IsObject(it) || cfg->profile_count >= PLEX_MAX_PROFILES) continue;
+                    parse_profile(it, &cfg->profiles[cfg->profile_count]);
+                    cfg->profile_count++;
+                }
+            }
+            cJSON_Delete(root);
+        }
+        free(text);
+    }
+    free(dir);
+    return true;
+}
+
+static cJSON *profile_to_json(const Profile *p) {
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "id", p->id);
+    cJSON_AddStringToObject(o, "name", p->name);
+    cJSON_AddStringToObject(o, "folder", p->folder);
+    cJSON_AddStringToObject(o, "host", p->host);
+    cJSON_AddNumberToObject(o, "port", p->port);
+    cJSON_AddStringToObject(o, "username", p->username);
+    cJSON_AddStringToObject(o, "auth", auth_method_key(p->auth_method));
+    cJSON_AddBoolToObject(o, "remember_password", p->remember_password);
+    cJSON_AddStringToObject(o, "password_enc", p->remember_password ? p->password_enc : "");
+    cJSON_AddStringToObject(o, "key_path", p->key_path);
+    cJSON_AddBoolToObject(o, "remember_passphrase", p->remember_passphrase);
+    cJSON_AddStringToObject(o, "passphrase_enc", p->remember_passphrase ? p->passphrase_enc : "");
+    cJSON_AddBoolToObject(o, "log_auto", p->log_auto);
+    cJSON_AddStringToObject(o, "log_format", p->log_format == PLEX_LOG_HTML ? "html" : "txt");
+    cJSON_AddBoolToObject(o, "log_timestamps", p->log_timestamps);
+    cJSON_AddStringToObject(o, "log_dir", p->log_dir);
+    cJSON_AddNumberToObject(o, "cols", p->cols);
+    cJSON_AddNumberToObject(o, "rows", p->rows);
+    return o;
+}
+
+bool config_save(const Config *cfg) {
+    wchar_t *dir = dir_data();
+    bool ok = true;
+
+    cJSON *sroot = cJSON_CreateObject();
+    cJSON_AddNumberToObject(sroot, "version", 1);
+    cJSON_AddStringToObject(sroot, "last_profile", cfg->last_profile);
+    cJSON_AddNumberToObject(sroot, "scrollback_lines", cfg->scrollback_lines);
+    cJSON_AddBoolToObject(sroot, "confirm_multiline_paste", cfg->confirm_multiline_paste);
+    cJSON_AddBoolToObject(sroot, "copy_on_select", cfg->copy_on_select);
+    cJSON_AddNumberToObject(sroot, "font_size", cfg->font_size);
+    cJSON_AddStringToObject(sroot, "log_dir", cfg->log_dir);
+    char *stext = cJSON_Print(sroot);
+    cJSON_Delete(sroot);
+    wchar_t spath[MAX_PATH];
+    _snwprintf(spath, MAX_PATH, L"%ls\\%ls", dir, SETTINGS_FILE);
+    if (!stext || !win_atomic_write(spath, stext, strlen(stext))) ok = false;
+    if (stext) free(stext);
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddNumberToObject(root, "version", 1);
+    cJSON *arr = cJSON_AddArrayToObject(root, "profiles");
+    for (int i = 0; i < cfg->profile_count; i++) {
+        cJSON_AddItemToArray(arr, profile_to_json(&cfg->profiles[i]));
+    }
+    char *text = cJSON_Print(root);
+    cJSON_Delete(root);
+    wchar_t path[MAX_PATH];
+    _snwprintf(path, MAX_PATH, L"%ls\\%ls", dir, SESSIONS_FILE);
+    if (!text || !win_atomic_write(path, text, strlen(text))) ok = false;
+    if (text) free(text);
+    free(dir);
+    return ok;
+}
+
+int config_find_profile_by_id(const Config *cfg, const char *id) {
+    if (!id) return -1;
+    for (int i = 0; i < cfg->profile_count; i++) {
+        if (strcmp(cfg->profiles[i].id, id) == 0) return i;
+    }
+    return -1;
+}
+
+int config_find_profile_by_name(const Config *cfg, const char *name) {
+    if (!name) return -1;
+    for (int i = 0; i < cfg->profile_count; i++) {
+        if (str_ieq(cfg->profiles[i].name, name)) return i;
+    }
+    return -1;
+}
+
+bool profile_is_valid(const Profile *p, StrBuf *err) {
+    if (!p->name[0]) {
+        if (err) sb_append_str(err, "会话名称不能为空。");
+        return false;
+    }
+    if (!p->host[0]) {
+        if (err) sb_append_str(err, "主机地址不能为空。");
+        return false;
+    }
+    if (p->port < 1 || p->port > 65535) {
+        if (err) sb_append_str(err, "端口必须在 1-65535 之间。");
+        return false;
+    }
+    if (!p->username[0]) {
+        if (err) sb_append_str(err, "用户名不能为空。");
+        return false;
+    }
+    if (p->auth_method == PLEX_AUTH_PUBLICKEY && !p->key_path[0]) {
+        if (err) sb_append_str(err, "公钥认证需要选择私钥文件。");
+        return false;
+    }
+    return true;
+}
+
+bool profile_add(Config *cfg, Profile *p, StrBuf *err) {
+    if (cfg->profile_count >= PLEX_MAX_PROFILES) {
+        if (err) sb_append_str(err, "会话数量已达上限。");
+        return false;
+    }
+    if (!p->id[0]) {
+        char *id = make_id();
+        str_copy(p->id, sizeof p->id, id);
+        free(id);
+    }
+    cfg->profiles[cfg->profile_count++] = *p;
+    return true;
+}
+
+bool profile_update(Config *cfg, int index, const Profile *p, StrBuf *err) {
+    if (index < 0 || index >= cfg->profile_count) {
+        if (err) sb_append_str(err, "会话不存在。");
+        return false;
+    }
+    Profile *dst = &cfg->profiles[index];
+    char old_id[PLEX_PROFILE_ID_LEN];
+    str_copy(old_id, sizeof old_id, dst->id);
+    *dst = *p;
+    str_copy(dst->id, sizeof dst->id, old_id);
+    return true;
+}
+
+bool profile_delete(Config *cfg, int index) {
+    if (index < 0 || index >= cfg->profile_count) return false;
+    if (index < cfg->profile_count - 1) {
+        memmove(&cfg->profiles[index], &cfg->profiles[index + 1],
+                (size_t)(cfg->profile_count - index - 1) * sizeof(Profile));
+    }
+    cfg->profile_count--;
+    memset(&cfg->profiles[cfg->profile_count], 0, sizeof(Profile));
+    return true;
+}

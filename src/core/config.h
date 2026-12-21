@@ -1,0 +1,73 @@
+#ifndef PLEX_CONFIG_H
+#define PLEX_CONFIG_H
+
+#include "core/util.h"
+
+#define PLEX_MAX_PROFILES 256
+#define PLEX_PROFILE_ID_LEN 48
+#define PLEX_AUTH_PASSWORD 0
+#define PLEX_AUTH_PUBLICKEY 1
+#define PLEX_AUTH_KBDINT 2
+#define PLEX_LOG_TXT 0
+#define PLEX_LOG_HTML 1
+
+typedef struct {
+    char id[PLEX_PROFILE_ID_LEN];
+    char name[128];
+    char folder[128];
+    char host[256];
+    int port;
+    char username[128];
+    int auth_method;
+    bool remember_password;
+    char password_enc[2048];
+    char key_path[512];
+    bool remember_passphrase;
+    char passphrase_enc[2048];
+    bool log_auto;
+    int log_format;
+    bool log_timestamps;
+    char log_dir[512];
+    int cols;
+    int rows;
+} Profile;
+
+typedef struct {
+    Profile profiles[PLEX_MAX_PROFILES];
+    int profile_count;
+    int scrollback_lines;
+    bool confirm_multiline_paste;
+    bool copy_on_select;
+    int font_size;
+    char log_dir[512];
+    char last_profile[PLEX_PROFILE_ID_LEN];
+} Config;
+
+wchar_t *plex_local_dir(void);
+void config_defaults(Config *cfg);
+bool config_load(Config *cfg);
+bool config_save(const Config *cfg);
+void config_default_log_dir(char *out, size_t cap);
+void config_effective_log_dir(const Config *cfg, const Profile *p, char *out, size_t cap);
+
+void profile_init_defaults(Profile *p);
+void profile_copy(Profile *dst, const Profile *src);
+int config_find_profile_by_id(const Config *cfg, const char *id);
+int config_find_profile_by_name(const Config *cfg, const char *name);
+bool profile_is_valid(const Profile *p, StrBuf *err);
+bool profile_add(Config *cfg, Profile *p, StrBuf *err);
+bool profile_update(Config *cfg, int index, const Profile *p, StrBuf *err);
+bool profile_delete(Config *cfg, int index);
+
+char *make_id(void);
+const char *auth_method_key(int m);
+int auth_method_from_key(const char *s);
+
+char *secret_protect_b64(const char *plain);
+char *secret_unprotect_b64(const char *blob);
+void profile_set_password(Profile *p, const char *pw, bool remember);
+bool profile_get_password(const Profile *p, char *out, size_t cap);
+void profile_set_passphrase(Profile *p, const char *pw, bool remember);
+bool profile_get_passphrase(const Profile *p, char *out, size_t cap);
+
+#endif
