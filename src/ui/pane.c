@@ -15,6 +15,578 @@ static const wchar_t *PANE_CLASS = L"PlexPane";
 
 static void pane_refresh_frame(Pane *p);
 
+/* ---------------- local shell ---------------- */
+
+static bool pane_showing_local(Pane *p) {
+    return p && p->local_term && (!p->session || p->state == SS_DISCONNECTED || p->state == SS_FAILED);
+}
+
+Term *pane_display_term(Pane *p) {
+    if (!p) return NULL;
+    if (pane_showing_local(p)) return p->local_term;
+    if (p->session) return session_term(p->session);
+    return p->local_term;
+}
+
+static void local_prompt_text(char *out, size_t cap) {
+    wchar_t cwd[MAX_PATH];
+    wchar_t drive_ch = L'c';
+    DWORD n = GetCurrentDirectoryW(MAX_PATH, cwd);
+    if (n > 0 && cwd[0]) drive_ch = cwd[0];
+    if (drive_ch >= L'A' && drive_ch <= L'Z') drive_ch = (wchar_t)(drive_ch - L'A' + L'a');
+    int d = (drive_ch < 127) ? (int)drive_ch : 'c';
+    snprintf(out, cap, "[%c:\\~]$ ", d);
+}
+
+static void local_out(Pane *p, const char *s, size_t len) {
+    if (!p || !p->local_term || !s || len == 0) return;
+    term_feed(p->local_term, s, len);
+}
+
+static void local_puts(Pane *p, const char *s) {
+    if (s) local_out(p, s, strlen(s));
+}
+
+static int cp_display_width(uint32_t cp) {
+    if (cp == 0) return 0;
+    if (cp < 0x20 || (cp >= 0x7F && cp < 0xA0)) return 0;
+    if ((cp >= 0x1100 && cp <= 0x115F) || (cp >= 0x2E80 && cp <= 0xA4CF) || (cp >= 0xAC00 && cp <= 0xD7A3) ||
+        (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE30 && cp <= 0xFE4F) || (cp >= 0xFF00 && cp <= 0xFF60) ||
+        (cp >= 0xFFE0 && cp <= 0xFFE6) || (cp >= 0x20000 && cp <= 0x3FFFD)) {
+        return 2;
+    }
+    return 1;
+}
+
+static int utf8_display_width(const char *s, int bytes) {
+    int w = 0;
+    int i = 0;
+    while (i < bytes) {
+        uint32_t cp = 0;
+        int n = utf8_decode_one(s + i, (size_t)(bytes - i), &cp);
+        if (n <= 0) {
+            i++;
+            w++;
+            continue;
+        }
+        w += cp_display_width(cp);
+        i += n;
+    }
+    return w;
+}
+
+static int utf8_prev_pos(const char *s, int pos) {
+    if (pos <= 0) return 0;
+    pos--;
+    while (pos > 0 && ((unsigned char)s[pos] & 0xC0) == 0x80) pos--;
+    return pos;
+}
+
+static int utf8_next_pos(const char *s, int len, int pos) {
+    if (pos >= len) return len;
+    pos++;
+    while (pos < len && ((unsigned char)s[pos] & 0xC0) == 0x80) pos++;
+    return pos;
+}
+
+static void local_print_prompt(Pane *p) {
+    char prompt[64];
+    local_prompt_text(prompt, sizeof prompt);
+    local_puts(p, prompt);
+    pane_invalidate(p);
+}
+
+static void local_reset_line(Pane *p) {
+    p->local_len = 0;
+    p->local_pos = 0;
+    p->local_line[0] = 0;
+}
+
+static void local_redraw(Pane *p) {
+    if (!p || !p->local_term) return;
+    char prompt[64];
+    local_prompt_text(prompt, sizeof prompt);
+    StrBuf sb;
+    sb_init(&sb);
+    sb_append_str(&sb, "\r\x1b[K");
+    sb_append_str(&sb, prompt);
+    sb_append(&sb, p->local_line, (size_t)p->local_len);
+    int tail = utf8_display_width(p->local_line + p->local_pos, p->local_len - p->local_pos);
+    if (tail > 0) sb_appendf(&sb, "\x1b[%dD", tail);
+    term_feed(p->local_term, sb.data, sb.len);
+    sb_free(&sb);
+    pane_invalidate(p);
+}
+
+static void local_insert_utf8(Pane *p, const char *s, int n) {
+    if (!p || n <= 0) return;
+    if (p->local_len + n >= (int)sizeof p->local_line) return;
+    memmove(p->local_line + p->local_pos + n, p->local_line + p->local_pos, (size_t)(p->local_len - p->local_pos));
+    memcpy(p->local_line + p->local_pos, s, (size_t)n);
+    p->local_len += n;
+    p->local_pos += n;
+    p->local_line[p->local_len] = 0;
+}
+
+static void local_insert_cp(Pane *p, uint32_t cp) {
+    if (!p || !pane_showing_local(p)) return;
+    char tmp[4];
+    int n = utf8_encode(cp, tmp);
+    if (n <= 0) return;
+    local_insert_utf8(p, tmp, n);
+    local_redraw(p);
+    if (p->scroll_offset != 0) {
+        p->scroll_offset = 0;
+        pane_invalidate(p);
+    }
+}
+
+static void local_history_add(Pane *p, const char *line) {
+    if (!line || !line[0]) return;
+    if (p->local_hist_count > 0 && strcmp(p->local_hist[p->local_hist_count - 1], line) == 0) return;
+    if (p->local_hist_count >= 32) {
+        memmove(p->local_hist[0], p->local_hist[1], sizeof p->local_hist[0] * 31);
+        p->local_hist_count = 31;
+    }
+    str_copy(p->local_hist[p->local_hist_count++], sizeof p->local_hist[0], line);
+}
+
+static void local_history_prev(Pane *p) {
+    if (p->local_hist_count == 0) return;
+    if (p->local_hist_pos < 0) {
+        str_copy(p->local_hist_saved, sizeof p->local_hist_saved, p->local_line);
+        p->local_hist_pos = p->local_hist_count;
+    }
+    if (p->local_hist_pos > 0) p->local_hist_pos--;
+    str_copy(p->local_line, sizeof p->local_line, p->local_hist[p->local_hist_pos]);
+    p->local_len = (int)strlen(p->local_line);
+    p->local_pos = p->local_len;
+    local_redraw(p);
+}
+
+static void local_history_next(Pane *p) {
+    if (p->local_hist_pos < 0) return;
+    if (p->local_hist_pos < p->local_hist_count - 1) {
+        p->local_hist_pos++;
+        str_copy(p->local_line, sizeof p->local_line, p->local_hist[p->local_hist_pos]);
+    } else {
+        p->local_hist_pos = -1;
+        str_copy(p->local_line, sizeof p->local_line, p->local_hist_saved);
+    }
+    p->local_len = (int)strlen(p->local_line);
+    p->local_pos = p->local_len;
+    local_redraw(p);
+}
+
+static void local_clear_term(Pane *p) {
+    if (!p || !p->local_term) return;
+    term_destroy(p->local_term);
+    int rows = p->rows > 0 ? p->rows : 24;
+    int cols = p->cols > 0 ? p->cols : 80;
+    p->local_term = term_create(rows, cols, g_app.cfg ? g_app.cfg->scrollback_lines : 2000);
+    if (p->local_term) term_apply_theme(p->local_term);
+    p->scroll_offset = 0;
+    p->sel_active = false;
+    p->dragging = false;
+    p->sel_anchor_set = false;
+}
+
+static bool folder_seen(char folders[][128], int count, const char *f) {
+    for (int j = 0; j < count; j++) {
+        if (str_ieq(folders[j], f)) return true;
+    }
+    return false;
+}
+
+static void sb_append_padded(StrBuf *sb, const char *s, int width) {
+    if (!s) s = "";
+    sb_append_str(sb, s);
+    int w = utf8_display_width(s, (int)strlen(s));
+    for (int i = w; i < width; i++) sb_append_c(sb, ' ');
+    sb_append_str(sb, "  ");
+}
+
+static void local_cmd_help(Pane *p) {
+    local_puts(p,
+               "可用命令:\r\n"
+               "  list                列出保存的会话\r\n"
+               "  ssh <host> [port]   直接连接主机（默认端口 22，例如 ssh 192.168.23.6 61555）\r\n"
+               "  open <名称|序号>    连接已保存的会话\r\n"
+               "  clear               清除屏幕\r\n"
+               "  new                 新建会话属性\r\n"
+               "  reconnect           重新连接当前窗格的上次会话\r\n"
+               "  quit, exit          关闭当前标签页\r\n"
+               "  help, ?             显示此帮助\r\n"
+               "连接断开后会自动返回到本地 Shell。\r\n");
+}
+
+static void local_cmd_list(Pane *p) {
+    Config *cfg = g_app.cfg;
+    StrBuf sb;
+    sb_init(&sb);
+    sb_append_str(&sb, "Directory of PlexShell sessions\r\n\r\n");
+    sb_append_str(&sb, "Name                 Host                    Protocol  User Name\r\n");
+    sb_append_str(&sb, "--------------------------------------------------------------------\r\n");
+    int n = cfg ? cfg->profile_count : 0;
+    char folders[64][128];
+    int fcount = 0;
+    for (int i = 0; i < n; i++) {
+        const char *f = cfg->profiles[i].folder;
+        if (!f[0] || folder_seen(folders, fcount, f)) continue;
+        if (fcount >= 64) break;
+        str_copy(folders[fcount++], sizeof folders[0], f);
+    }
+    for (int j = 0; j < fcount; j++) {
+        sb_appendf(&sb, "%s/\r\n", folders[j]);
+    }
+    if (fcount > 0) sb_append_str(&sb, "\r\n");
+    if (n == 0) {
+        sb_append_str(&sb, "(暂无保存的会话)\r\n");
+    }
+    for (int i = 0; i < n; i++) {
+        const Profile *pr = &cfg->profiles[i];
+        char hostbuf[320];
+        if (pr->port && pr->port != 22) _snprintf(hostbuf, sizeof hostbuf, "%s:%d", pr->host, pr->port);
+        else str_copy(hostbuf, sizeof hostbuf, pr->host);
+        hostbuf[sizeof(hostbuf) - 1] = 0;
+        sb_append_padded(&sb, pr->name[0] ? pr->name : "(未命名)", 20);
+        sb_append_padded(&sb, hostbuf, 22);
+        sb_append_padded(&sb, "SSH", 8);
+        sb_append_str(&sb, pr->username[0] ? pr->username : "-");
+        sb_append_str(&sb, "\r\n");
+    }
+    local_out(p, sb.data, sb.len);
+    sb_free(&sb);
+}
+
+static const char *current_username(void) {
+    static char name[128];
+    if (name[0]) return name;
+    wchar_t w[128];
+    DWORD sz = (DWORD)(sizeof w / sizeof w[0]);
+    if (GetUserNameW(w, &sz) && w[0]) {
+        char *u = wide_to_utf8(w);
+        if (u) {
+            str_copy(name, sizeof name, u);
+            free(u);
+        }
+    }
+    if (!name[0]) str_copy(name, sizeof name, "root");
+    return name;
+}
+
+static bool local_cmd_ssh(Pane *p, const char *args) {
+    char toks[3][256];
+    int nt = 0;
+    const char *s = args;
+    while (*s && nt < 3) {
+        while (*s == ' ' || *s == '\t') s++;
+        if (!*s) break;
+        int n = 0;
+        while (*s && *s != ' ' && *s != '\t' && n < 255) toks[nt][n++] = *s++;
+        toks[nt][n] = 0;
+        nt++;
+    }
+    if (nt < 1 || nt > 2) {
+        local_puts(p, "用法: ssh [user@]host [port]\r\n");
+        return false;
+    }
+    char user[128] = "";
+    char host[256] = "";
+    const char *at = strrchr(toks[0], '@');
+    if (at) {
+        size_t ul = (size_t)(at - toks[0]);
+        if (ul >= sizeof user) ul = sizeof user - 1;
+        memcpy(user, toks[0], ul);
+        user[ul] = 0;
+        str_copy(host, sizeof host, at + 1);
+    } else {
+        str_copy(host, sizeof host, toks[0]);
+    }
+    if (!host[0]) {
+        local_puts(p, "用法: ssh [user@]host [port]\r\n");
+        return false;
+    }
+    int port = 22;
+    if (nt == 2) {
+        char *end = NULL;
+        long v = strtol(toks[1], &end, 10);
+        if (!end || *end || v < 1 || v > 65535) {
+            local_puts(p, "无效的端口号，端口范围应为 1-65535。\r\n");
+            return false;
+        }
+        port = (int)v;
+    }
+    Profile *prof = xcalloc(1, sizeof *prof);
+    if (!prof) return false;
+    Config *cfg = g_app.cfg;
+    int match = -1;
+    if (cfg) {
+        for (int i = 0; i < cfg->profile_count; i++) {
+            const Profile *cand = &cfg->profiles[i];
+            if (cand->port == port && str_ieq(cand->host, host)) {
+                if (!user[0] || str_ieq(cand->username, user)) {
+                    match = i;
+                    break;
+                }
+            }
+        }
+    }
+    if (match >= 0) {
+        profile_copy(prof, &cfg->profiles[match]);
+    } else {
+        profile_init_defaults(prof);
+        str_copy(prof->host, sizeof prof->host, host);
+        prof->port = port;
+        str_copy(prof->username, sizeof prof->username, user[0] ? user : current_username());
+        prof->auth_method = PLEX_AUTH_PASSWORD;
+        prof->remember_password = false;
+    }
+    if (user[0]) str_copy(prof->username, sizeof prof->username, user);
+    _snprintf(prof->name, sizeof prof->name, "%s:%d", host, port);
+    prof->name[sizeof(prof->name) - 1] = 0;
+    App_ConnectPane(p, prof);
+    free(prof);
+    return true;
+}
+
+static bool local_cmd_open(Pane *p, const char *args) {
+    char name[256] = "";
+    int n = 0;
+    while (*args == ' ' || *args == '\t') args++;
+    while (*args && *args != ' ' && *args != '\t' && n < 255) name[n++] = *args++;
+    name[n] = 0;
+    if (!name[0]) {
+        local_puts(p, "用法: open <会话名称|序号>\r\n");
+        return false;
+    }
+    Config *cfg = g_app.cfg;
+    if (!cfg || cfg->profile_count == 0) {
+        local_puts(p, "没有保存的会话，请使用 new 创建或使用 ssh 直接连接。\r\n");
+        return false;
+    }
+    int idx = -1;
+    char *end = NULL;
+    long num = strtol(name, &end, 10);
+    if (end && *end == 0 && num >= 1 && num <= cfg->profile_count) {
+        idx = (int)num - 1;
+    } else {
+        for (int i = 0; i < cfg->profile_count; i++) {
+            if (str_ieq(cfg->profiles[i].name, name)) {
+                idx = i;
+                break;
+            }
+        }
+    }
+    if (idx < 0) {
+        local_puts(p, "未找到会话: ");
+        local_puts(p, name);
+        local_puts(p, "\r\n");
+        return false;
+    }
+    Profile *prof = xcalloc(1, sizeof *prof);
+    if (!prof) return false;
+    profile_copy(prof, &cfg->profiles[idx]);
+    App_ConnectPane(p, prof);
+    free(prof);
+    return true;
+}
+
+static void local_execute(Pane *p) {
+    if (!p || !p->local_term) return;
+    char line[1024];
+    memcpy(line, p->local_line, (size_t)p->local_len);
+    line[p->local_len] = 0;
+    local_puts(p, "\r\n");
+    local_history_add(p, line);
+    local_reset_line(p);
+    p->local_hist_pos = -1;
+    bool started = false;
+    char *s = line;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s) {
+        char *cmd = s;
+        while (*s && *s != ' ' && *s != '\t') s++;
+        if (*s) *s++ = 0;
+        while (*s == ' ' || *s == '\t') s++;
+        if (str_ieq(cmd, "help") || strcmp(cmd, "?") == 0) {
+            local_cmd_help(p);
+        } else if (str_ieq(cmd, "list") || str_ieq(cmd, "ls")) {
+            local_cmd_list(p);
+        } else if (str_ieq(cmd, "ssh")) {
+            started = local_cmd_ssh(p, s);
+        } else if (str_ieq(cmd, "open")) {
+            started = local_cmd_open(p, s);
+        } else if (str_ieq(cmd, "clear") || str_ieq(cmd, "cls")) {
+            local_clear_term(p);
+        } else if (str_ieq(cmd, "new")) {
+            PostMessageW(g_app.main, WM_COMMAND, IDM_FILE_NEW_SESSION, 0);
+        } else if (str_ieq(cmd, "reconnect")) {
+            if (p->has_profile) {
+                started = true;
+                PostMessageW(g_app.main, WM_COMMAND, IDM_TOOLS_RECONNECT, 0);
+            } else {
+                local_puts(p, "没有可重新连接的会话。\r\n");
+            }
+        } else if (str_ieq(cmd, "quit") || str_ieq(cmd, "exit")) {
+            if (g_app.tab_count > 1) {
+                PostMessageW(g_app.main, WM_COMMAND, IDM_TAB_CLOSE, 0);
+            } else {
+                PostMessageW(g_app.main, WM_CLOSE, 0, 0);
+            }
+            return;
+        } else {
+            local_puts(p, "未识别的命令: ");
+            local_puts(p, cmd);
+            local_puts(p, "\r\n输入 help 查看可用命令。\r\n");
+        }
+    }
+    if (!started && p->local_term) local_print_prompt(p);
+    pane_invalidate(p);
+}
+
+static void local_return(Pane *p, const char *msg) {
+    if (!p || !p->local_term) return;
+    local_puts(p, "\r\n");
+    if (msg && msg[0]) {
+        char clean[1200];
+        size_t n = 0;
+        for (const char *q = msg; *q && n + 1 < sizeof clean; q++) {
+            if (*q == '\r' || *q == '\n') {
+                if (n == 0 || clean[n - 1] != ' ') clean[n++] = ' ';
+            } else {
+                clean[n++] = *q;
+            }
+        }
+        clean[n] = 0;
+        local_puts(p, clean);
+        local_puts(p, "\r\n");
+    }
+    local_reset_line(p);
+    p->local_hist_pos = -1;
+    p->scroll_offset = 0;
+    p->sel_active = false;
+    p->dragging = false;
+    p->sel_anchor_set = false;
+    local_print_prompt(p);
+    pane_invalidate(p);
+}
+
+static void local_greet(Pane *p) {
+    local_puts(p, "PlexShell 本地 Shell。输入 help 查看可用命令，或双击左侧会话 / 输入 ssh 连接主机。\r\n");
+    local_print_prompt(p);
+}
+
+static void local_backspace(Pane *p) {
+    if (p->local_pos <= 0) return;
+    int prev = utf8_prev_pos(p->local_line, p->local_pos);
+    int n = p->local_pos - prev;
+    memmove(p->local_line + prev, p->local_line + p->local_pos, (size_t)(p->local_len - p->local_pos));
+    p->local_len -= n;
+    p->local_pos = prev;
+    p->local_line[p->local_len] = 0;
+    local_redraw(p);
+}
+
+static void local_delete(Pane *p) {
+    if (p->local_pos >= p->local_len) return;
+    int next = utf8_next_pos(p->local_line, p->local_len, p->local_pos);
+    int n = next - p->local_pos;
+    memmove(p->local_line + p->local_pos, p->local_line + next, (size_t)(p->local_len - next));
+    p->local_len -= n;
+    p->local_line[p->local_len] = 0;
+    local_redraw(p);
+}
+
+static bool local_on_keydown(Pane *p, WPARAM vk) {
+    switch (vk) {
+        case VK_RETURN:
+            local_execute(p);
+            return true;
+        case VK_BACK:
+            local_backspace(p);
+            return true;
+        case VK_DELETE:
+            local_delete(p);
+            return true;
+        case VK_LEFT:
+            if (p->local_pos > 0) {
+                p->local_pos = utf8_prev_pos(p->local_line, p->local_pos);
+                local_redraw(p);
+            }
+            return true;
+        case VK_RIGHT:
+            if (p->local_pos < p->local_len) {
+                p->local_pos = utf8_next_pos(p->local_line, p->local_len, p->local_pos);
+                local_redraw(p);
+            }
+            return true;
+        case VK_HOME:
+            p->local_pos = 0;
+            local_redraw(p);
+            return true;
+        case VK_END:
+            p->local_pos = p->local_len;
+            local_redraw(p);
+            return true;
+        case VK_UP:
+            local_history_prev(p);
+            return true;
+        case VK_DOWN:
+            local_history_next(p);
+            return true;
+        case VK_TAB:
+        case VK_ESCAPE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static void local_on_char(Pane *p, wchar_t ch) {
+    if (ch == 0) return;
+    if (ch >= 1 && ch < 0x20) {
+        switch (ch) {
+            case 0x03: /* Ctrl+C */
+                local_puts(p, "^C\r\n");
+                local_reset_line(p);
+                p->local_hist_pos = -1;
+                local_print_prompt(p);
+                break;
+            case 0x0C: /* Ctrl+L */
+                local_clear_term(p);
+                local_print_prompt(p);
+                break;
+            case 0x15: /* Ctrl+U */
+                local_reset_line(p);
+                local_redraw(p);
+                break;
+            case 0x08: /* Backspace */
+                local_backspace(p);
+                break;
+            case 0x0D:
+            case 0x0A:
+                local_execute(p);
+                break;
+            default:
+                break;
+        }
+        return;
+    }
+    uint32_t cp = (uint32_t)ch;
+    if (ch >= 0xD800 && ch <= 0xDBFF) {
+        p->high_surrogate = ch;
+        return;
+    }
+    if (ch >= 0xDC00 && ch <= 0xDFFF && p->high_surrogate) {
+        cp = 0x10000 + (((uint32_t)p->high_surrogate - 0xD800) << 10) + ((uint32_t)ch - 0xDC00);
+        p->high_surrogate = 0;
+    } else {
+        p->high_surrogate = 0;
+    }
+    local_insert_cp(p, cp);
+}
+
 /* ---------------- terminal access helpers ---------------- */
 
 static void pane_reset_frame(Pane *p) {
@@ -44,7 +616,12 @@ static void pane_send_key(Pane *p, int vterm_key, int mods) {
 }
 
 static void pane_send_unichar(Pane *p, uint32_t cp, int mods) {
-    if (!p || !p->session) return;
+    if (!p) return;
+    if (pane_showing_local(p)) {
+        local_insert_cp(p, cp);
+        return;
+    }
+    if (!p->session) return;
     Term *t = session_term(p->session);
     if (!t) return;
     StrBuf out;
@@ -75,8 +652,8 @@ static int mouse_mods(WPARAM wp) {
 }
 
 static void pane_refresh_frame(Pane *p) {
-    if (!p || !p->session) return;
-    Term *t = session_term(p->session);
+    if (!p) return;
+    Term *t = pane_display_term(p);
     if (!t) return;
     term_snapshot(t, p->scroll_offset, &p->frame);
     p->scroll_offset = p->frame.scroll_offset;
@@ -174,8 +751,8 @@ void pane_clear_selection(Pane *p) {
 }
 
 void pane_copy(Pane *p) {
-    if (!p || !p->session || !p->sel_active) return;
-    Term *t = session_term(p->session);
+    if (!p || !p->sel_active) return;
+    Term *t = pane_display_term(p);
     if (!t) return;
     StrBuf sb;
     sb_init(&sb);
@@ -187,7 +764,8 @@ void pane_copy(Pane *p) {
 }
 
 void pane_paste(Pane *p) {
-    if (!p || !p->session || !session_connected(p->session)) return;
+    if (!p) return;
+    if (!pane_showing_local(p) && (!p->session || !session_connected(p->session))) return;
     wchar_t *w = clipboard_get_text(p->hwnd ? p->hwnd : g_app.main);
     if (!w) return;
     bool multiline = wcschr(w, L'\n') != NULL || wcschr(w, L'\r') != NULL;
@@ -203,6 +781,26 @@ void pane_paste(Pane *p) {
             free(w);
             return;
         }
+    }
+    if (pane_showing_local(p)) {
+        for (size_t i = 0; w[i]; i++) {
+            wchar_t ch = w[i];
+            uint32_t cp = ch;
+            if (ch >= 0xD800 && ch <= 0xDBFF && w[i + 1] >= 0xDC00 && w[i + 1] <= 0xDFFF) {
+                cp = 0x10000 + (((uint32_t)ch - 0xD800) << 10) + ((uint32_t)w[i + 1] - 0xDC00);
+                i++;
+            }
+            if (ch == L'\r' || ch == L'\n') {
+                if (ch == L'\r' && w[i + 1] == L'\n') i++;
+                local_execute(p);
+                if (!pane_showing_local(p)) break; /* command started a connection */
+                continue;
+            }
+            if (cp < 0x20) continue;
+            local_insert_cp(p, cp);
+        }
+        free(w);
+        return;
     }
     Term *t = session_term(p->session);
     if (!t) {
@@ -237,7 +835,7 @@ void pane_paste(Pane *p) {
 }
 
 void pane_select_all(Pane *p) {
-    if (!p || !p->session) return;
+    if (!p) return;
     pane_refresh_frame(p);
     if (p->frame.rows <= 0 || p->frame.cols <= 0) return;
     p->sel_line0 = p->frame.view_top;
@@ -251,7 +849,7 @@ void pane_select_all(Pane *p) {
 }
 
 void pane_scroll_by(Pane *p, int delta) {
-    if (!p || !p->session || delta == 0) return;
+    if (!p || delta == 0) return;
     pane_refresh_frame(p);
     int sb = p->frame.sb_count;
     int n = p->scroll_offset + delta;
@@ -282,7 +880,13 @@ void pane_resize_now(Pane *p) {
         p->cols = cols;
         p->rows = rows;
         if (p->session && had_size) session_resize(p->session, cols, rows);
+        if (p->local_term && had_size) term_resize(p->local_term, rows, cols);
         if (p->tab && p->tab->active == p) App_StatusRefresh();
+    }
+    if (p->local_term && p->local_need_greet) {
+        p->local_need_greet = false;
+        term_apply_theme(p->local_term);
+        local_greet(p);
     }
     pane_invalidate(p);
 }
@@ -312,6 +916,7 @@ void pane_disconnect(Pane *p, bool user) {
     p->mouse_report_down = false;
     p->mouse_report_right = false;
     pane_drain_events(p);
+    if (p->local_term) local_return(p, "已断开连接。");
     pane_invalidate(p);
 }
 
@@ -323,6 +928,8 @@ void pane_connect(Pane *p, const Profile *profile) {
         p->session = NULL;
     }
     pane_drain_events(p);
+    local_reset_line(p);
+    p->local_hist_pos = -1;
     p->profile = prof;
     p->has_profile = true;
     p->state = SS_CONNECTING;
@@ -350,6 +957,7 @@ void pane_connect(Pane *p, const Profile *profile) {
     } else {
         p->state = SS_FAILED;
         str_copy(p->state_text, sizeof p->state_text, "无法创建 SSH 会话");
+        if (p->local_term) local_return(p, "无法创建 SSH 会话。");
     }
     pane_invalidate(p);
 }
@@ -529,6 +1137,11 @@ static bool pane_on_keydown(Pane *p, WPARAM vk, LPARAM lp) {
         return true;
     }
 
+    if (pane_showing_local(p)) {
+        if (alt) return true; /* ignore Alt combos in the local shell */
+        return local_on_keydown(p, vk);
+    }
+
     int key = vk_to_vterm_key(vk);
     if (key != VTERM_KEY_NONE) {
         pane_send_key(p, key, key_mods());
@@ -543,6 +1156,10 @@ static bool pane_on_syskeydown(Pane *p, WPARAM vk, LPARAM lp) {
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     if (!alt || ctrl) return false;
     if (vk == VK_F4 || vk == VK_MENU || vk == VK_SPACE || vk == VK_TAB || vk == VK_ESCAPE) return false;
+    if (pane_showing_local(p)) {
+        p->swallow_char = true;
+        return true;
+    }
     if (!p->session) return false;
     Term *t = session_term(p->session);
     if (!t) return false;
@@ -576,6 +1193,10 @@ static void pane_on_char(Pane *p, wchar_t ch, LPARAM lp) {
     if (p->composing) return;
     if (p->swallow_char) {
         p->swallow_char = false;
+        return;
+    }
+    if (pane_showing_local(p)) {
+        local_on_char(p, ch);
         return;
     }
     if (!p->session) return;
@@ -651,7 +1272,7 @@ static bool pane_on_ime_composition(Pane *p, LPARAM lp) {
     if (!himc) return false;
     if (lp & GCS_RESULTSTR) {
         LONG bytes = ImmGetCompositionStringW(himc, GCS_RESULTSTR, NULL, 0);
-        if (bytes > 0 && p->session) {
+        if (bytes > 0 && pane_display_term(p)) {
             wchar_t *buf = xmalloc((size_t)bytes + sizeof(wchar_t));
             LONG got = ImmGetCompositionStringW(himc, GCS_RESULTSTR, buf, (DWORD)bytes);
             if (got > 0) pane_ime_commit(p, buf, (int)(got / (LONG)sizeof(wchar_t)));
@@ -691,10 +1312,11 @@ void pane_open_context_menu(Pane *p, int screen_x, int screen_y, HWND from_hwnd)
     bool has_sel = p->sel_active;
     bool has_sess = p->session != NULL;
     bool conn = p->session && session_connected(p->session);
+    bool local_active = pane_showing_local(p);
     bool busy = p->session && p->state != SS_IDLE && p->state != SS_DISCONNECTED && p->state != SS_FAILED;
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING | (has_sel ? 0 : MF_GRAYED), IDM_EDIT_COPY, L"复制(&C)\tCtrl+Insert");
-    AppendMenuW(m, MF_STRING | (conn ? 0 : MF_GRAYED), IDM_EDIT_PASTE, L"粘贴(&P)\tShift+Insert");
+    AppendMenuW(m, MF_STRING | (conn || local_active ? 0 : MF_GRAYED), IDM_EDIT_PASTE, L"粘贴(&P)\tShift+Insert");
     AppendMenuW(m, MF_STRING | (has_sel ? 0 : MF_GRAYED), IDM_EDIT_SELECT_ALL, L"全选(&A)");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, IDM_TAB_NEW, L"新建标签页(&N)");
@@ -768,6 +1390,16 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
                 if (!p->logging) p->log_path[0] = 0;
                 p->mouse_report_down = false;
                 p->mouse_report_right = false;
+                if (p->local_term && prev != SS_DISCONNECTED && prev != SS_FAILED && prev != SS_IDLE) {
+                    char msg[1200];
+                    if (ev->state == SS_FAILED) {
+                        _snprintf(msg, sizeof msg, "连接失败: %s", ev->text[0] ? ev->text : "未知错误");
+                    } else {
+                        _snprintf(msg, sizeof msg, "%s", ev->text[0] ? ev->text : "已断开连接");
+                    }
+                    msg[sizeof(msg) - 1] = 0;
+                    local_return(p, msg);
+                }
             }
             App_RefreshChrome();
             break;
@@ -848,7 +1480,7 @@ static void mouse_select_drag(Pane *p, int x, int y, WPARAM wp) {
 
 static void pane_on_lbutton_down(Pane *p, WPARAM wp, LPARAM lp) {
     int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-    if (!p->session) {
+    if (!pane_display_term(p)) {
         p->click_count = 0;
         return;
     }
@@ -889,7 +1521,7 @@ static void pane_on_lbutton_down(Pane *p, WPARAM wp, LPARAM lp) {
 
 static void pane_on_lbutton_dblclk(Pane *p, WPARAM wp, LPARAM lp) {
     int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-    if (!p->session) return;
+    if (!pane_display_term(p)) return;
     pane_refresh_frame(p);
     if (!p->frame.cells || p->frame.rows <= 0) return;
     int col, row;
@@ -919,7 +1551,7 @@ static void pane_on_lbutton_dblclk(Pane *p, WPARAM wp, LPARAM lp) {
         select_line_at(p, abs);
     } else {
         p->click_count = 2;
-        Term *t = session_term(p->session);
+        Term *t = pane_display_term(p);
         int sl = abs, sc = col, el = abs, ec = col;
         if (t && term_select_word(t, abs, col, &sl, &sc, &el, &ec)) {
             p->sel_line0 = sl;
@@ -947,7 +1579,7 @@ static void pane_on_lbutton_up(Pane *p, WPARAM wp, LPARAM lp) {
     GetClientRect(p->hwnd, &crc);
     int col, row;
     pane_cell_at(p, x, y, &col, &row);
-    if (!p->session) {
+    if (!pane_display_term(p)) {
         p->dragging = false;
         return;
     }
@@ -974,7 +1606,7 @@ static void pane_on_lbutton_up(Pane *p, WPARAM wp, LPARAM lp) {
 
 static void pane_on_rbutton_down(Pane *p, WPARAM wp, LPARAM lp) {
     int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-    if (!p->session) return;
+    if (!pane_display_term(p)) return;
     pane_refresh_frame(p);
     int mm = p->frame.mouse_mode;
     bool shift = (wp & MK_SHIFT) != 0;
@@ -1010,7 +1642,7 @@ static void pane_on_rbutton_up(Pane *p, WPARAM wp, LPARAM lp) {
 
 static void pane_on_mousemove(Pane *p, WPARAM wp, LPARAM lp) {
     int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-    if (!p->session) return;
+    if (!pane_display_term(p)) return;
     pane_refresh_frame(p);
     int mm = p->frame.mouse_mode;
     bool shift = (wp & MK_SHIFT) != 0;
@@ -1027,7 +1659,7 @@ static void pane_on_mousemove(Pane *p, WPARAM wp, LPARAM lp) {
 
 static void pane_on_mbutton(Pane *p, WPARAM wp, LPARAM lp, bool down) {
     int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-    if (!p->session) return;
+    if (!pane_display_term(p)) return;
     pane_refresh_frame(p);
     int mm = p->frame.mouse_mode;
     bool shift = (wp & MK_SHIFT) != 0;
@@ -1050,7 +1682,7 @@ static void pane_on_wheel(Pane *p, WPARAM wp, LPARAM lp) {
         App_ZoomFont(delta > 0 ? 1 : -1);
         return;
     }
-    if (!p->session) return;
+    if (!pane_display_term(p)) return;
     pane_refresh_frame(p);
     int mm = p->frame.mouse_mode;
     int notches = delta / WHEEL_DELTA;
@@ -1126,7 +1758,7 @@ static LRESULT CALLBACK pane_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0 || (lp & (1 << 29)) != 0;
             if (p && alt && ctrl) {
-                if (p->session && wp >= 0x20) pane_send_unichar(p, (uint32_t)wp, VTERM_MOD_NONE);
+                if ((p->session || pane_showing_local(p)) && wp >= 0x20) pane_send_unichar(p, (uint32_t)wp, VTERM_MOD_NONE);
                 return 0;
             }
             break;
@@ -1266,6 +1898,15 @@ Pane *pane_create(Tab *tab, HWND parent, int pane_id) {
     p->cols = 0;
     p->rows = 0;
     pane_resize_now(p);
+    int sb_lines = g_app.cfg ? g_app.cfg->scrollback_lines : 2000;
+    p->local_term = term_create(p->rows > 0 ? p->rows : 24, p->cols > 0 ? p->cols : 80, sb_lines);
+    if (p->local_term) {
+        term_apply_theme(p->local_term);
+        p->local_hist_pos = -1;
+        /* Greeting is printed on the first real WM_SIZE so it is not garbled
+           by libvterm reflow when the pane is resized from its 100x100 creation size. */
+        p->local_need_greet = true;
+    }
     return p;
 }
 
@@ -1274,6 +1915,10 @@ void pane_destroy(Pane *p) {
     if (p->session) {
         session_destroy(p->session);
         p->session = NULL;
+    }
+    if (p->local_term) {
+        term_destroy(p->local_term);
+        p->local_term = NULL;
     }
     /* Remove any events that were posted while the worker was shutting down. */
     if (p->hwnd) {

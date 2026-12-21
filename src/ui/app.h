@@ -47,6 +47,17 @@ struct Pane {
     char log_path[1024];
     wchar_t remote_title[256];
 
+    /* Local shell (shown before connecting and after disconnect/failure). */
+    Term *local_term;
+    char local_line[1024];
+    int local_len;
+    int local_pos;
+    char local_hist[32][512];
+    int local_hist_count;
+    int local_hist_pos;
+    char local_hist_saved[512];
+    bool local_need_greet;
+
     Renderer *renderer;
     int dpi;
     bool is_active;
@@ -186,6 +197,7 @@ void pane_clear_selection(Pane *p);
 void pane_invalidate(Pane *p);
 void pane_open_context_menu(Pane *p, int screen_x, int screen_y, HWND from_hwnd);
 void pane_request_size(Pane *p);
+Term *pane_display_term(Pane *p);
 
 /* chrome.c */
 bool chrome_register_classes(HINSTANCE inst);

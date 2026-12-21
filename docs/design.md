@@ -94,7 +94,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/main.c` | 入口 `wWinMain`、DPI 感知、菜单构建、主窗口过程、`WM_COMMAND` 分发、删除/复制会话、退出清理 | `main_proc`、`build_menu` |
 | `src/ui/app.h` | UI 公共数据结构与函数声明 | `App`、`Tab`、`SplitNode`、`Pane`、`App_*` |
 | `src/ui/app.c` | 全局 `g_app`、标签/分屏树操作、焦点与标题、面板分组重建、字体/DPI/缩放、日志与重连命令 | `App_NewEmptyTab`、`App_SplitActive`、`App_CloseTab`、`App_ConnectPane`、`App_ApplyDpi` |
-| `src/ui/pane.c` | 终端窗格窗口类 `PlexPane` 与输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_proc` |
+| `src/ui/pane.c` | 终端窗格窗口类 `PlexPane`、本地 Shell 与行编辑、输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_display_term`、`pane_proc` |
 | `src/ui/chrome.c` | 六个自绘控件窗口类、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
 | `src/ui/render.c` | Direct2D/DirectWrite 渲染器 | `renderer_create`、`renderer_paint`、`renderer_set_font` |
 | `src/ui/dialogs.c` | 资源对话框逻辑 | `dialogs_show_session`、`dialogs_show_quick`、`dialogs_ask_prompt` |
@@ -122,13 +122,14 @@ g_app (App)
  │        └─ SplitNode（二叉树，最多 16 个叶子）
  │             ├─ leaf=true  → pane(Pane*)
  │             └─ leaf=false → dir(0=左右,1=上下), ratio(0.5), a, b, splitter(HWND), rect(RECT)
- │                  └─ Pane { hwnd(HWND), session, profile, has_profile, frame, cols/rows, 选区, 状态, 日志, renderer ... }
+ │                  └─ Pane { hwnd(HWND), session, profile, has_profile, local_term, local_line/history, frame, cols/rows, 选区, 状态, 日志, renderer ... }
  ├─ toolbar / tabbar / panel / status (HWND)
  └─ cfg (Config*), show_panel/toolbar/tabbar/statusbar, dpi, menu/menu_view/menu_tools ...
 ```
 
 - 每个 `Tab` 拥有一个 `PlexTabView` 子窗口（`tab->view`），其子窗口为所有 `PlexPane` 与 `PlexSplitter`。
 - 每个 `Pane` 拥有一个 `PlexPane` 子窗口；`Session` 在连接时创建，断开后保留（终端内容与滚动缓冲仍可查看），重连时销毁重建。
+- 每个 `Pane` 在创建时还会创建一个独立的本地终端 `local_term`（libvterm 实例）作为本地 Shell；当窗格未连接、断开或连接失败时，`pane_display_term()` 返回 `local_term`，渲染、选区、复制、滚动与鼠标操作均作用于当前显示的那个终端。
 - 每个 `Tab` 记录活动窗格 `tab->active`；全局记录 `g_app.active_tab`。窗格获得焦点（`WM_SETFOCUS` / 鼠标点击）触发 `App_OnPaneFocused`，同步活动标签与窗格、重排视觉边框、刷新菜单/工具栏/状态栏。
 - 视觉状态：非活动窗格光标为空心方框，活动窗格光标为半透明亮块，活动窗格四周绘制 2px `#3A6EA5` 边框。
 
@@ -200,7 +201,7 @@ worker 通过 `PostMessageW(s->notify, PLEX_WM_SESSION_EVENT, 0, (LPARAM)ev)` �
 
 | `type` | 含义 | 字段 | UI 处理 |
 | --- | --- | --- | --- |
-| `SEV_STATE` | 会话状态变化 | `state`、`text` | 更新窗格状态文本；连接成功重置滚动；断开/失败清理日志状态；刷新工具栏/状态栏/菜单 |
+| `SEV_STATE` | 会话状态变化 | `state`、`text` | 更新窗格状态文本；连接成功重置滚动；断开/失败清理日志状态并将窗格退回本地 Shell（打印断开/失败原因与新提示符）；刷新工具栏/状态栏/菜单 |
 | `SEV_PROMPT` | 需要用户交互（认证/主机密钥） | `code` = `PromptKind` | 读取 `SessionPrompt`，调用 `dialogs_ask_prompt`，再 `session_prompt_answer` |
 | `SEV_TITLE` | 远端设置了窗口标题（OSC 0/2） | `text` | `App_SetPaneTitle` 更新标签页与主窗口标题 |
 | `SEV_BELL` | BEL | — | `MessageBeep(MB_OK)` |
@@ -347,7 +348,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 - **绘制流程**（`renderer_paint`）：
   1. 获取/重建目标（`D2DERR_RECREATE_TARGET` 时释放并在下一帧重建；尺寸变化调用 `Resize`）；
   2. 清屏为 `PLEX_THEME_BG`（黑）；
-  3. 若 `p->session == NULL`：绘制未连接占位提示（三行居中文字）；
+  3. 取 `t = pane_display_term(p)`（本地 Shell 或远端会话终端）；若为空则绘制未连接占位提示；
   4. 否则先 `term_snapshot(t, p->scroll_offset, &p->frame)`；
   5. 背景层：按行合并连续相同背景色的单元格批量 `FillRectangle`，覆盖选区底色 `#3A6EA5`（选中格前景白色）；
   6. 文字层：ASCII 可打印字符按相同样式批量 `DrawText`；非 ASCII 与 CJK 逐字符绘制（宽字符占 2 格并水平居中）；处理下划线/删除线/隐藏属性；
@@ -374,7 +375,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `PlexStatusBar` | `chrome_create` | 状态栏：连接状态圆点与 `SSH2 user@host:port 状态`（失败时显示错误摘要）、当前窗格尺寸 `尺寸: 列x行`、日志状态 `日志: 记录中/关闭`、`PlexShell 版本` |
 | `PlexTabView` | `tabview_create` | 每个标签页的容器窗口，负责布局子窗格与分隔条（`WM_SIZE` → `tabview_layout`）；隐藏非活动标签视图 |
 | `PlexSplitter` | `app.c`（`node_new_split`） | 6px（DPI 缩放）分隔条，悬停/拖动调整 `ratio`，双击恢复 50/50 |
-| `PlexPane` | `pane_create` | 终端窗格：绘制终端、所有键盘/IME/鼠标交互、右键菜单、会话事件处理 |
+| `PlexPane` | `pane_create` | 终端窗格：绘制终端（远端会话或本地 Shell）、所有键盘/IME/鼠标交互、右键菜单、会话事件处理 |
 
 `chrome_layout(app)`（`WM_SIZE` 与显示/隐藏切换时调用）自顶向下计算：工具栏高度 `chrome_toolbar_height()`、标签栏 `chrome_tabbar_height()`、状态栏 `chrome_status_height()`、会话管理器宽度 `chrome_panel_width()`，然后放置各控件窗口、活动标签视图（其余标签视图隐藏并保持尺寸）、以及各标签的 `tabview_layout`。主窗口设置最小尺寸 640×420（按 DPI 缩放）。
 
@@ -470,7 +471,21 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 - 标题来源：连接时默认取 `profile.name`；远端通过 OSC 0/2 设置标题后由 `App_SetPaneTitle` 记录在窗格的 `remote_title`，但标签页始终优先使用会话名（仅在窗格没有关联档案时才使用远端标题）；一个标签内有多个窗格时，标签标题跟随当前活动窗格。标签栏绘制时统一格式化为 `"%d %ls"`（序号 + 标题）。
 - 关闭：标签栏 `X` 或 `Ctrl+W`/菜单/右键；若含活动连接弹确认框。
-- 新建空标签为“新会话”，终端区绘制未连接占位提示（提示可双击左侧会话或使用快速连接）。
+- 新建空标签为“新会话”，终端区直接进入本地 Shell（见 9.9）。
+
+### 9.9 本地 Shell
+
+- 每个 `Pane` 创建时建立独立的 `local_term`（libvterm 实例），并在窗格首次获得真实尺寸后打印欢迎语与提示符 `[c:\~]$ `（当前盘符的小写字母）。新建空标签、断开连接、远端 shell 退出或连接失败后，`pane_showing_local()` 为真，终端显示本地 Shell。
+- 输入路由：`pane_on_keydown` / `pane_on_char` / IME 提交 / 粘贴均先判断是否显示本地 Shell；本地 Shell 自行维护行缓冲 `local_line[1024]`、UTF-8 字节光标 `local_pos` 与历史 `local_hist[32][512]`，不经过 libvterm 输入编码。
+  - 编辑：可打印字符与中文在当前光标处插入；`Backspace`/`Delete` 按 UTF-8 码点删除；左右方向键、`Home`/`End` 移动光标；上下方向键浏览历史；`Enter` 执行；`Ctrl+C` 取消当前行（输出 `^C`）；`Ctrl+L` 清屏（重建 `local_term`）；`Ctrl+U` 清空当前行；粘贴内容逐字符插入，换行逐条执行。
+  - 重绘：每次编辑通过 `\r\x1b[K` + 提示符 + 当前行重绘，并按 UTF-8/CJK 显示宽度（宽字符占 2 列）用 `\x1b[<n>D` 把光标移回正确位置。
+- 命令（`local_execute`，大小写不敏感）：
+  - `list` / `ls`：输出 “Directory of PlexShell sessions” 表头（Name / Host / Protocol / User Name），先列出非空文件夹（`folder/`），再按 `cfg->profiles` 列出全部会话（非 22 端口显示为 `host:port`）。
+  - `ssh [user@]host [port]`：解析用户、主机与端口（默认 22，范围 1–65535）。若 `cfg->profiles` 中存在 host+port 匹配（且用户名匹配或未指定）的会话，则复制该档案并复用其用户名、认证方式与凭据；否则使用 `profile_init_defaults` 创建临时档案，用户名为命令行指定或当前 Windows 用户名，认证方式为密码（连接时由 worker 弹窗询问）。档案 `name` 固定写为 `host:port`，连接后标签页按会话名显示为 `序号 host:port`。
+  - `open <名称|序号>`：按 1 起始序号或名称（不区分大小写）连接已保存会话。
+  - `new`：投递 `IDM_FILE_NEW_SESSION` 打开新建会话属性；`reconnect`：投递 `IDM_TOOLS_RECONNECT` 重连当前窗格的上次档案；`clear`/`cls`：重建本地终端清屏；`quit`/`exit`：多个标签时关闭当前标签，仅剩一个标签时关闭主窗口；`help`/`?`：显示帮助。
+- 返回本地 Shell：`pane_disconnect`（用户断开/工具栏断开）直接调用 `local_return(p, "已断开连接。")`；`pane_handle_event` 在 `SEV_STATE` 进入 `SS_DISCONNECTED`/`SS_FAILED` 且前态不是断开/失败时调用 `local_return`，打印 `text`（失败时为 `连接失败: <text>`）并输出新提示符；`local_return` 会重置行编辑状态、滚动位置与选区。
+- 尺寸与主题：`pane_resize_now` 同时调用 `term_resize(local_term, rows, cols)`；外观切换/DPI 变化时 `pane_apply_metrics` 对 `local_term` 调用 `term_apply_theme`；`pane_destroy` 释放 `local_term`。
 
 ---
 
@@ -558,6 +573,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 - 终端画布未做光标闪烁、未支持用户自定义配色（内置预设之外）与选中文本后按键自动清除选区等细节。
 - 键盘映射为内置固定规则，尚不支持自定义键映射或 Xshell 的 `.key` 映射文件。
 - 无窗口位置/大小记忆、无自动更新、无单实例限制、无命令行参数自动化。
+- 本地 Shell 仅支持内置命令（`list`/`ssh`/`open`/`new`/`reconnect`/`clear`/`quit`/`exit`/`help`），不是完整的本地命令解释器；`ssh` 直连不解析 `~/.ssh/config`、`-p` 等选项与 IPv6 字面量端口写法。
 - 标签页关闭后不保留“最近关闭”恢复；启动时总是创建一个空标签页，不自动恢复上次会话。
 
 ### 12.2 第二阶段候选

@@ -373,14 +373,12 @@ void renderer_paint(Pane *p) {
     D2D1_RECT_F full = {0, 0, (FLOAT)cw, (FLOAT)chh};
     rt->lpVtbl->FillRectangle(rt, &full, (ID2D1Brush *)r->brush);
 
-    if (!p->session) {
+    Term *t = pane_display_term(p);
+    if (!t) {
         draw_placeholder(rt, r, &g_app, (float)cw, (float)chh);
     } else {
-        Term *t = session_term(p->session);
-        if (t) {
-            term_snapshot(t, p->scroll_offset, &p->frame);
-            p->scroll_offset = p->frame.scroll_offset;
-        }
+        term_snapshot(t, p->scroll_offset, &p->frame);
+        p->scroll_offset = p->frame.scroll_offset;
         PlexFrame *f = &p->frame;
         if (f->rows > 0 && f->cols > 0 && f->cells) {
             float cw_f = r->cell_w, ch_f = r->cell_h;

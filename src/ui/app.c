@@ -328,6 +328,7 @@ static void pane_apply_metrics(Pane *p, void *ctx) {
         Term *t = session_term(p->session);
         if (t) term_apply_theme(t);
     }
+    if (p->local_term) term_apply_theme(p->local_term);
     if (g_app.cfg) renderer_set_font(p->renderer, g_app.cfg->font_family, g_app.cfg->font_size, dpi);
     renderer_get_cell(p->renderer, &p->cell_w, &p->cell_h);
     if (p->cell_w < 1.0f) p->cell_w = 8.0f;
