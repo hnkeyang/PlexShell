@@ -392,6 +392,20 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 会话管理器面板右键菜单项在 `pane_open_context_menu` / `chrome.c` 中直接复用上述命令 ID，通过 `PostMessage(g_app.main, WM_COMMAND, ...)` 统一由主窗口分发。
 
+### 9.2.1 会话属性对话框（Xshell 风格）
+
+`IDD_SESSION` 采用仿 Xshell 5 的左右双栏布局（约 584×501 px @96dpi）：左侧为“类别(C):”标签与 `SysTreeView32` 类别树，右侧为页面区，右下角为“确定/取消”按钮。新建会话时标题为“新建会话属性”，编辑既有会话时为“会话属性”。
+
+- **类别树**：`连接`（含子节点 `用户身份验证`）、`终端`、`日志记录`；默认选中 `连接`。切换节点通过 `TVN_SELCHANGEDW` 获取节点 `lParam`（页面索引），调用 `session_show_page` 显示对应子页面。
+- **页面**：4 个 `WS_CHILD | DS_CONTROL` 子对话框模板按索引创建并定位到右侧页面区，切换时用 `ShowWindow` 控制显隐：
+  - `IDD_PAGE_CONN`（连接）：名称、文件夹、协议（SSH）、主机、端口号；
+  - `IDD_PAGE_AUTH`（用户身份验证）：用户名、认证方式、密码/记住密码、用户密钥/浏览、口令/记住；
+  - `IDD_PAGE_TERM`（终端）：初始终端尺寸列/行（`cols` 20–1000、`rows` 5–300，默认 120×32）；
+  - `IDD_PAGE_LOG`（日志记录）：自动记录、格式（TXT/HTML）、时间戳、日志目录/浏览。
+- 页面内的控件事件（认证方式切换、浏览按钮等）由 `session_page_proc` 转发到主对话框过程处理；主对话框通过 `session_ctl` 跨子页面查找控件 ID。
+- 新建会话时默认名称自动生成为“新建会话”，若已存在则追加序号（“新建会话 2”……），并按名称唯一性校验。
+- 主对话框设置 `WS_EX_CONTROLPARENT`，子页面使用 `DS_CONTROL`，以支持 Tab 键在页面控件间切换。
+
 ### 9.3 快捷键
 
 | 快捷键 | 行为 |

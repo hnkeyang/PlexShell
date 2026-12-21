@@ -33,6 +33,10 @@
 #define IDD_SESSION               200
 #define IDD_QUICK                 201
 #define IDD_PROMPT                202
+#define IDD_PAGE_CONN             203
+#define IDD_PAGE_AUTH             204
+#define IDD_PAGE_TERM             205
+#define IDD_PAGE_LOG              206
 
 /* Session dialog controls */
 #define IDC_NAME                  300
@@ -53,6 +57,10 @@
 #define IDC_LOGDIR                315
 #define IDC_BROWSE_LOG            316
 #define IDC_STATIC_AUTH_HINT      317
+#define IDC_CAT_TREE              318
+#define IDC_PROTO                 319
+#define IDC_COLS                  320
+#define IDC_ROWS                  321
 
 /* Quick connect dialog controls */
 #define IDC_Q_HOST                340
@@ -116,6 +124,33 @@
 #endif
 #ifndef BS_DEFPUSHBUTTON
 #define BS_DEFPUSHBUTTON          0x00000001L
+#endif
+#ifndef WS_BORDER
+#define WS_BORDER                 0x00800000L
+#endif
+#ifndef WS_CLIPSIBLINGS
+#define WS_CLIPSIBLINGS           0x04000000L
+#endif
+#ifndef DS_CONTROL
+#define DS_CONTROL                0x00000400L
+#endif
+#ifndef WS_EX_CONTROLPARENT
+#define WS_EX_CONTROLPARENT       0x00040000L
+#endif
+#ifndef TVS_HASBUTTONS
+#define TVS_HASBUTTONS            0x0001L
+#endif
+#ifndef TVS_HASLINES
+#define TVS_HASLINES              0x0002L
+#endif
+#ifndef TVS_LINESATROOT
+#define TVS_LINESATROOT           0x0004L
+#endif
+#ifndef TVS_SHOWSELALWAYS
+#define TVS_SHOWSELALWAYS         0x0020L
+#endif
+#ifndef TVS_FULLROWSELECT
+#define TVS_FULLROWSELECT         0x1000L
 #endif
 
 #endif

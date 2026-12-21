@@ -3,6 +3,7 @@
 #include "core/util.h"
 #include "ui/resource.h"
 
+#include <commctrl.h>
 #include <commdlg.h>
 #include <shlobj.h>
 #include <stdio.h>
@@ -19,12 +20,6 @@ static void center_dialog(HWND dlg) {
     int x = pr.left + ((pr.right - pr.left) - w) / 2;
     int y = pr.top + ((pr.bottom - pr.top) - h) / 2;
     SetWindowPos(dlg, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-}
-
-static void set_utf8_text(HWND dlg, int id, const char *text) {
-    wchar_t *w = utf8_to_wide(text ? text : "");
-    SetDlgItemTextW(dlg, id, w);
-    free(w);
 }
 
 static void get_utf8_text(HWND dlg, int id, char *out, size_t cap) {
@@ -46,22 +41,124 @@ static void trim_inplace(char *s) {
 
 /* ---------------- session properties dialog ---------------- */
 
+#define SESSION_PAGE_COUNT 4
+#define SESSION_PAGE_CONN  0
+#define SESSION_PAGE_AUTH  1
+#define SESSION_PAGE_TERM  2
+#define SESSION_PAGE_LOG   3
+
+#define SESSION_RIGHT_X 120
+#define SESSION_RIGHT_Y 8
+#define SESSION_RIGHT_W 202
+#define SESSION_RIGHT_H 190
+
 typedef struct {
     int index;
     Profile p;
     char password[512];
     char passphrase[512];
+    HWND pages[SESSION_PAGE_COUNT];
+    int cur_page;
 } SessionDlg;
+
+static HWND session_ctl(HWND dlg, int id) {
+    HWND h = GetDlgItem(dlg, id);
+    if (h) return h;
+    SessionDlg *d = (SessionDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    if (d) {
+        for (int i = 0; i < SESSION_PAGE_COUNT; i++) {
+            if (!d->pages[i]) continue;
+            h = GetDlgItem(d->pages[i], id);
+            if (h) return h;
+        }
+    }
+    return NULL;
+}
+
+static void session_set_text(HWND dlg, int id, const char *text) {
+    wchar_t *w = utf8_to_wide(text ? text : "");
+    HWND h = session_ctl(dlg, id);
+    if (h) SetWindowTextW(h, w);
+    free(w);
+}
+
+static void session_get_text(HWND dlg, int id, char *out, size_t cap) {
+    wchar_t buf[1024];
+    buf[0] = 0;
+    HWND h = session_ctl(dlg, id);
+    if (h) GetWindowTextW(h, buf, (int)(sizeof buf / sizeof buf[0]));
+    char *u = wide_to_utf8(buf);
+    str_copy(out, cap, u);
+    free(u);
+}
+
+static BOOL session_is_checked(HWND dlg, int id) {
+    HWND h = session_ctl(dlg, id);
+    return h && SendMessageW(h, BM_GETCHECK, 0, 0) == BST_CHECKED;
+}
+
+static void session_set_checked(HWND dlg, int id, bool on) {
+    HWND h = session_ctl(dlg, id);
+    if (h) SendMessageW(h, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0);
+}
+
+static void session_choose_default_name(char *out, size_t cap) {
+    for (int n = 1; n < 10000; n++) {
+        char cand[128];
+        if (n == 1) snprintf(cand, sizeof cand, "新建会话");
+        else snprintf(cand, sizeof cand, "新建会话 %d", n);
+        bool exists = false;
+        for (int i = 0; i < g_app.cfg->profile_count; i++) {
+            if (str_ieq(g_app.cfg->profiles[i].name, cand)) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            str_copy(out, cap, cand);
+            return;
+        }
+    }
+    str_copy(out, cap, "新建会话");
+}
 
 static void session_update_auth_controls(HWND dlg, int method) {
     BOOL pw = method == PLEX_AUTH_PASSWORD;
     BOOL key = method == PLEX_AUTH_PUBLICKEY;
-    EnableWindow(GetDlgItem(dlg, IDC_PASSWORD), pw);
-    EnableWindow(GetDlgItem(dlg, IDC_REMEMBER), pw);
-    EnableWindow(GetDlgItem(dlg, IDC_KEYFILE), key);
-    EnableWindow(GetDlgItem(dlg, IDC_BROWSE_KEY), key);
-    EnableWindow(GetDlgItem(dlg, IDC_PASSPHRASE), key);
-    EnableWindow(GetDlgItem(dlg, IDC_REMEMBER_PASS), key);
+    EnableWindow(session_ctl(dlg, IDC_PASSWORD), pw);
+    EnableWindow(session_ctl(dlg, IDC_REMEMBER), pw);
+    EnableWindow(session_ctl(dlg, IDC_KEYFILE), key);
+    EnableWindow(session_ctl(dlg, IDC_BROWSE_KEY), key);
+    EnableWindow(session_ctl(dlg, IDC_PASSPHRASE), key);
+    EnableWindow(session_ctl(dlg, IDC_REMEMBER_PASS), key);
+}
+
+static void session_show_page(HWND dlg, int page) {
+    SessionDlg *d = (SessionDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    if (!d || page < 0 || page >= SESSION_PAGE_COUNT) return;
+    for (int i = 0; i < SESSION_PAGE_COUNT; i++) {
+        if (d->pages[i]) ShowWindow(d->pages[i], i == page ? SW_SHOW : SW_HIDE);
+    }
+    d->cur_page = page;
+}
+
+static HTREEITEM session_tree_add(HWND tree, HTREEITEM parent, const wchar_t *text, LPARAM lp) {
+    TVINSERTSTRUCTW tvs;
+    memset(&tvs, 0, sizeof tvs);
+    tvs.hParent = parent ? parent : TVI_ROOT;
+    tvs.hInsertAfter = TVI_LAST;
+    tvs.item.mask = TVIF_TEXT | TVIF_PARAM;
+    tvs.item.pszText = (LPWSTR)text;
+    tvs.item.lParam = lp;
+    return (HTREEITEM)SendMessageW(tree, TVM_INSERTITEMW, 0, (LPARAM)&tvs);
+}
+
+static INT_PTR CALLBACK session_page_proc(HWND page, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_INITDIALOG) return FALSE;
+    if (msg == WM_COMMAND || msg == WM_NOTIFY) {
+        return (INT_PTR)SendMessageW(GetParent(page), msg, wp, lp);
+    }
+    return FALSE;
 }
 
 static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
@@ -71,86 +168,143 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             d = (SessionDlg *)lp;
             SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)d);
             center_dialog(dlg);
-            SetWindowTextW(dlg, L"会话属性");
-            set_utf8_text(dlg, IDC_NAME, d->p.name);
-            set_utf8_text(dlg, IDC_FOLDER, d->p.folder);
-            set_utf8_text(dlg, IDC_HOST, d->p.host);
-            wchar_t num[16];
-            _snwprintf(num, 16, L"%d", d->p.port > 0 ? d->p.port : 22);
-            SetDlgItemTextW(dlg, IDC_PORT, num);
-            set_utf8_text(dlg, IDC_USER, d->p.username);
+            SetWindowTextW(dlg, d->index < 0 ? L"新建会话属性" : L"会话属性");
 
-            HWND auth = GetDlgItem(dlg, IDC_AUTH);
-            SendMessageW(auth, CB_ADDSTRING, 0, (LPARAM)L"密码 (password)");
-            SendMessageW(auth, CB_ADDSTRING, 0, (LPARAM)L"公钥 (publickey)");
-            SendMessageW(auth, CB_ADDSTRING, 0, (LPARAM)L"键盘交互 (keyboard-interactive)");
+            RECT pr = { SESSION_RIGHT_X, SESSION_RIGHT_Y,
+                        SESSION_RIGHT_X + SESSION_RIGHT_W, SESSION_RIGHT_Y + SESSION_RIGHT_H };
+            MapDialogRect(dlg, &pr);
+            static const int page_res[SESSION_PAGE_COUNT] = {
+                IDD_PAGE_CONN, IDD_PAGE_AUTH, IDD_PAGE_TERM, IDD_PAGE_LOG
+            };
+            for (int i = 0; i < SESSION_PAGE_COUNT; i++) {
+                d->pages[i] = CreateDialogParamW(g_app.inst, MAKEINTRESOURCEW(page_res[i]),
+                                                 dlg, session_page_proc, 0);
+                if (d->pages[i]) {
+                    MoveWindow(d->pages[i], pr.left, pr.top,
+                               pr.right - pr.left, pr.bottom - pr.top, TRUE);
+                }
+            }
+            d->cur_page = -1;
+
+            if (d->index < 0 && !d->p.name[0]) {
+                session_choose_default_name(d->p.name, sizeof d->p.name);
+            }
+
+            session_set_text(dlg, IDC_NAME, d->p.name);
+            session_set_text(dlg, IDC_FOLDER, d->p.folder);
+            session_set_text(dlg, IDC_HOST, d->p.host);
+            char num[16];
+            snprintf(num, sizeof num, "%d", d->p.port > 0 ? d->p.port : 22);
+            session_set_text(dlg, IDC_PORT, num);
+            snprintf(num, sizeof num, "%d", d->p.cols > 0 ? d->p.cols : 120);
+            session_set_text(dlg, IDC_COLS, num);
+            snprintf(num, sizeof num, "%d", d->p.rows > 0 ? d->p.rows : 32);
+            session_set_text(dlg, IDC_ROWS, num);
+
+            HWND proto = session_ctl(dlg, IDC_PROTO);
+            SendMessageW(proto, CB_ADDSTRING, 0, (LPARAM)L"SSH");
+            SendMessageW(proto, CB_SETCURSEL, 0, 0);
+
+            session_set_text(dlg, IDC_USER, d->p.username);
+            HWND auth = session_ctl(dlg, IDC_AUTH);
+            SendMessageW(auth, CB_ADDSTRING, 0, (LPARAM)L"密码");
+            SendMessageW(auth, CB_ADDSTRING, 0, (LPARAM)L"公钥");
+            SendMessageW(auth, CB_ADDSTRING, 0, (LPARAM)L"键盘交互");
             int am = d->p.auth_method;
             if (am < 0 || am > 2) am = 0;
             SendMessageW(auth, CB_SETCURSEL, (WPARAM)am, 0);
 
-            set_utf8_text(dlg, IDC_PASSWORD, d->password);
-            CheckDlgButton(dlg, IDC_REMEMBER, d->p.remember_password ? BST_CHECKED : BST_UNCHECKED);
-            set_utf8_text(dlg, IDC_KEYFILE, d->p.key_path);
-            set_utf8_text(dlg, IDC_PASSPHRASE, d->passphrase);
-            CheckDlgButton(dlg, IDC_REMEMBER_PASS, d->p.remember_passphrase ? BST_CHECKED : BST_UNCHECKED);
+            session_set_text(dlg, IDC_PASSWORD, d->password);
+            session_set_checked(dlg, IDC_REMEMBER, d->p.remember_password);
+            session_set_text(dlg, IDC_KEYFILE, d->p.key_path);
+            session_set_text(dlg, IDC_PASSPHRASE, d->passphrase);
+            session_set_checked(dlg, IDC_REMEMBER_PASS, d->p.remember_passphrase);
 
-            CheckDlgButton(dlg, IDC_LOG_AUTO, d->p.log_auto ? BST_CHECKED : BST_UNCHECKED);
-            HWND lf = GetDlgItem(dlg, IDC_LOGFMT);
+            session_set_checked(dlg, IDC_LOG_AUTO, d->p.log_auto);
+            HWND lf = session_ctl(dlg, IDC_LOGFMT);
             SendMessageW(lf, CB_ADDSTRING, 0, (LPARAM)L"文本 (TXT)");
             SendMessageW(lf, CB_ADDSTRING, 0, (LPARAM)L"网页 (HTML)");
             SendMessageW(lf, CB_SETCURSEL, (WPARAM)(d->p.log_format == PLEX_LOG_HTML ? 1 : 0), 0);
-            CheckDlgButton(dlg, IDC_LOG_TS, d->p.log_timestamps ? BST_CHECKED : BST_UNCHECKED);
+            session_set_checked(dlg, IDC_LOG_TS, d->p.log_timestamps);
             char eff[600];
             if (d->p.log_dir[0]) str_copy(eff, sizeof eff, d->p.log_dir);
             else config_effective_log_dir(g_app.cfg, NULL, eff, sizeof eff);
-            set_utf8_text(dlg, IDC_LOGDIR, eff);
+            session_set_text(dlg, IDC_LOGDIR, eff);
 
             session_update_auth_controls(dlg, am);
-            SendDlgItemMessageW(dlg, IDC_NAME, EM_SETSEL, 0, -1);
-            SetFocus(GetDlgItem(dlg, IDC_NAME));
+
+            HWND tree = GetDlgItem(dlg, IDC_CAT_TREE);
+            HTREEITEM hConn = session_tree_add(tree, NULL, L"连接", SESSION_PAGE_CONN);
+            session_tree_add(tree, hConn, L"用户身份验证", SESSION_PAGE_AUTH);
+            session_tree_add(tree, NULL, L"终端", SESSION_PAGE_TERM);
+            session_tree_add(tree, NULL, L"日志记录", SESSION_PAGE_LOG);
+            SendMessageW(tree, TVM_EXPAND, TVE_EXPAND, (LPARAM)hConn);
+            SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, (LPARAM)hConn);
+            session_show_page(dlg, SESSION_PAGE_CONN);
+
+            SendMessageW(session_ctl(dlg, IDC_NAME), EM_SETSEL, 0, -1);
+            SetFocus(session_ctl(dlg, IDC_NAME));
+            return FALSE;
+        }
+        case WM_NOTIFY: {
+            NMHDR *nm = (NMHDR *)lp;
+            if (nm->idFrom == IDC_CAT_TREE && nm->code == TVN_SELCHANGEDW) {
+                NMTREEVIEWW *ntv = (NMTREEVIEWW *)lp;
+                session_show_page(dlg, (int)ntv->itemNew.lParam);
+            }
             return FALSE;
         }
         case WM_COMMAND: {
             int id = LOWORD(wp);
             int code = HIWORD(wp);
             if (id == IDC_AUTH && code == CBN_SELCHANGE) {
-                int sel = (int)SendDlgItemMessageW(dlg, IDC_AUTH, CB_GETCURSEL, 0, 0);
+                int sel = (int)SendMessageW(session_ctl(dlg, IDC_AUTH), CB_GETCURSEL, 0, 0);
                 session_update_auth_controls(dlg, sel);
                 return TRUE;
             }
             if (id == IDC_BROWSE_KEY && code == BN_CLICKED) {
                 wchar_t path[MAX_PATH];
-                GetDlgItemTextW(dlg, IDC_KEYFILE, path, MAX_PATH);
-                if (dialogs_browse_key(dlg, path, MAX_PATH)) SetDlgItemTextW(dlg, IDC_KEYFILE, path);
+                HWND h = session_ctl(dlg, IDC_KEYFILE);
+                path[0] = 0;
+                GetWindowTextW(h, path, MAX_PATH);
+                if (dialogs_browse_key(dlg, path, MAX_PATH)) SetWindowTextW(h, path);
                 return TRUE;
             }
             if (id == IDC_BROWSE_LOG && code == BN_CLICKED) {
                 wchar_t path[MAX_PATH];
-                GetDlgItemTextW(dlg, IDC_LOGDIR, path, MAX_PATH);
-                if (dialogs_browse_folder(dlg, path, MAX_PATH)) SetDlgItemTextW(dlg, IDC_LOGDIR, path);
+                HWND h = session_ctl(dlg, IDC_LOGDIR);
+                path[0] = 0;
+                GetWindowTextW(h, path, MAX_PATH);
+                if (dialogs_browse_folder(dlg, path, MAX_PATH)) SetWindowTextW(h, path);
                 return TRUE;
             }
             if (id == IDOK) {
                 Profile np = d->p;
-                get_utf8_text(dlg, IDC_NAME, np.name, sizeof np.name);
-                get_utf8_text(dlg, IDC_FOLDER, np.folder, sizeof np.folder);
-                get_utf8_text(dlg, IDC_HOST, np.host, sizeof np.host);
-                get_utf8_text(dlg, IDC_USER, np.username, sizeof np.username);
+                session_get_text(dlg, IDC_NAME, np.name, sizeof np.name);
+                session_get_text(dlg, IDC_FOLDER, np.folder, sizeof np.folder);
+                session_get_text(dlg, IDC_HOST, np.host, sizeof np.host);
+                session_get_text(dlg, IDC_USER, np.username, sizeof np.username);
                 trim_inplace(np.name);
                 trim_inplace(np.folder);
                 trim_inplace(np.host);
                 trim_inplace(np.username);
                 BOOL ok = FALSE;
-                unsigned port = GetDlgItemInt(dlg, IDC_PORT, &ok, FALSE);
+                unsigned port = GetDlgItemInt(d->pages[SESSION_PAGE_CONN], IDC_PORT, &ok, FALSE);
                 np.port = ok ? (int)port : 0;
-                np.auth_method = (int)SendDlgItemMessageW(dlg, IDC_AUTH, CB_GETCURSEL, 0, 0);
-                if (np.auth_method < 0) np.auth_method = 0;
-                get_utf8_text(dlg, IDC_KEYFILE, np.key_path, sizeof np.key_path);
+                BOOL okc = FALSE, okr = FALSE;
+                unsigned cols = GetDlgItemInt(d->pages[SESSION_PAGE_TERM], IDC_COLS, &okc, FALSE);
+                unsigned rows = GetDlgItemInt(d->pages[SESSION_PAGE_TERM], IDC_ROWS, &okr, FALSE);
+                np.cols = okc ? (int)cols : 0;
+                np.rows = okr ? (int)rows : 0;
+                int am = (int)SendMessageW(session_ctl(dlg, IDC_AUTH), CB_GETCURSEL, 0, 0);
+                np.auth_method = am < 0 ? 0 : am;
+                session_get_text(dlg, IDC_KEYFILE, np.key_path, sizeof np.key_path);
                 trim_inplace(np.key_path);
-                np.log_auto = IsDlgButtonChecked(dlg, IDC_LOG_AUTO) == BST_CHECKED;
-                np.log_format = (int)SendDlgItemMessageW(dlg, IDC_LOGFMT, CB_GETCURSEL, 0, 0) == 1 ? PLEX_LOG_HTML : PLEX_LOG_TXT;
-                np.log_timestamps = IsDlgButtonChecked(dlg, IDC_LOG_TS) == BST_CHECKED;
-                get_utf8_text(dlg, IDC_LOGDIR, np.log_dir, sizeof np.log_dir);
+                np.log_auto = session_is_checked(dlg, IDC_LOG_AUTO) != 0;
+                np.log_format = (int)SendMessageW(session_ctl(dlg, IDC_LOGFMT), CB_GETCURSEL, 0, 0) == 1
+                                    ? PLEX_LOG_HTML : PLEX_LOG_TXT;
+                np.log_timestamps = session_is_checked(dlg, IDC_LOG_TS) != 0;
+                session_get_text(dlg, IDC_LOGDIR, np.log_dir, sizeof np.log_dir);
                 trim_inplace(np.log_dir);
 
                 StrBuf err;
@@ -160,6 +314,8 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 else if (!np.username[0]) sb_append_str(&err, "用户名不能为空。");
                 else if (!ok || port < 1 || port > 65535) sb_append_str(&err, "端口必须是 1-65535 之间的数字。");
                 else if (np.auth_method == PLEX_AUTH_PUBLICKEY && !np.key_path[0]) sb_append_str(&err, "公钥认证需要选择私钥文件。");
+                else if (!okc || cols < 20 || cols > 1000) sb_append_str(&err, "终端列数必须是 20-1000 之间的数字。");
+                else if (!okr || rows < 5 || rows > 300) sb_append_str(&err, "终端行数必须是 5-300 之间的数字。");
 
                 if (err.len == 0) {
                     for (int i = 0; i < g_app.cfg->profile_count; i++) {
@@ -173,10 +329,10 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
 
                 if (err.len == 0) {
                     char pw[512] = "", pp[512] = "";
-                    get_utf8_text(dlg, IDC_PASSWORD, pw, sizeof pw);
-                    get_utf8_text(dlg, IDC_PASSPHRASE, pp, sizeof pp);
-                    bool rem = IsDlgButtonChecked(dlg, IDC_REMEMBER) == BST_CHECKED;
-                    bool remp = IsDlgButtonChecked(dlg, IDC_REMEMBER_PASS) == BST_CHECKED;
+                    session_get_text(dlg, IDC_PASSWORD, pw, sizeof pw);
+                    session_get_text(dlg, IDC_PASSPHRASE, pp, sizeof pp);
+                    bool rem = session_is_checked(dlg, IDC_REMEMBER) != 0;
+                    bool remp = session_is_checked(dlg, IDC_REMEMBER_PASS) != 0;
                     profile_set_password(&np, pw, rem && np.auth_method == PLEX_AUTH_PASSWORD);
                     profile_set_passphrase(&np, pp, remp && np.auth_method == PLEX_AUTH_PUBLICKEY);
                     SecureZeroMemory(pw, sizeof pw);
@@ -195,7 +351,7 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                     }
                 }
                 wchar_t *wmsg = utf8_to_wide(err.data ? err.data : "保存失败");
-                MessageBoxW(dlg, wmsg, L"会话属性", MB_OK | MB_ICONWARNING);
+                MessageBoxW(dlg, wmsg, d->index < 0 ? L"新建会话属性" : L"会话属性", MB_OK | MB_ICONWARNING);
                 free(wmsg);
                 sb_free(&err);
                 return TRUE;
