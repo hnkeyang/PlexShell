@@ -487,13 +487,13 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 - 每个 `Pane` 创建时建立独立的 `local_term`（libvterm 实例），并在窗格首次获得真实尺寸后打印欢迎语与提示符 `[c:\~]$ `（当前盘符的小写字母）。新建空标签、断开连接、远端 shell 退出或连接失败后，`pane_showing_local()` 为真，终端显示本地 Shell。
 - 输入路由：`pane_on_keydown` / `pane_on_char` / IME 提交 / 粘贴均先判断是否显示本地 Shell；本地 Shell 自行维护行缓冲 `local_line[1024]`、UTF-8 字节光标 `local_pos` 与历史 `local_hist[32][512]`，不经过 libvterm 输入编码。
-  - 编辑：可打印字符与中文在当前光标处插入；`Backspace`/`Delete` 按 UTF-8 码点删除；左右方向键、`Home`/`End` 移动光标；上下方向键浏览历史；`Enter` 执行；`Ctrl+C` 取消当前行（输出 `^C`）；`Ctrl+L` 清屏（重建 `local_term`）；`Ctrl+U` 清空当前行；粘贴内容逐字符插入，换行逐条执行。
+  - 编辑：可打印字符与中文在当前光标处插入；`Backspace`/`Delete` 按 UTF-8 码点删除；左右方向键、`Home`/`End` 移动光标；上下方向键浏览历史；`Enter` 执行；`Ctrl+C` 取消当前行（输出 `^C`）；`Ctrl+D` 退出本地 Shell（多个标签时关闭当前标签，仅一个标签时关闭主窗口，与 `quit`/`exit` 一致）；`Ctrl+L` 清屏（重建 `local_term`）；`Ctrl+U` 清空当前行；粘贴内容逐字符插入，换行逐条执行。
   - 重绘：每次编辑通过 `\r\x1b[K` + 提示符 + 当前行重绘，并按 UTF-8/CJK 显示宽度（宽字符占 2 列）用 `\x1b[<n>D` 把光标移回正确位置。
 - 命令（`local_execute`，大小写不敏感）：
   - `list` / `ls`：输出 “Directory of PlexShell sessions” 表头（Name / Host / Protocol / User Name），先列出非空文件夹（`folder/`），再按 `cfg->profiles` 列出全部会话（非 22 端口显示为 `host:port`）。
   - `ssh [user@]host [port]`：解析用户、主机与端口（默认 22，范围 1–65535）。若 `cfg->profiles` 中存在 host+port 匹配（且用户名匹配或未指定）的会话，则复制该档案并复用其用户名、认证方式与凭据；否则使用 `profile_init_defaults` 创建临时档案，用户名为命令行指定或当前 Windows 用户名，认证方式为密码（连接时由 worker 弹窗询问）。档案 `name` 固定写为 `host:port`，连接后标签页按会话名显示为 `序号 host:port`。
   - `open <名称|序号>`：按 1 起始序号或名称（不区分大小写）连接已保存会话。
-  - `new`：投递 `IDM_FILE_NEW_SESSION` 打开新建会话属性；`reconnect`：投递 `IDM_TOOLS_RECONNECT` 重连当前窗格的上次档案；`clear`/`cls`：重建本地终端清屏；`quit`/`exit`：多个标签时关闭当前标签，仅剩一个标签时关闭主窗口；`help`/`?`：显示帮助。
+  - `new`：投递 `IDM_FILE_NEW_SESSION` 打开新建会话属性；`reconnect`：投递 `IDM_TOOLS_RECONNECT` 重连当前窗格的上次档案；`clear`/`cls`：重建本地终端清屏；`quit`/`exit`（以及 `Ctrl+D`）：多个标签时关闭当前标签，仅剩一个标签时关闭主窗口；`help`/`?`：显示帮助。
 - 返回本地 Shell：`pane_disconnect`（用户断开/工具栏断开）直接调用 `local_return(p, "已断开连接。")`；`pane_handle_event` 在 `SEV_STATE` 进入 `SS_DISCONNECTED`/`SS_FAILED` 且前态不是断开/失败时调用 `local_return`，打印 `text`（失败时为 `连接失败: <text>`）并输出新提示符；`local_return` 会重置行编辑状态、滚动位置与选区。
 - 尺寸与主题：`pane_resize_now` 同时调用 `term_resize(local_term, rows, cols)`；外观切换/DPI 变化时 `pane_apply_metrics` 按 `pane_theme(p)` 对 `local_term` 调用 `term_apply_theme_of`；`pane_destroy` 释放 `local_term`。
 

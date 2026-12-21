@@ -215,7 +215,8 @@ static void local_cmd_help(Pane *p) {
                "  clear               清除屏幕\r\n"
                "  new                 新建会话属性\r\n"
                "  reconnect           重新连接当前窗格的上次会话\r\n"
-               "  quit, exit          关闭当前标签页\r\n"
+               "  quit, exit          关闭当前标签页（仅一个标签时关闭窗口）\r\n"
+               "  Ctrl+D              退出本地 Shell（同 quit/exit）\r\n"
                "  help, ?             显示此帮助\r\n"
                "连接断开后会自动返回到本地 Shell。\r\n");
 }
@@ -552,6 +553,13 @@ static void local_on_char(Pane *p, wchar_t ch) {
                 local_reset_line(p);
                 p->local_hist_pos = -1;
                 local_print_prompt(p);
+                break;
+            case 0x04: /* Ctrl+D: exit local shell (like quit/exit) */
+                if (g_app.tab_count > 1) {
+                    PostMessageW(g_app.main, WM_COMMAND, IDM_TAB_CLOSE, 0);
+                } else {
+                    PostMessageW(g_app.main, WM_CLOSE, 0, 0);
+                }
                 break;
             case 0x0C: /* Ctrl+L */
                 local_clear_term(p);
