@@ -1,0 +1,194 @@
+# PlexShell
+
+纯 C 实现的仿 **Xshell 5** 风格 Windows SSH 终端（第一阶段：会话管理、多标签、分屏、复制粘贴、日志记录）。
+
+- 语言：C17（MSYS2 UCRT64 / MinGW-w64）
+- 界面：Win32 原生窗口 + 局部自绘（工具栏、标签栏、会话管理器、状态栏、分隔条），经典浅色桌面风格
+- 终端：libvterm 0.3.3 内核 + Direct2D/DirectWrite 渲染（自研滚动缓冲、选区、IME、日志）
+- SSH：libssh2 1.11.1 + OpenSSL 4（非阻塞收发、密码/公钥/键盘交互认证、主机密钥校验）
+
+完整设计说明见 [`docs/design.md`](docs/design.md)。
+
+## 功能特性
+
+- **连接管理**
+  - 会话管理器：按文件夹分组展示会话，支持新建、编辑、复制、删除、右键菜单与双击连接
+  - 快速连接：主机、端口、用户名、密码/键盘交互认证，可同时保存为会话
+  - 三种认证方式：密码、公钥（`libssh2_userauth_publickey_frommemory`，支持 `.pub` 与口令）、键盘交互
+  - 主机密钥校验：`known_hosts`（`SHA256:<base64>` 指纹），未知主机弹窗确认，密钥不匹配直接拒绝
+  - 密码与私钥口令使用 Windows DPAPI 加密保存，不落明文
+- **多标签页**：标签栏切换、关闭、`+` 新建、溢出滚动、双击空白新建，标签标题跟随远端 OSC 标题
+- **分屏**：左右/上下分屏（二叉树嵌套，最多 16 个窗格），拖动分隔条调整比例、双击居中，关闭窗格
+- **复制粘贴**：鼠标选区（单击清除、拖动、双击选词、三击选行、边缘自动滚动）、`Ctrl+Insert` / `Shift+Insert` / `Ctrl+C` / `Ctrl+V` / `Ctrl+A`、多行粘贴确认、bracketed paste、右键菜单
+- **日志记录**：TXT 与 HTML（带 SGR 颜色、时间戳）两种格式，支持连接后自动记录与工具栏/菜单手动启停
+- **终端体验**：256 色与真彩色、CJK 宽字符、回滚缓冲（默认 2000 行）、备用屏、软换行复制、光标、选区高亮、滚动条
+- **输入与交互**：中文 IME 内联组合预览与候选窗跟随、鼠标上报（SGR 1006 等，按住 `Shift` 可强制本地选择）、字号缩放（`Ctrl+加号/减号/0`、`Ctrl+滚轮`）
+- **DPI**：Per-Monitor V2，多显示器缩放变化时自动重建字体与重排
+
+## 界面布局
+
+```
+┌ 标题栏（会话标题 - PlexShell）────────────────────────────────────────┐
+│ 文件  编辑  查看  工具  标签页  帮助                                   │ 菜单栏
+├ [新建][快速连接] | [会话管理器][左右分屏][上下分屏] | [复制][粘贴] | [日志][断开] ┤ 工具栏
+├ [ 新会话 × ][ 新会话 × ] [ + ]                                       ┤ 标签栏
+├──────────────┬──────────────────────────┬───────────────────────────┤
+│ 会话管理器    │ 窗格 1（活动窗格边框）     │ 窗格 2                    │
+│  文件夹      │  PlexPane + Direct2D      │  PlexPane                 │
+│   └ 会话     │                          │                           │
+│ [新建][编辑] │  ← PlexSplitter 拖动调整  → │                           │
+│ [复制][删除] │                          │                           │
+├──────────────┴──────────────────────────┴───────────────────────────┤
+│ ● SSH2 user@host:port 状态   尺寸: 列x行   日志: 关闭   PlexShell 0.1  │ 状态栏
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+## 依赖
+
+需要 **MSYS2 UCRT64** 环境（Windows 10/11 x64）：
+
+```bash
+pacman -S --needed \
+  mingw-w64-ucrt-x86_64-gcc \
+  mingw-w64-ucrt-x86_64-cmake \
+  mingw-w64-ucrt-x86_64-ninja \
+  mingw-w64-ucrt-x86_64-libssh2 \
+  mingw-w64-ucrt-x86_64-openssl \
+  mingw-w64-ucrt-x86_64-libvterm \
+  mingw-w64-ucrt-x86_64-cjson
+```
+
+运行期需要对应的 MinGW DLL（`libvterm-0.dll`、`libssh2-1.dll`、`libcrypto-4-x64.dll`、`libcjson-1.dll`、`libgnutls-30.dll` 等），构建脚本会在配置 `PLEX_MINGW_BIN` 后自动复制到可执行文件同目录。
+
+## 构建与运行
+
+在 MSYS2 UCRT64 终端（或已把 `/ucrt64/bin` 加入 `PATH` 的 shell）中执行：
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=gcc -DCMAKE_RC_COMPILER=windres \
+  -DCMAKE_PREFIX_PATH=C:/msys64/ucrt64 \
+  -DPLEX_MINGW_BIN=C:/msys64/ucrt64/bin
+
+cmake --build build
+```
+
+生成物位于 `build/`：
+
+- `build/PlexShell.exe` —— 主程序（直接双击或运行）
+- `build/plex_tests.exe` —— 单元测试
+
+> `CMAKE_PREFIX_PATH` 与 `PLEX_MINGW_BIN` 请替换为本机 MSYS2 UCRT64 的实际路径。
+
+运行单元测试：
+
+```bash
+./build/plex_tests.exe
+# 期望输出：plex_tests: 84 checks, 0 failures
+```
+
+## 使用说明
+
+### 快速开始
+
+1. 启动 `PlexShell.exe`，左侧为会话管理器，右侧为终端区域。
+2. 双击左侧已有会话即可连接；或点击工具栏 **快速连接** / **新建** 创建会话。
+3. 首次连接未知主机会弹出指纹确认框，确认后写入 `known_hosts`；密码/口令/键盘交互按提示在弹窗中输入。
+
+### 快捷键
+
+| 快捷键 | 功能 |
+| --- | --- |
+| `Ctrl+Insert` / `Ctrl+Shift+C` / 有选区时 `Ctrl+C` | 复制选区 |
+| 无选区时 `Ctrl+C` | 向远端发送 `^C` |
+| `Shift+Insert` / `Ctrl+V` / `Ctrl+Shift+V` | 粘贴（多行时二次确认，支持 bracketed paste） |
+| `Ctrl+A` | 全选当前屏幕 |
+| `Ctrl+T` / `Ctrl+W` | 新建 / 关闭标签页 |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个标签页 |
+| `Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` / `Ctrl+滚轮` | 放大 / 缩小 / 重置终端字号 |
+| `Shift+PageUp` / `Shift+PageDown` | 回滚缓冲翻页 |
+| `Alt+键` | 发送 `ESC` + 字符 |
+| 其他 `Ctrl+字母` | 发送对应控制字符（`^A`…`^Z`） |
+| 方向键、`F1`–`F12`、`Home/End/Ins/Del/PgUp/PgDn`、`Enter/Tab/Backspace/Esc` | 交由 libvterm 按远端终端模式编码 |
+
+### 鼠标操作
+
+- 左键拖动选择文本；双击选词；三击选整行
+- 右键打开上下文菜单（复制/粘贴/全选/新建标签页/分屏/关闭窗格/日志/断开/重连/关闭标签页）
+- 滚轮滚动回滚缓冲；点击右侧滚动条区域上下翻页
+- 远端开启鼠标上报（如 vim / htop / tmux）时鼠标事件转发给远端，按住 `Shift` 可临时强制本地选择与滚轮滚动
+
+### 日志记录
+
+- 工具栏 **日志** 按钮或菜单 **工具 → 日志记录** 可随时开始/停止记录；会话属性中可设置“连接后自动记录日志”
+- 格式支持 TXT 与 HTML（带颜色与时间戳），文件名 `{会话名}_{YYYYMMDD}_{HHMMSS}.{txt|html}`
+- 默认目录 `%USERPROFILE%\Documents\PlexShell\Logs`，可在会话属性或 `settings.json` 中覆盖
+
+## 配置文件与数据路径
+
+| 文件 | 路径 | 说明 |
+| --- | --- | --- |
+| `sessions.json` | `%APPDATA%\PlexShell\` | 会话列表，密码/口令字段为 DPAPI 加密后的 Base64 |
+| `settings.json` | `%APPDATA%\PlexShell\` | 全局设置（滚动缓冲行数、多行粘贴确认、选中即复制、字号、默认日志目录等） |
+| `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts` | 主机密钥记录，格式 `host[:port] algo base64key` |
+
+`settings.json` 常用字段：
+
+```json
+{
+  "scrollback_lines": 2000,
+  "confirm_multiline_paste": true,
+  "copy_on_select": false,
+  "font_size": 12,
+  "log_dir": "C:\\Users\\<user>\\Documents\\PlexShell\\Logs"
+}
+```
+
+测试或便携运行时可用环境变量隔离数据：
+
+| 环境变量 | 作用 |
+| --- | --- |
+| `PLEXSHELL_DATA_DIR` | 覆盖配置数据目录 |
+| `PLEXSHELL_KNOWN_HOSTS` | 覆盖 known_hosts 文件路径 |
+
+## 项目结构
+
+```
+src/
+  main.c            入口、菜单、主窗口消息分发、DPI
+  core/             util / config(JSON+DPAPI) / known_hosts / logger / style
+  term/             term.c：libvterm 封装、滚动缓冲、快照、输入/鼠标编码、复制与选词
+  ssh/              session.c：每会话 worker 线程、连接/握手/认证/PTY、非阻塞收发、日志
+  ui/
+    app.h/.c        App 全局状态、标签页与分屏树、焦点与标题、DPI 与缩放
+    pane.c          终端窗格：键盘/IME/鼠标/剪贴板/右键菜单/会话事件
+    chrome.c        工具栏、标签栏、会话管理器、状态栏、TabView、分隔条
+    render.c        Direct2D/DirectWrite 终端渲染
+    dialogs.c       会话属性/快速连接/提示框/文件选择对话框
+    resources.rc    对话框资源与清单
+tests/test_main.c   单元测试（84 项检查）
+docs/design.md      详细设计文档
+```
+
+## 当前状态与路线图
+
+第一阶段功能已实现，单元测试全部通过（84/84）。真实 SSH 服务器的端到端登录与终端画面视觉效果仍需在桌面环境实测确认。
+
+后续阶段候选：
+
+- 设置界面与主题（配色/字体/滚动缓冲等可视化配置）
+- SFTP 文件传输、Zmodem、SSH 隧道/端口转发、代理支持
+- 自定义键盘映射、Xshell 会话导入
+- 标签拖拽重排/分离、查找、自动重连、同步输入
+- 本地 SSH 测试服务与端到端自动化验证
+
+## 依赖与致谢
+
+- [libvterm](https://github.com/neovim/libvterm)（MIT）—— 终端解析与屏幕状态机
+- [libssh2](https://www.libssh2.org/) —— SSH2 协议实现
+- [OpenSSL](https://www.openssl.org/) —— 加密库
+- [cJSON](https://github.com/DaveGamble/cJSON)（MIT）—— JSON 解析与生成
+
+## 许可证
+
+当前仓库尚未添加许可证文件。
