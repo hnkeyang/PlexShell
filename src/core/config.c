@@ -188,6 +188,10 @@ void profile_init_defaults(Profile *p) {
     p->log_format = PLEX_LOG_TXT;
     p->cols = 120;
     p->rows = 32;
+    str_copy(p->color_scheme, sizeof p->color_scheme, "classic");
+    str_copy(p->font_family, sizeof p->font_family, "Consolas");
+    p->font_size = 12;
+    p->cursor_style = 0;
 }
 
 void profile_copy(Profile *dst, const Profile *src) {
@@ -291,6 +295,17 @@ static void parse_profile(const cJSON *pj, Profile *p) {
     p->rows = jint(pj, "rows", 32);
     if (p->cols < 20 || p->cols > 1000) p->cols = 120;
     if (p->rows < 5 || p->rows > 300) p->rows = 32;
+    char scheme[32] = "";
+    jstr(pj, "color_scheme", scheme, sizeof scheme);
+    if (scheme[0] && plex_theme_find(scheme) >= 0) str_copy(p->color_scheme, sizeof p->color_scheme, scheme);
+    char family[64] = "";
+    jstr(pj, "font_family", family, sizeof family);
+    if (family[0]) str_copy(p->font_family, sizeof p->font_family, family);
+    p->font_size = jint(pj, "font_size", p->font_size);
+    if (p->font_size < 6) p->font_size = 6;
+    if (p->font_size > 32) p->font_size = 32;
+    p->cursor_style = jint(pj, "cursor_style", p->cursor_style);
+    if (p->cursor_style < 0 || p->cursor_style > 2) p->cursor_style = 0;
     if (!p->id[0]) {
         char *id = make_id();
         str_copy(p->id, sizeof p->id, id);
@@ -379,6 +394,10 @@ static cJSON *profile_to_json(const Profile *p) {
     cJSON_AddStringToObject(o, "log_dir", p->log_dir);
     cJSON_AddNumberToObject(o, "cols", p->cols);
     cJSON_AddNumberToObject(o, "rows", p->rows);
+    cJSON_AddStringToObject(o, "color_scheme", p->color_scheme);
+    cJSON_AddStringToObject(o, "font_family", p->font_family);
+    cJSON_AddNumberToObject(o, "font_size", p->font_size);
+    cJSON_AddNumberToObject(o, "cursor_style", p->cursor_style);
     return o;
 }
 

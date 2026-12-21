@@ -239,21 +239,26 @@ Term *term_create(int rows, int cols, int scrollback_lines) {
     return t;
 }
 
-void term_apply_theme(Term *t) {
+void term_apply_theme_of(Term *t, const PlexTheme *theme) {
     if (!t) return;
+    if (!theme) theme = &g_theme;
     EnterCriticalSection(&t->cs);
-    /* Align libvterm's 256-color palette and defaults with our theme / logger palette. */
+    /* Align libvterm's 256-color palette and defaults with the pane's theme / logger palette. */
     for (int i = 0; i < 256; i++) {
-        uint32_t c = plex_xterm256((uint32_t)i);
+        uint32_t c = plex_xterm256_in(theme, (uint32_t)i);
         VTermColor vc;
         vterm_color_rgb(&vc, (uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c);
         vterm_state_set_palette_color(t->state, i, &vc);
     }
     VTermColor dfg, dbg;
-    vterm_color_rgb(&dfg, (PLEX_THEME_FG >> 16) & 0xFF, (PLEX_THEME_FG >> 8) & 0xFF, PLEX_THEME_FG & 0xFF);
-    vterm_color_rgb(&dbg, (PLEX_THEME_BG >> 16) & 0xFF, (PLEX_THEME_BG >> 8) & 0xFF, PLEX_THEME_BG & 0xFF);
+    vterm_color_rgb(&dfg, (theme->fg >> 16) & 0xFF, (theme->fg >> 8) & 0xFF, theme->fg & 0xFF);
+    vterm_color_rgb(&dbg, (theme->bg >> 16) & 0xFF, (theme->bg >> 8) & 0xFF, theme->bg & 0xFF);
     vterm_screen_set_default_colors(t->screen, &dfg, &dbg);
     LeaveCriticalSection(&t->cs);
+}
+
+void term_apply_theme(Term *t) {
+    term_apply_theme_of(t, &g_theme);
 }
 
 void term_destroy(Term *t) {

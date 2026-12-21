@@ -11,6 +11,7 @@
 #endif
 
 1 24 "resources.manifest"
+IDI_APPICON ICON "plexshell.ico"
 LANGUAGE 4, 2
 
 IDD_SESSION DIALOGEX 0, 0, 330, 160
@@ -93,6 +94,23 @@ BEGIN
     LTEXT           "日志目录:", -1, 10, 80, 44, 9
     EDITTEXT        IDC_LOGDIR, 64, 77, 96, 12, ES_AUTOHSCROLL
     PUSHBUTTON      "浏览...", IDC_BROWSE_LOG, 164, 76, 30, 14
+END
+
+IDD_PAGE_APPEAR DIALOGEX 0, 0, 202, 130
+STYLE WS_CHILD | WS_CLIPSIBLINGS | DS_CONTROL
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    LTEXT           "外观", -1, 2, 0, 120, 10
+    GROUPBOX        "字体和颜色", -1, 0, 14, 202, 68
+    LTEXT           "配色方案(C):", -1, 8, 29, 52, 9
+    COMBOBOX        IDC_SESS_SCHEME, 64, 26, 130, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "字体名(F):", -1, 8, 44, 52, 9
+    COMBOBOX        IDC_SESS_FONT, 64, 41, 130, 140, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "字体大小(S):", -1, 8, 59, 52, 9
+    COMBOBOX        IDC_SESS_SIZE, 64, 56, 54, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    GROUPBOX        "游标", -1, 0, 86, 202, 42
+    LTEXT           "光标形状(O):", -1, 8, 102, 52, 9
+    COMBOBOX        IDC_SESS_CURSOR, 64, 99, 90, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 END
 
 IDD_QUICK DIALOGEX 0, 0, 232, 212

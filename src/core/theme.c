@@ -82,6 +82,12 @@ void plex_theme_set_index(int index) {
     g_theme = g_presets[index];
 }
 
+const PlexTheme *plex_theme_by_id(const char *id) {
+    int idx = plex_theme_find(id);
+    if (idx < 0) idx = 0;
+    return &g_presets[idx];
+}
+
 int plex_theme_index(void) {
     for (int i = 0; i < PLEX_THEME_COUNT; i++) {
         if (g_presets[i].id && g_theme.id && strcmp(g_presets[i].id, g_theme.id) == 0) return i;

@@ -376,7 +376,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     g_app.panel_selected = g_app.cfg->profile_count > 0 ? 0 : -1;
     g_app.active_tab = -1;
     g_app.dpi = 96;
-    g_app.icon = LoadIconW(NULL, IDI_APPLICATION);
+    g_app.icon = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON,
+                                   GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);
+    HICON icon_small = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON,
+                                         GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0);
+    if (!g_app.icon) g_app.icon = LoadIconW(NULL, IDI_APPLICATION);
+    if (!icon_small) icon_small = g_app.icon;
 
     if (!pane_register_class(inst) || !chrome_register_classes(inst)) {
         MessageBoxW(NULL, L"无法注册窗口类。", L"PlexShell", MB_OK | MB_ICONERROR);
@@ -390,7 +395,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     wc.lpfnWndProc = main_proc;
     wc.hInstance = inst;
     wc.hIcon = g_app.icon;
-    wc.hIconSm = g_app.icon;
+    wc.hIconSm = icon_small;
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
     wc.hbrBackground = NULL;
     wc.lpszClassName = MAIN_CLASS;

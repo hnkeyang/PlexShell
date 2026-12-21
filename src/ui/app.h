@@ -2,6 +2,7 @@
 #define PLEX_APP_H
 
 #include "core/config.h"
+#include "core/style.h"
 #include "ssh/session.h"
 #include "ui/resource.h"
 
@@ -180,6 +181,10 @@ void App_ApplyDpi(int dpi);
 void App_ZoomFont(int delta);
 void App_ApplyAppearance(void);
 void App_ShowAppearanceDialog(void);
+const PlexTheme *pane_theme(Pane *p);
+int pane_cursor_style(Pane *p);
+void App_ApplyPaneAppearance(Pane *p);
+void App_OnProfileUpdated(const Profile *np);
 
 /* pane.c */
 bool pane_register_class(HINSTANCE inst);

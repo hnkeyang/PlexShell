@@ -30,6 +30,9 @@
 
 #define IDM_HELP_ABOUT            1050
 
+/* Icons */
+#define IDI_APPICON               101
+
 /* Dialogs */
 #define IDD_SESSION               200
 #define IDD_QUICK                 201
@@ -39,6 +42,7 @@
 #define IDD_PAGE_TERM             205
 #define IDD_PAGE_LOG              206
 #define IDD_APPEARANCE            207
+#define IDD_PAGE_APPEAR           208
 
 /* Session dialog controls */
 #define IDC_NAME                  300
@@ -64,6 +68,10 @@
 #define IDC_ROWS                  321
 #define IDC_DESC                  322
 #define IDC_PORT_SPIN             323
+#define IDC_SESS_SCHEME           324
+#define IDC_SESS_FONT             325
+#define IDC_SESS_SIZE             326
+#define IDC_SESS_CURSOR           327
 
 /* Quick connect dialog controls */
 #define IDC_Q_HOST                340

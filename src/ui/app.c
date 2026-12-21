@@ -318,23 +318,55 @@ static void make_ui_fonts(int dpi) {
                                   CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
 }
 
+const PlexTheme *pane_theme(Pane *p) {
+    const char *id = NULL;
+    if (p && p->has_profile && p->profile.color_scheme[0]) id = p->profile.color_scheme;
+    else if (g_app.cfg && g_app.cfg->color_scheme[0]) id = g_app.cfg->color_scheme;
+    return plex_theme_by_id(id);
+}
+
+int pane_cursor_style(Pane *p) {
+    int cs = (p && p->has_profile) ? p->profile.cursor_style : (g_app.cfg ? g_app.cfg->cursor_style : 0);
+    return (cs < 0 || cs > 2) ? 0 : cs;
+}
+
+static const char *pane_font_family(Pane *p) {
+    if (p && p->has_profile && p->profile.font_family[0]) return p->profile.font_family;
+    if (g_app.cfg && g_app.cfg->font_family[0]) return g_app.cfg->font_family;
+    return "Consolas";
+}
+
+static int pane_font_size(Pane *p) {
+    int fs = (p && p->has_profile) ? p->profile.font_size : (g_app.cfg ? g_app.cfg->font_size : 12);
+    if (fs < 6) fs = 6;
+    if (fs > 32) fs = 32;
+    return fs;
+}
+
 static void pane_apply_metrics(Pane *p, void *ctx) {
     int dpi = *(int *)ctx;
     p->dpi = dpi;
     p->margin_x = MulDiv(6, dpi, 96);
     p->margin_y = MulDiv(4, dpi, 96);
     p->sb_width = MulDiv(16, dpi, 96);
+    const PlexTheme *th = pane_theme(p);
     if (p->session) {
         Term *t = session_term(p->session);
-        if (t) term_apply_theme(t);
+        if (t) term_apply_theme_of(t, th);
     }
-    if (p->local_term) term_apply_theme(p->local_term);
-    if (g_app.cfg) renderer_set_font(p->renderer, g_app.cfg->font_family, g_app.cfg->font_size, dpi);
+    if (p->local_term) term_apply_theme_of(p->local_term, th);
+    renderer_set_font(p->renderer, pane_font_family(p), pane_font_size(p), dpi);
     renderer_get_cell(p->renderer, &p->cell_w, &p->cell_h);
     if (p->cell_w < 1.0f) p->cell_w = 8.0f;
     if (p->cell_h < 1.0f) p->cell_h = 16.0f;
     pane_resize_now(p);
     if (p->hwnd) InvalidateRect(p->hwnd, NULL, FALSE);
+}
+
+void App_ApplyPaneAppearance(Pane *p) {
+    if (!p) return;
+    int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
+    pane_apply_metrics(p, &dpi);
 }
 
 void App_ApplyAppearance(void) {
@@ -360,19 +392,66 @@ void App_ApplyDpi(int dpi) {
     App_Layout();
 }
 
+typedef struct {
+    const char *id; /* NULL = panes without a profile */
+    int font_size;
+} ZoomCtx;
+
+static void pane_zoom_apply(Pane *p, void *ctx) {
+    ZoomCtx *z = (ZoomCtx *)ctx;
+    if (z->id) {
+        if (!p->has_profile || strcmp(p->profile.id, z->id) != 0) return;
+        p->profile.font_size = z->font_size;
+    } else {
+        if (p->has_profile) return;
+    }
+    App_ApplyPaneAppearance(p);
+}
+
 void App_ZoomFont(int delta) {
     if (!g_app.cfg) return;
+    Pane *ap = App_ActivePane();
+    if (ap && ap->has_profile) {
+        int fs = delta == 0 ? 12 : pane_font_size(ap) + delta;
+        if (fs < 6) fs = 6;
+        if (fs > 32) fs = 32;
+        if (fs == ap->profile.font_size) return;
+        int idx = config_find_profile_by_id(g_app.cfg, ap->profile.id);
+        if (idx >= 0) g_app.cfg->profiles[idx].font_size = fs;
+        ZoomCtx z = { ap->profile.id, fs };
+        for (int i = 0; i < g_app.tab_count; i++) {
+            if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], pane_zoom_apply, &z);
+        }
+        App_RefreshChrome();
+        config_save(g_app.cfg);
+        return;
+    }
     int fs = delta == 0 ? 12 : g_app.cfg->font_size + delta;
     if (fs < 6) fs = 6;
     if (fs > 32) fs = 32;
     if (fs == g_app.cfg->font_size) return;
     g_app.cfg->font_size = fs;
-    int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
+    ZoomCtx z = { NULL, fs };
     for (int i = 0; i < g_app.tab_count; i++) {
-        if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], pane_apply_metrics, &dpi);
+        if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], pane_zoom_apply, &z);
     }
     App_RefreshChrome();
     config_save(g_app.cfg);
+}
+
+static void pane_profile_updated(Pane *p, void *ctx) {
+    const Profile *np = (const Profile *)ctx;
+    if (!p->has_profile || strcmp(p->profile.id, np->id) != 0) return;
+    p->profile = *np;
+    App_ApplyPaneAppearance(p);
+}
+
+void App_OnProfileUpdated(const Profile *np) {
+    if (!np) return;
+    for (int i = 0; i < g_app.tab_count; i++) {
+        if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], pane_profile_updated, (void *)np);
+    }
+    App_RefreshChrome();
 }
 
 /* ---------------- tabs / focus ---------------- */

@@ -31,6 +31,11 @@ typedef struct {
     char log_dir[512];
     int cols;
     int rows;
+    /* Per-session appearance. */
+    char color_scheme[32];
+    char font_family[64];
+    int font_size;
+    int cursor_style; /* 0 = block, 1 = underline, 2 = bar */
 } Profile;
 
 typedef struct {

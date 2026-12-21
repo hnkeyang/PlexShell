@@ -269,7 +269,7 @@ typedef struct {
     bool selected;
 } CellStyle;
 
-static CellStyle resolve_style(const PlexCell *c, bool selected, bool has_focus) {
+static CellStyle resolve_style(const PlexTheme *th, const PlexCell *c, bool selected, bool has_focus) {
     CellStyle st;
     st.fg = c->fg;
     st.bg = c->bg;
@@ -280,11 +280,11 @@ static CellStyle resolve_style(const PlexCell *c, bool selected, bool has_focus)
         st.fg = st.bg;
         st.bg = t;
     }
-    st.fg = plex_resolve_fg(st.fg);
-    st.bg = plex_resolve_bg(st.bg);
+    st.fg = plex_resolve_fg_in(th, st.fg);
+    st.bg = plex_resolve_bg_in(th, st.bg);
     if (selected) {
-        st.bg = PLEX_THEME_SELECTION_BG;
-        st.fg = PLEX_THEME_SELECTION_FG;
+        st.bg = th->selection_bg;
+        st.fg = th->selection_fg;
     }
     if (!has_focus && !selected) {
         /* Slightly dim content of unfocused panes? Keep colors normal for readability. */
@@ -304,14 +304,14 @@ static bool cell_selected(Pane *p, int abs_line, int col) {
     return true;
 }
 
-static bool theme_is_light(void) {
-    uint32_t bg = PLEX_THEME_BG;
+static bool theme_is_light(const PlexTheme *th) {
+    uint32_t bg = th->bg;
     uint32_t r = (bg >> 16) & 0xFF, g = (bg >> 8) & 0xFF, b = bg & 0xFF;
     return (r * 299 + g * 587 + b * 114) / 1000 >= 140;
 }
 
-static void draw_placeholder(ID2D1RenderTarget *rt, Renderer *r, App *app, float w, float h) {
-    set_brush(r, PLEX_THEME_BG, 1.0f);
+static void draw_placeholder(ID2D1RenderTarget *rt, Renderer *r, App *app, const PlexTheme *th, float w, float h) {
+    set_brush(r, th->bg, 1.0f);
     fill_rect(rt, r, 0, 0, w, h);
     const wchar_t *line1 = L"未连接";
     const wchar_t *line2 = L"双击左侧会话开始连接，或使用“快速连接”（工具栏或 文件 菜单）";
@@ -319,7 +319,7 @@ static void draw_placeholder(ID2D1RenderTarget *rt, Renderer *r, App *app, float
     float lh = r->font_px * 1.6f;
     float total = lh * 3 + lh * 0.5f;
     float y = (h - total) * 0.5f;
-    bool light = theme_is_light();
+    bool light = theme_is_light(th);
     set_brush(r, light ? 0x4A5568 : 0x8A94A6, 1.0f);
     draw_text(rt, r, r->fmt_ui, line1, (UINT)wcslen(line1), 0, y, w, lh * 1.3f);
     set_brush(r, light ? 0x6A7383 : 0x6A7383, 1.0f);
@@ -341,6 +341,7 @@ void renderer_paint(Pane *p) {
         return;
     }
     if (!create_target(r)) return;
+    const PlexTheme *th = pane_theme(p);
 
     RECT crc;
     GetClientRect(p->hwnd, &crc);
@@ -369,13 +370,13 @@ void renderer_paint(Pane *p) {
     ident._31 = 0.0f;
     ident._32 = 0.0f;
     rt->lpVtbl->SetTransform(rt, &ident);
-    set_brush(r, PLEX_THEME_BG, 1.0f);
+    set_brush(r, th->bg, 1.0f);
     D2D1_RECT_F full = {0, 0, (FLOAT)cw, (FLOAT)chh};
     rt->lpVtbl->FillRectangle(rt, &full, (ID2D1Brush *)r->brush);
 
     Term *t = pane_display_term(p);
     if (!t) {
-        draw_placeholder(rt, r, &g_app, (float)cw, (float)chh);
+        draw_placeholder(rt, r, &g_app, th, (float)cw, (float)chh);
     } else {
         term_snapshot(t, p->scroll_offset, &p->frame);
         p->scroll_offset = p->frame.scroll_offset;
@@ -397,18 +398,18 @@ void renderer_paint(Pane *p) {
                         col++;
                         continue;
                     }
-                    CellStyle st = resolve_style(c, sel, p->is_active);
+                    CellStyle st = resolve_style(th, c, sel, p->is_active);
                     int span = c->width == 2 ? 2 : 1;
                     int run = span;
                     while (col + run < f->cols) {
                         PlexCell *nc = &f->cells[row * f->cols + col + run];
                         if (nc->width == 0) break;
                         bool nsel = cell_selected(p, abs_line, col + run);
-                        CellStyle ns = resolve_style(nc, nsel, p->is_active);
+                        CellStyle ns = resolve_style(th, nc, nsel, p->is_active);
                         if (ns.bg != st.bg) break;
                         run += (nc->width == 2 ? 2 : 1);
                     }
-                    if (st.bg != PLEX_THEME_BG || st.selected) {
+                    if (st.bg != th->bg || st.selected) {
                         set_brush(r, st.bg, 1.0f);
                         fill_rect(rt, r, ox + col * cw_f, oy + row * ch_f, ox + (col + run) * cw_f, oy + row * ch_f + ch_f);
                     }
@@ -428,7 +429,7 @@ void renderer_paint(Pane *p) {
                         continue;
                     }
                     bool sel = cell_selected(p, abs_line, col);
-                    CellStyle st = resolve_style(c, sel, p->is_active);
+                    CellStyle st = resolve_style(th, c, sel, p->is_active);
                     if (c->ch >= 0x20 && c->ch < 0x7F && c->width == 1) {
                         wchar_t buf[512];
                         int n = 0;
@@ -438,7 +439,7 @@ void renderer_paint(Pane *p) {
                             PlexCell *tc = &f->cells[row * f->cols + cc];
                             if (tc->width != 1 || tc->ch < 0x20 || tc->ch >= 0x7F) break;
                             bool tsel = cell_selected(p, abs_line, cc);
-                            CellStyle ts = resolve_style(tc, tsel, p->is_active);
+                            CellStyle ts = resolve_style(th, tc, tsel, p->is_active);
                             if (!style_same(&ts, &st)) break;
                             buf[n++] = (wchar_t)tc->ch;
                             cc++;
@@ -496,9 +497,9 @@ void renderer_paint(Pane *p) {
                 int wcells = cc->width == 2 ? 2 : 1;
                 float x = ox + f->cursor_col * cw_f;
                 float y = oy + f->cursor_row * ch_f;
-                int cstyle = g_app.cfg ? g_app.cfg->cursor_style : 0;
+                int cstyle = pane_cursor_style(p);
                 if (p->is_active) {
-                    set_brush(r, PLEX_THEME_CURSOR, 0.65f);
+                    set_brush(r, th->cursor, 0.65f);
                     if (cstyle == 1) {
                         float t = 2.0f;
                         fill_rect(rt, r, x, y + ch_f - t, x + wcells * cw_f, y + ch_f);
@@ -509,7 +510,7 @@ void renderer_paint(Pane *p) {
                         fill_rect(rt, r, x, y, x + wcells * cw_f, y + ch_f);
                     }
                 } else {
-                    set_brush(r, PLEX_THEME_CURSOR, 0.85f);
+                    set_brush(r, th->cursor, 0.85f);
                     float t = 1.5f;
                     if (cstyle == 1) {
                         fill_rect(rt, r, x, y + ch_f - t, x + wcells * cw_f, y + ch_f);
@@ -539,7 +540,7 @@ void renderer_paint(Pane *p) {
 
             /* Scrollbar. */
             if (!f->alt_screen && f->sb_count > 0) {
-                bool light = theme_is_light();
+                bool light = theme_is_light(th);
                 float sx1 = (float)cw - 2.0f;
                 float sx0 = sx1 - 11.0f;
                 set_brush(r, light ? 0xE6E6E6 : 0x141414, 1.0f);
@@ -560,7 +561,7 @@ void renderer_paint(Pane *p) {
 
     /* Active pane focus border. */
     if (p->is_active) {
-        set_brush(r, PLEX_THEME_SELECTION_BG, 1.0f);
+        set_brush(r, th->selection_bg, 1.0f);
         float t = 2.0f;
         fill_rect(rt, r, 0, 0, (float)cw, t);
         fill_rect(rt, r, 0, (float)chh - t, (float)cw, (float)chh);

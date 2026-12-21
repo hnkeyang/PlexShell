@@ -30,6 +30,7 @@ extern PlexTheme g_theme;
 /* Built-in color schemes (returns a pointer to the preset table). */
 const PlexTheme *plex_theme_presets(int *count);
 int plex_theme_find(const char *id);
+const PlexTheme *plex_theme_by_id(const char *id);
 int plex_theme_index(void);
 void plex_theme_set(const char *id);
 void plex_theme_set_index(int index);
@@ -44,8 +45,8 @@ enum {
     PLEX_ATTR_CONCEAL = 1 << 6
 };
 
-static inline uint32_t plex_xterm256(uint32_t idx) {
-    if (idx < 16) return PLEX_PALETTE[idx];
+static inline uint32_t plex_xterm256_in(const PlexTheme *th, uint32_t idx) {
+    if (idx < 16) return th->palette[idx];
     if (idx < 232) {
         static const uint32_t levels[6] = {0, 95, 135, 175, 215, 255};
         uint32_t v = idx - 16;
@@ -61,12 +62,24 @@ static inline uint32_t plex_xterm256(uint32_t idx) {
     return 0x808080;
 }
 
+static inline uint32_t plex_xterm256(uint32_t idx) {
+    return plex_xterm256_in(&g_theme, idx);
+}
+
+static inline uint32_t plex_resolve_fg_in(const PlexTheme *th, uint32_t c) {
+    return c == PLEX_COLOR_DEFAULT ? th->fg : c;
+}
+
+static inline uint32_t plex_resolve_bg_in(const PlexTheme *th, uint32_t c) {
+    return c == PLEX_COLOR_DEFAULT ? th->bg : c;
+}
+
 static inline uint32_t plex_resolve_fg(uint32_t c) {
-    return c == PLEX_COLOR_DEFAULT ? PLEX_THEME_FG : c;
+    return plex_resolve_fg_in(&g_theme, c);
 }
 
 static inline uint32_t plex_resolve_bg(uint32_t c) {
-    return c == PLEX_COLOR_DEFAULT ? PLEX_THEME_BG : c;
+    return plex_resolve_bg_in(&g_theme, c);
 }
 
 #endif

@@ -39,6 +39,7 @@ void term_destroy(Term *t);
 
 void term_feed(Term *t, const char *data, size_t len);
 void term_apply_theme(Term *t);
+void term_apply_theme_of(Term *t, const PlexTheme *theme);
 void term_resize(Term *t, int rows, int cols);
 void term_get_size(Term *t, int *rows, int *cols);
 

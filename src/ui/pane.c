@@ -184,7 +184,7 @@ static void local_clear_term(Pane *p) {
     int rows = p->rows > 0 ? p->rows : 24;
     int cols = p->cols > 0 ? p->cols : 80;
     p->local_term = term_create(rows, cols, g_app.cfg ? g_app.cfg->scrollback_lines : 2000);
-    if (p->local_term) term_apply_theme(p->local_term);
+    if (p->local_term) term_apply_theme_of(p->local_term, pane_theme(p));
     p->scroll_offset = 0;
     p->sel_active = false;
     p->dragging = false;
@@ -885,7 +885,7 @@ void pane_resize_now(Pane *p) {
     }
     if (p->local_term && p->local_need_greet) {
         p->local_need_greet = false;
-        term_apply_theme(p->local_term);
+        term_apply_theme_of(p->local_term, pane_theme(p));
         local_greet(p);
     }
     pane_invalidate(p);
@@ -932,6 +932,7 @@ void pane_connect(Pane *p, const Profile *profile) {
     p->local_hist_pos = -1;
     p->profile = prof;
     p->has_profile = true;
+    App_ApplyPaneAppearance(p);
     p->state = SS_CONNECTING;
     p->state_text[0] = 0;
     p->logging = false;
@@ -952,6 +953,8 @@ void pane_connect(Pane *p, const Profile *profile) {
     if (p->tab) App_SetPaneTitle(p, "");
     p->session = session_create(&prof, g_app.cfg, p->hwnd);
     if (p->session) {
+        Term *st = session_term(p->session);
+        if (st) term_apply_theme_of(st, pane_theme(p));
         if (p->cols >= 2 && p->rows >= 2) session_resize(p->session, p->cols, p->rows);
         session_start(p->session);
     } else {
@@ -1901,7 +1904,7 @@ Pane *pane_create(Tab *tab, HWND parent, int pane_id) {
     int sb_lines = g_app.cfg ? g_app.cfg->scrollback_lines : 2000;
     p->local_term = term_create(p->rows > 0 ? p->rows : 24, p->cols > 0 ? p->cols : 80, sb_lines);
     if (p->local_term) {
-        term_apply_theme(p->local_term);
+        term_apply_theme_of(p->local_term, pane_theme(p));
         p->local_hist_pos = -1;
         /* Greeting is printed on the first real WM_SIZE so it is not garbled
            by libvterm reflow when the pane is resized from its 100x100 creation size. */

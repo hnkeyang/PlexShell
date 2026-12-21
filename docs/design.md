@@ -98,7 +98,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/ui/chrome.c` | 六个自绘控件窗口类、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
 | `src/ui/render.c` | Direct2D/DirectWrite 渲染器 | `renderer_create`、`renderer_paint`、`renderer_set_font` |
 | `src/ui/dialogs.c` | 资源对话框逻辑 | `dialogs_show_session`、`dialogs_show_quick`、`dialogs_ask_prompt` |
-| `src/ui/resources.rc` / `resource.h` / `resources.manifest` | 对话框资源、命令与控件 ID、清单（Common Controls v6、PerMonitorV2、longPathAware） | `IDD_*`、`IDC_*`、`IDM_*` |
+| `src/ui/resources.rc` / `resource.h` / `resources.manifest` / `plexshell.ico` | 对话框资源、命令与控件 ID、应用图标（`IDI_APPICON`，16–256 px 多尺寸 ICO，窗口使用 `LoadImageW` 加载大/小图标）、清单（Common Controls v6、PerMonitorV2、longPathAware） | `IDD_*`、`IDC_*`、`IDM_*`、`IDI_APPICON` |
 | `src/term/term.c` | libvterm 封装 | `Term`、`term_create`、`term_feed`、`term_snapshot`、`term_encode_*`、`term_mouse_*`、`term_copy_range` |
 | `src/ssh/session.c` | SSH 会话 worker 线程与事件上报 | `Session`、`session_create`、`session_start`、`session_prompt_get/answer` |
 | `src/core/util.c` | 基础工具 | `StrBuf`、`xmalloc`、`utf8_*`、`win_atomic_write` |
@@ -151,8 +151,8 @@ Config
  ├─ scrollback_lines        默认 2000（加载后限制 100..50000）
  ├─ confirm_multiline_paste 默认 true
  ├─ copy_on_select          默认 false
- ├─ font_size               默认 12（加载后限制 8..28；运行期缩放在 6..32 之间）
- ├─ font_family             默认 "Consolas"
+ ├─ font_size               默认 12（加载后限制 8..28；运行期缩放在 6..32 之间）——默认外观，新建会话沿用，其他窗格无 profile 时使用
+ ├─ font_family             默认 "Consolas"（同上，全局默认）
  ├─ color_scheme            默认 "classic"（可选 campbell/solarized-dark/one-dark/dracula/solarized-light/light）
  ├─ cursor_style            0=块状 / 1=下划线 / 2=竖线
  ├─ log_dir                 默认 %USERPROFILE%\Documents\PlexShell\Logs
@@ -165,10 +165,13 @@ Profile
  ├─ remember_password password_enc（DPAPI+Base64）
  ├─ key_path remember_passphrase passphrase_enc
  ├─ log_auto log_format(0=txt,1=html) log_timestamps log_dir
- └─ cols rows               默认 120×32（加载后 cols 限制 20..1000，rows 限制 5..300）
+ ├─ cols rows               默认 120×32（加载后 cols 限制 20..1000，rows 限制 5..300）
+ └─ color_scheme font_family font_size cursor_style   每个会话独立的外观（默认 classic / Consolas / 12 / 0）
 ```
 
 `Profile` / `Config` 体积较大（`Profile` 约 5 KB、`Config` 约 1.3 MB），因此 `g_app.cfg` 与对话框临时数据均使用堆分配（`xcalloc`），避免占用线程栈。
+
+每个窗格的外观由 `pane_theme(p)` / `pane_cursor_style(p)` 与 `pane_font_family/pane_font_size` 决定：窗格有 `profile`（已连接或已选择会话）时使用该会话的配置，否则（空标签的本地 Shell）回退到 `g_app.cfg` 的全局默认值。`term_apply_theme_of(Term*, const PlexTheme*)` 按指定主题注入 libvterm 的 256 色调色板与默认前/背景色；`render.c` 的渲染使用 `pane_theme(p)` 解析颜色、选区色与光标色，不再直接依赖全局 `g_theme`。
 
 ### 4.4 终端快照模型（`src/term/term.h`）
 
@@ -357,7 +360,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
   9. 滚动条：非备用屏且 `sb_count > 0` 时在右侧绘制轨道与滑块，位置由 `scroll_offset / sb_count` 决定；
   10. 活动窗格 2px 边框；
   11. `EndDraw`。
-- **主题**（`src/core/style.h` + `src/core/theme.c`）：通过运行时全局 `g_theme` 提供默认前景/背景、光标色、选区色与 16 色调色板（`PLEX_THEME_*`、`PLEX_PALETTE` 宏映射到 `g_theme`）。内置 `classic`（默认前景 `0xD4D4D4`、背景 `0x000000`、选区背景 `0x3A6EA5`）、`campbell`、`solarized-dark`、`one-dark`、`dracula`、`solarized-light`、`light` 七套配色。切换配色时 `term_apply_theme` 更新已有 libvterm 实例的调色板与默认色，渲染器/日志器从 `g_theme` 实时取色。终端字体族由 `renderer_create/renderer_set_font` 的 `family` 参数传入（失败时回退 Consolas / Cascadia Mono / Courier New），光标形状读取 `cfg->cursor_style`。
+- **主题**（`src/core/style.h` + `src/core/theme.c`）：内置 `classic`（默认前景 `0xD4D4D4`、背景 `0x000000`、选区背景 `0x3A6EA5`）、`campbell`、`solarized-dark`、`one-dark`、`dracula`、`solarized-light`、`light` 七套配色。每个窗格通过 `pane_theme(p)` 取自己的 `PlexTheme`（会话配置优先，否则用全局默认 `g_theme`），渲染时按该主题解析前景/背景/光标/选区色（`plex_resolve_fg_in/bg_in`）；`term_apply_theme_of(Term*, const PlexTheme*)` 把对应调色板与默认色注入 libvterm 实例（`plex_xterm256_in`）。终端字体族/字号由 `pane_apply_metrics` 按窗格会话配置传入 `renderer_set_font`（失败时回退 Consolas / Cascadia Mono / Courier New），光标形状读取 `pane_cursor_style(p)`。日志器仍使用全局 `g_theme` 调色板。
 - **DPI**：`renderer_set_font(font_pt, dpi)` 在字体或 DPI 变化时重建文本格式与度量；`App_ApplyDpi` 遍历所有窗格更新并触发重排。
 
 ---
@@ -403,20 +406,26 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 `IDD_SESSION` 采用仿 Xshell 5 的紧凑左右双栏布局（约 584×369 px @96dpi，模板 330×160 DLU）：左侧为“类别(C):”标签与 `SysTreeView32` 类别树，右侧页面区为 202×130 DLU，右下角为“确定/取消”按钮。新建会话时标题为“新建会话属性”，编辑既有会话时为“会话属性”。
 
-- **类别树**：`连接`（含子节点 `用户身份验证`）、`终端`、`日志记录`；默认选中 `连接`。切换节点通过 `TVN_SELCHANGEDW` 获取节点 `lParam`（页面索引），调用 `session_show_page` 显示对应子页面。
-- **页面**：4 个 `WS_CHILD | DS_CONTROL` 子对话框模板按索引创建并定位到右侧页面区，切换时用 `ShowWindow` 控制显隐；每页顶部为页面标题，下方为紧凑分组框（行距约 13–14 DLU，控件高 12 DLU）：
+- **类别树**：`连接`（含子节点 `用户身份验证`）、`终端`、`外观`、`日志记录`；默认选中 `连接`。切换节点通过 `TVN_SELCHANGEDW` 获取节点 `lParam`（页面索引），调用 `session_show_page` 显示对应子页面。
+- **页面**：5 个 `WS_CHILD | DS_CONTROL` 子对话框模板按索引创建并定位到右侧页面区，切换时用 `ShowWindow` 控制显隐；每页顶部为页面标题，下方为紧凑分组框（行距约 13–14 DLU，控件高 12 DLU）：
   - `IDD_PAGE_CONN`（连接）：标题“连接”，分组“常规”，包含名称、协议（SSH 下拉框）、主机、端口号（带 `msctls_updown32` 微调按钮 `IDC_PORT_SPIN`，范围 1–65535，通过 `UDM_SETBUDDY` 绑定 `IDC_PORT`）与说明（多行文本框 `IDC_DESC`）。
   - `IDD_PAGE_AUTH`（用户身份验证）：标题“用户身份验证”，分组“登录设置”，包含用户名、认证方式、密码/记住密码、用户密钥/浏览、口令/记住与底部说明文字。
   - `IDD_PAGE_TERM`（终端）：标题“终端”，分组“终端尺寸”，包含初始终端尺寸列/行（`cols` 20–1000、`rows` 5–300，默认 120×32）。
+  - `IDD_PAGE_APPEAR`（外观）：标题“外观”，分组“字体和颜色”（配色方案 `IDC_SESS_SCHEME`、字体名 `IDC_SESS_FONT`、字体大小 `IDC_SESS_SIZE`）与“游标”（光标形状 `IDC_SESS_CURSOR`），对应 `Profile` 的 `color_scheme`/`font_family`/`font_size`/`cursor_style`。
   - `IDD_PAGE_LOG`（日志记录）：标题“日志记录”，分组“日志设置”，包含自动记录、格式（TXT/HTML）、时间戳、日志目录/浏览。
 - **文件夹与说明**：新建会话对话框不提供“文件夹”输入框，新建会话的 `folder` 保持为空（由会话管理器按空串分组）；编辑既有会话时保留原 `folder`。`description` 字段随 `sessions.json` 持久化（键 `description`）。
 - 页面内的控件事件（认证方式切换、浏览按钮等）由 `session_page_proc` 转发到主对话框过程处理；主对话框通过 `session_ctl` 跨子页面查找控件 ID。
-- 新建会话时默认名称自动生成为“新建会话”，若已存在则追加序号（“新建会话 2”……），并按名称唯一性校验。
+- 新建会话时默认名称自动生成为“新建会话”，若已存在则追加序号（“新建会话 2”……），并按名称唯一性校验；新会话的外观默认从 `g_app.cfg` 的全局默认外观复制（其余字段由 `profile_init_defaults` 给出默认值）。
+- 保存会话后调用 `App_OnProfileUpdated(&np)`，把已打开的同 id 窗格的 `profile` 副本同步为最新配置并重新应用外观（立即切换配色/字体/光标形状）。
 - 主对话框设置 `WS_EX_CONTROLPARENT`，子页面使用 `DS_CONTROL`，以支持 Tab 键在页面控件间切换。
 
 ### 9.2.2 外观配置对话框
 
-`IDD_APPEARANCE`（`工具 → 外观...`）包含三组下拉框：配色方案（`IDC_APP_SCHEME`，来自 `plex_theme_presets`）、终端字体（`IDC_APP_FONT`，通过 `EnumFontFamiliesExW` 枚举等宽字体并保证当前字体与 Consolas 存在）、字体大小 8–28（`IDC_APP_SIZE`）、光标形状（`IDC_APP_CURSOR`）。任一选项变更即调用 `App_ApplyAppearance()` 实时预览：更新 `g_theme`、遍历窗格调用 `term_apply_theme` 与 `renderer_set_font` 并重排重绘。点击“确定”写入 `settings.json`；点击“取消”或关闭对话框恢复打开前的配置并重新应用。
+外观配置分为**每会话外观**与**全局默认外观**两层：
+
+- **每会话外观**：会话属性对话框的 `外观` 页（`IDD_PAGE_APPEAR`）提供配色方案、字体名、字体大小（8–28，Item Data 存数值）与光标形状；字体下拉通过 `EnumFontFamiliesExW` 枚举等宽字体并保证当前字体、Consolas、Cascadia Mono 存在。点击“确定”随会话一起保存到 `sessions.json`（`color_scheme`/`font_family`/`font_size`/`cursor_style`），运行中同一会话的窗格即时刷新。
+- **全局默认外观**：`IDD_APPEARANCE`（`工具 → 外观...`）提供相同的四项（`IDC_APP_SCHEME/FONT/SIZE/CURSOR`），用于新建会话的初始值以及没有会话档案的本地 Shell 窗格。任一选项变更即调用 `App_ApplyAppearance()` 实时预览：更新 `g_theme`、遍历窗格按各自配置调用 `term_apply_theme_of` 与 `renderer_set_font` 并重排重绘。点击“确定”写入 `settings.json`；点击“取消”或关闭对话框恢复打开前的配置并重新应用。
+- **字号缩放**：`App_ZoomFont` 对当前活动窗格调整字号——有会话时修改该会话的 `font_size`（同步到 `sessions.json` 并刷新同会话窗格），否则修改全局默认 `font_size`。
 
 ### 9.3 快捷键
 
@@ -428,7 +437,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `Ctrl+A` | 全选当前屏幕 |
 | `Ctrl+T` / `Ctrl+W` | 新建标签页 / 关闭标签页 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个标签页 |
-| `Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` | 放大 / 缩小 / 重置终端字号（保存到 `settings.json`） |
+| `Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` | 放大 / 缩小 / 重置终端字号（有会话时保存到该会话的 `sessions.json` 配置，否则保存到 `settings.json`） |
 | `Ctrl+滚轮` | 字号缩放 |
 | `Shift+PageUp` / `Shift+PageDown` | 回滚缓冲上/下翻一页 |
 | `Alt+键` | 发送 `ESC` + 字符（不拦截 `Alt+F4`、`Alt+Space`、`Alt+Tab` 等系统快捷键） |
@@ -486,7 +495,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
   - `open <名称|序号>`：按 1 起始序号或名称（不区分大小写）连接已保存会话。
   - `new`：投递 `IDM_FILE_NEW_SESSION` 打开新建会话属性；`reconnect`：投递 `IDM_TOOLS_RECONNECT` 重连当前窗格的上次档案；`clear`/`cls`：重建本地终端清屏；`quit`/`exit`：多个标签时关闭当前标签，仅剩一个标签时关闭主窗口；`help`/`?`：显示帮助。
 - 返回本地 Shell：`pane_disconnect`（用户断开/工具栏断开）直接调用 `local_return(p, "已断开连接。")`；`pane_handle_event` 在 `SEV_STATE` 进入 `SS_DISCONNECTED`/`SS_FAILED` 且前态不是断开/失败时调用 `local_return`，打印 `text`（失败时为 `连接失败: <text>`）并输出新提示符；`local_return` 会重置行编辑状态、滚动位置与选区。
-- 尺寸与主题：`pane_resize_now` 同时调用 `term_resize(local_term, rows, cols)`；外观切换/DPI 变化时 `pane_apply_metrics` 对 `local_term` 调用 `term_apply_theme`；`pane_destroy` 释放 `local_term`。
+- 尺寸与主题：`pane_resize_now` 同时调用 `term_resize(local_term, rows, cols)`；外观切换/DPI 变化时 `pane_apply_metrics` 按 `pane_theme(p)` 对 `local_term` 调用 `term_apply_theme_of`；`pane_destroy` 释放 `local_term`。
 
 ---
 
@@ -496,8 +505,8 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 | 文件 | 路径 | 内容 |
 | --- | --- | --- |
-| `sessions.json` | `%APPDATA%\PlexShell\`（可用 `PLEXSHELL_DATA_DIR` 覆盖整个目录） | `version` + `profiles[]`（含 `password_enc`/`passphrase_enc`，仅在对应 `remember_*` 为真时写入非空值） |
-| `settings.json` | 同上 | `version`、`last_profile`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select`、`font_size`、`font_family`、`color_scheme`、`cursor_style`、`log_dir` |
+| `sessions.json` | `%APPDATA%\PlexShell\`（可用 `PLEXSHELL_DATA_DIR` 覆盖整个目录） | `version` + `profiles[]`（含 `password_enc`/`passphrase_enc`，仅在对应 `remember_*` 为真时写入非空值；以及每个会话的外观 `color_scheme`/`font_family`/`font_size`/`cursor_style`） |
+| `settings.json` | 同上 | `version`、`last_profile`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select`、默认外观 `font_size`/`font_family`/`color_scheme`/`cursor_style`、`log_dir` |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts`（可用 `PLEXSHELL_KNOWN_HOSTS` 覆盖） | 每行 `host algo base64key`，非 22 端口 `[host]:port` |
 | 日志文件 | 默认 `%USERPROFILE%\Documents\PlexShell\Logs\`，可被全局 `log_dir` 或 Profile `log_dir` 覆盖 | `{安全化会话名}_{YYYYMMDD}_{HHMMSS}.{txt|html}`；同名冲突追加 `_1`、`_2`… |
 
@@ -569,7 +578,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 
 - 分屏仅支持二叉树嵌套，每个标签页叶子数上限 16，标签页总数上限 32，会话档案上限 256。
 - 不支持分离窗格拖动到新标签页、标签拖拽重排、窗口外拖拽。
-- 设置界面目前仅覆盖外观（配色/字体/字号/光标形状），`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select` 仍通过 `settings.json` 修改；字号也可用缩放快捷键调整。
+- 外观（配色/字体/字号/光标形状）按会话保存，全局 `工具 → 外观...` 仅作为新建会话默认值与本地 Shell 外观；`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select` 仍通过 `settings.json` 修改；字号也可用缩放快捷键调整。
 - 仅支持 `password` / `publickey`（libssh2 内存私钥，支持 `.pub` 可选） / `keyboard-interactive` 三种认证；不支持 PuTTY `.ppk` 专用格式转换、智能卡、Kerberos/GSSAPI。
 - 终端画布未做光标闪烁、未支持用户自定义配色（内置预设之外）与选中文本后按键自动清除选区等细节。
 - 键盘映射为内置固定规则，尚不支持自定义键映射或 Xshell 的 `.key` 映射文件。
@@ -584,7 +593,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 3. SSH 隧道/端口转发、跳板机、SOCKS/HTTP 代理、`ProxyCommand`。
 4. 更完整的键盘映射编辑器、Xshell 会话导入（`.xsh`/`.xcs`）。
 5. 外观打磨：标签拖拽重排与分离、窗格标题栏、同步输入、查找（Ctrl+F）、选中即复制默认项。
-6. 健壮性：自动重连、网络状态提示、日志滚动切割、崩溃恢复、高 DPI 图标资源与自定义应用图标。
+6. 健壮性：自动重连、网络状态提示、日志滚动切割、崩溃恢复、高 DPI 图标资源。
 7. 测试与交付：搭建本地 SSH 测试服务做端到端自动化（认证/PTY/滚动/日志），与 Xshell 5 截图对照清单，CI 构建脚本与发布包。
 
 ---

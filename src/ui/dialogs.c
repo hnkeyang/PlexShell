@@ -39,13 +39,106 @@ static void trim_inplace(char *s) {
     while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n')) s[--n] = 0;
 }
 
+/* ---------------- font combo helpers ---------------- */
+
+typedef struct {
+    HWND combo;
+} FontEnumCtx;
+
+static int CALLBACK appearance_enum_font(const LOGFONTW *lf, const TEXTMETRICW *tm, DWORD type, LPARAM lp) {
+    (void)tm;
+    (void)type;
+    if (!lf || !lf->lfFaceName[0] || lf->lfFaceName[0] == L'@') return 1;
+    FontEnumCtx *ctx = (FontEnumCtx *)lp;
+    if (SendMessageW(ctx->combo, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)lf->lfFaceName) == CB_ERR) {
+        SendMessageW(ctx->combo, CB_ADDSTRING, 0, (LPARAM)lf->lfFaceName);
+    }
+    return 1;
+}
+
+static void appearance_add_font_item(HWND combo, const wchar_t *name) {
+    if (!name || !name[0]) return;
+    if (SendMessageW(combo, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)name) == CB_ERR) {
+        SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)name);
+    }
+}
+
+static void appearance_select_text(HWND combo, const wchar_t *text) {
+    LRESULT idx = SendMessageW(combo, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)text);
+    if (idx == CB_ERR) idx = 0;
+    SendMessageW(combo, CB_SETCURSEL, (WPARAM)idx, 0);
+}
+
+static void fill_font_combo(HWND dlg, HWND combo, const char *cur_family) {
+    HDC dc = GetDC(dlg);
+    if (dc) {
+        LOGFONTW lf;
+        memset(&lf, 0, sizeof lf);
+        lf.lfCharSet = DEFAULT_CHARSET;
+        lf.lfPitchAndFamily = FIXED_PITCH;
+        FontEnumCtx ctx;
+        ctx.combo = combo;
+        EnumFontFamiliesExW(dc, &lf, appearance_enum_font, (LPARAM)&ctx, 0);
+        ReleaseDC(dlg, dc);
+    }
+    const char *fam = cur_family && cur_family[0] ? cur_family : "Consolas";
+    wchar_t *curw = utf8_to_wide(fam);
+    appearance_add_font_item(combo, curw);
+    appearance_add_font_item(combo, L"Consolas");
+    appearance_add_font_item(combo, L"Cascadia Mono");
+    appearance_select_text(combo, curw);
+    free(curw);
+}
+
+static void fill_size_combo(HWND combo, int cur_size) {
+    if (cur_size < 8) cur_size = 8;
+    if (cur_size > 28) cur_size = 28;
+    int size_sel = 0;
+    for (int s = 8; s <= 28; s++) {
+        wchar_t num[8];
+        _snwprintf(num, 8, L"%d", s);
+        num[7] = 0;
+        LRESULT idx = SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)num);
+        SendMessageW(combo, CB_SETITEMDATA, (WPARAM)idx, (LPARAM)s);
+        if (s == cur_size) size_sel = s - 8;
+    }
+    SendMessageW(combo, CB_SETCURSEL, (WPARAM)size_sel, 0);
+}
+
+static int read_size_combo(HWND combo) {
+    int sz = (int)SendMessageW(combo, CB_GETCURSEL, 0, 0);
+    int val = sz >= 0 ? (int)SendMessageW(combo, CB_GETITEMDATA, (WPARAM)sz, 0) : 12;
+    if (val < 8 || val > 28) val = 12;
+    return val;
+}
+
+static void fill_cursor_combo(HWND combo, int cursor_style) {
+    SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)L"块状");
+    SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)L"下划线");
+    SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)L"竖线");
+    if (cursor_style < 0 || cursor_style > 2) cursor_style = 0;
+    SendMessageW(combo, CB_SETCURSEL, (WPARAM)cursor_style, 0);
+}
+
+static void fill_scheme_combo(HWND combo, const char *scheme_id) {
+    int count = 0;
+    const PlexTheme *presets = plex_theme_presets(&count);
+    for (int i = 0; i < count; i++) {
+        SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)(presets[i].name ? presets[i].name : L""));
+    }
+    int si = plex_theme_find(scheme_id);
+    if (si < 0) si = 0;
+    SendMessageW(combo, CB_SETCURSEL, (WPARAM)si, 0);
+}
+
 /* ---------------- session properties dialog ---------------- */
 
-#define SESSION_PAGE_COUNT 4
+#define SESSION_PAGE_COUNT 5
 #define SESSION_PAGE_CONN  0
 #define SESSION_PAGE_AUTH  1
 #define SESSION_PAGE_TERM  2
-#define SESSION_PAGE_LOG   3
+#define SESSION_PAGE_APPEAR 3
+#define SESSION_PAGE_LOG   4
 
 #define SESSION_RIGHT_X 120
 #define SESSION_RIGHT_Y 8
@@ -174,7 +267,7 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                         SESSION_RIGHT_X + SESSION_RIGHT_W, SESSION_RIGHT_Y + SESSION_RIGHT_H };
             MapDialogRect(dlg, &pr);
             static const int page_res[SESSION_PAGE_COUNT] = {
-                IDD_PAGE_CONN, IDD_PAGE_AUTH, IDD_PAGE_TERM, IDD_PAGE_LOG
+                IDD_PAGE_CONN, IDD_PAGE_AUTH, IDD_PAGE_TERM, IDD_PAGE_APPEAR, IDD_PAGE_LOG
             };
             for (int i = 0; i < SESSION_PAGE_COUNT; i++) {
                 d->pages[i] = CreateDialogParamW(g_app.inst, MAKEINTRESOURCEW(page_res[i]),
@@ -238,10 +331,17 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
 
             session_update_auth_controls(dlg, am);
 
+            fill_scheme_combo(session_ctl(dlg, IDC_SESS_SCHEME),
+                              d->p.color_scheme[0] ? d->p.color_scheme : "classic");
+            fill_font_combo(dlg, session_ctl(dlg, IDC_SESS_FONT), d->p.font_family);
+            fill_size_combo(session_ctl(dlg, IDC_SESS_SIZE), d->p.font_size > 0 ? d->p.font_size : 12);
+            fill_cursor_combo(session_ctl(dlg, IDC_SESS_CURSOR), d->p.cursor_style);
+
             HWND tree = GetDlgItem(dlg, IDC_CAT_TREE);
             HTREEITEM hConn = session_tree_add(tree, NULL, L"连接", SESSION_PAGE_CONN);
             session_tree_add(tree, hConn, L"用户身份验证", SESSION_PAGE_AUTH);
             session_tree_add(tree, NULL, L"终端", SESSION_PAGE_TERM);
+            session_tree_add(tree, NULL, L"外观", SESSION_PAGE_APPEAR);
             session_tree_add(tree, NULL, L"日志记录", SESSION_PAGE_LOG);
             SendMessageW(tree, TVM_EXPAND, TVE_EXPAND, (LPARAM)hConn);
             SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, (LPARAM)hConn);
@@ -312,6 +412,25 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 session_get_text(dlg, IDC_LOGDIR, np.log_dir, sizeof np.log_dir);
                 trim_inplace(np.log_dir);
 
+                {
+                    int scount = 0;
+                    const PlexTheme *presets = plex_theme_presets(&scount);
+                    int si = (int)SendMessageW(session_ctl(dlg, IDC_SESS_SCHEME), CB_GETCURSEL, 0, 0);
+                    if (si < 0 || si >= scount) si = 0;
+                    str_copy(np.color_scheme, sizeof np.color_scheme, presets[si].id);
+                    HWND fh = session_ctl(dlg, IDC_SESS_FONT);
+                    wchar_t fam[64] = L"";
+                    int fi = (int)SendMessageW(fh, CB_GETCURSEL, 0, 0);
+                    if (fi >= 0) SendMessageW(fh, CB_GETLBTEXT, (WPARAM)fi, (LPARAM)fam);
+                    fam[63] = 0;
+                    char *fu = wide_to_utf8(fam);
+                    str_copy(np.font_family, sizeof np.font_family, fu && fu[0] ? fu : "Consolas");
+                    free(fu);
+                    np.font_size = read_size_combo(session_ctl(dlg, IDC_SESS_SIZE));
+                    int ci = (int)SendMessageW(session_ctl(dlg, IDC_SESS_CURSOR), CB_GETCURSEL, 0, 0);
+                    np.cursor_style = (ci < 0 || ci > 2) ? 0 : ci;
+                }
+
                 StrBuf err;
                 sb_init(&err);
                 if (!np.name[0]) sb_append_str(&err, "会话名称不能为空。");
@@ -348,6 +467,7 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                     if (saved) {
                         App_SaveConfig();
                         App_PanelRebuild();
+                        App_OnProfileUpdated(&np);
                         if (d->index < 0) g_app.panel_selected = g_app.cfg->profile_count - 1;
                         App_RefreshChrome();
                         EndDialog(dlg, 1);
@@ -382,6 +502,12 @@ void dialogs_show_session(HWND parent, int profile_index) {
         profile_get_passphrase(&d->p, d->passphrase, sizeof d->passphrase);
     } else {
         profile_init_defaults(&d->p);
+        if (g_app.cfg) {
+            str_copy(d->p.color_scheme, sizeof d->p.color_scheme, g_app.cfg->color_scheme);
+            str_copy(d->p.font_family, sizeof d->p.font_family, g_app.cfg->font_family);
+            d->p.font_size = g_app.cfg->font_size;
+            d->p.cursor_style = g_app.cfg->cursor_style;
+        }
         d->index = -1;
     }
     INT_PTR r = DialogBoxParamW(g_app.inst, MAKEINTRESOURCEW(IDD_SESSION), parent, session_proc, (LPARAM)d);
@@ -433,6 +559,12 @@ static INT_PTR CALLBACK quick_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             if (id == IDOK) {
                 Profile np;
                 profile_init_defaults(&np);
+                if (g_app.cfg) {
+                    str_copy(np.color_scheme, sizeof np.color_scheme, g_app.cfg->color_scheme);
+                    str_copy(np.font_family, sizeof np.font_family, g_app.cfg->font_family);
+                    np.font_size = g_app.cfg->font_size;
+                    np.cursor_style = g_app.cfg->cursor_style;
+                }
                 get_utf8_text(dlg, IDC_Q_HOST, np.host, sizeof np.host);
                 get_utf8_text(dlg, IDC_Q_USER, np.username, sizeof np.username);
                 BOOL ok = FALSE;
@@ -574,34 +706,6 @@ typedef struct {
     int font_size;
     int cursor_style;
 } AppearanceDlg;
-
-typedef struct {
-    HWND combo;
-} FontEnumCtx;
-
-static int CALLBACK appearance_enum_font(const LOGFONTW *lf, const TEXTMETRICW *tm, DWORD type, LPARAM lp) {
-    (void)tm;
-    (void)type;
-    if (!lf || !lf->lfFaceName[0] || lf->lfFaceName[0] == L'@') return 1;
-    FontEnumCtx *ctx = (FontEnumCtx *)lp;
-    if (SendMessageW(ctx->combo, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)lf->lfFaceName) == CB_ERR) {
-        SendMessageW(ctx->combo, CB_ADDSTRING, 0, (LPARAM)lf->lfFaceName);
-    }
-    return 1;
-}
-
-static void appearance_add_font_item(HWND combo, const wchar_t *name) {
-    if (!name || !name[0]) return;
-    if (SendMessageW(combo, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)name) == CB_ERR) {
-        SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)name);
-    }
-}
-
-static void appearance_select_text(HWND combo, const wchar_t *text) {
-    LRESULT idx = SendMessageW(combo, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)text);
-    if (idx == CB_ERR) idx = 0;
-    SendMessageW(combo, CB_SETCURSEL, (WPARAM)idx, 0);
-}
 
 static void appearance_read(HWND dlg, AppearanceDlg *d) {
     int si = (int)SendDlgItemMessageW(dlg, IDC_APP_SCHEME, CB_GETCURSEL, 0, 0);

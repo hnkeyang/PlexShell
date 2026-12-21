@@ -13,14 +13,14 @@
 
 - **连接管理**
   - 会话管理器：按文件夹分组展示会话，支持新建、编辑、复制、删除、右键菜单与双击连接
-  - 会话属性对话框采用 Xshell 5 风格的紧凑左右双栏布局：左侧类别树（连接 / 用户身份验证 / 终端 / 日志记录），右侧为对应分组设置页；“连接”页包含“常规”分组（名称、协议、主机、端口号带微调按钮、说明），新建时不填写文件夹，新建时标题为“新建会话属性”并自动填入唯一默认名称
+  - 会话属性对话框采用 Xshell 5 风格的紧凑左右双栏布局：左侧类别树（连接 / 用户身份验证 / 终端 / 外观 / 日志记录），右侧为对应分组设置页；“连接”页包含“常规”分组（名称、协议、主机、端口号带微调按钮、说明），新建时不填写文件夹，新建时标题为“新建会话属性”并自动填入唯一默认名称
   - 快速连接：主机、端口、用户名、密码/键盘交互认证，可同时保存为会话
   - 三种认证方式：密码、公钥（`libssh2_userauth_publickey_frommemory`，支持 `.pub` 与口令）、键盘交互
   - 主机密钥校验：`known_hosts`（`SHA256:<base64>` 指纹），未知主机弹窗确认，密钥不匹配直接拒绝
   - 密码与私钥口令使用 Windows DPAPI 加密保存，不落明文
 - **多标签页**：标签栏切换、关闭、`+` 新建、溢出滚动、双击空白新建；标签标题始终按“序号 会话名”显示（不随远端 shell 标题变化）
 - **本地 Shell**：新建的空标签、断开连接或远端退出后自动进入本地命令行（提示符 `[c:\~]$`），支持 `list` 查看保存的会话、`ssh <host> [port]` 直接连接（如 `ssh 192.168.23.6 61555`，此时标签标题为 `IP:port`）、`open`、`clear`、`help`、`exit` 等命令；命令行支持行内编辑、历史记录与粘贴
-- **外观配置**：`工具 → 外观...` 可配置配色方案（默认深色、Campbell、Solarized Dark/Light、One Dark、Dracula、亮色）、终端字体、字体大小与光标形状，支持即时预览并保存到 `settings.json`
+- **外观配置**：配色方案（默认深色、Campbell、Solarized Dark/Light、One Dark、Dracula、亮色）、终端字体、字体大小与光标形状按**每个会话**独立配置，保存在 `sessions.json` 的会话属性中（会话属性对话框 → `外观` 页）；同一窗口内的不同会话/分屏窗格可各自使用不同配色、字体与字号。`工具 → 外观...` 用于调整全局默认外观（新建会话沿用、本地 Shell 使用），保存到 `settings.json`
 - **分屏**：左右/上下分屏（二叉树嵌套，最多 16 个窗格），拖动分隔条调整比例、双击居中，关闭窗格
 - **复制粘贴**：鼠标选区（单击清除、拖动、双击选词、三击选行、边缘自动滚动）、`Ctrl+Insert` / `Shift+Insert` / `Ctrl+C` / `Ctrl+V` / `Ctrl+A`、多行粘贴确认、bracketed paste、右键菜单
 - **日志记录**：TXT 与 HTML（带 SGR 颜色、时间戳）两种格式，支持连接后自动记录与工具栏/菜单手动启停
@@ -148,11 +148,11 @@ cmake --build build
 
 | 文件 | 路径 | 说明 |
 | --- | --- | --- |
-| `sessions.json` | `%APPDATA%\PlexShell\` | 会话列表，密码/口令字段为 DPAPI 加密后的 Base64 |
-| `settings.json` | `%APPDATA%\PlexShell\` | 全局设置（滚动缓冲行数、多行粘贴确认、选中即复制、字体/字号、配色方案、光标形状、默认日志目录等） |
+| `sessions.json` | `%APPDATA%\PlexShell\` | 会话列表（含每个会话的外观：`color_scheme`、`font_family`、`font_size`、`cursor_style`），密码/口令字段为 DPAPI 加密后的 Base64 |
+| `settings.json` | `%APPDATA%\PlexShell\` | 全局设置（滚动缓冲行数、多行粘贴确认、选中即复制、默认日志目录，以及新建会话/本地 Shell 使用的默认外观） |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts` | 主机密钥记录，格式 `host[:port] algo base64key` |
 
-`settings.json` 常用字段：
+`settings.json` 常用字段（其中外观四项为默认外观，新会话创建时复制到会话配置；各会话自身的值存于 `sessions.json`）：
 
 ```json
 {
@@ -188,7 +188,8 @@ src/
     chrome.c        工具栏、标签栏、会话管理器、状态栏、TabView、分隔条
     render.c        Direct2D/DirectWrite 终端渲染
     dialogs.c       会话属性/快速连接/外观/提示框/文件选择对话框
-    resources.rc    对话框资源与清单
+    resources.rc    对话框资源、应用图标与清单
+    plexshell.ico   应用图标（16–256 px 多尺寸 ICO）
 tests/test_main.c   单元测试（84 项检查）
 docs/design.md      详细设计文档
 ```
