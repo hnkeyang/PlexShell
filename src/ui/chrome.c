@@ -117,7 +117,12 @@ static int g_tb_hover = -1;
 static bool g_tb_tracking = false;
 
 int chrome_toolbar_height(void) {
-    return g_app.show_toolbar ? MulDiv(40, g_app.dpi, 96) : 0;
+    return g_app.show_toolbar ? MulDiv(20, g_app.dpi, 96) : 0;
+}
+
+static int toolbar_icon_size(void) {
+    int s = MulDiv(16, g_app.dpi, 96);
+    return s < 12 ? 12 : s;
 }
 
 static bool toolbar_enabled(int id) {
@@ -140,15 +145,16 @@ static void toolbar_calc(HWND hwnd) {
     HFONT old;
     select_ui_font(dc, false, &old);
     int x = 4;
+    int isz = toolbar_icon_size();
     for (int i = 0; i < TB_COUNT; i++) {
-        if (g_tb_items[i].sep_before) x += 9;
+        if (g_tb_items[i].sep_before) x += 8;
         SIZE sz;
         GetTextExtentPoint32W(dc, g_tb_items[i].label, (int)wcslen(g_tb_items[i].label), &sz);
-        int w = 6 + 24 + 5 + sz.cx + 8;
+        int w = 5 + isz + 4 + sz.cx + 6;
         g_tb_rc[i].left = x;
-        g_tb_rc[i].top = 4;
+        g_tb_rc[i].top = 2;
         g_tb_rc[i].right = x + w;
-        g_tb_rc[i].bottom = chrome_toolbar_height() - 4;
+        g_tb_rc[i].bottom = chrome_toolbar_height() - 2;
         x += w;
     }
     SelectObject(dc, old);
@@ -249,6 +255,29 @@ static void draw_tool_icon(HDC dc, int id, int x, int y, bool disabled) {
     (void)id;
 }
 
+static void draw_tool_icon_scaled(HDC dc, int id, int x, int y, int size, bool disabled, COLORREF bg) {
+    if (size >= 24) {
+        draw_tool_icon(dc, id, x, y, disabled);
+        return;
+    }
+    HDC mem = CreateCompatibleDC(dc);
+    HBITMAP bmp = CreateCompatibleBitmap(dc, 24, 24);
+    HGDIOBJ old = SelectObject(mem, bmp);
+    HBRUSH br = CreateSolidBrush(bg);
+    RECT r = {0, 0, 24, 24};
+    FillRect(mem, &r, br);
+    DeleteObject(br);
+    draw_tool_icon(mem, id, 0, 0, disabled);
+    int oldMode = SetStretchBltMode(dc, HALFTONE);
+    POINT oldOrg;
+    SetBrushOrgEx(dc, 0, 0, &oldOrg);
+    StretchBlt(dc, x, y, size, size, mem, 0, 0, 24, 24, SRCCOPY);
+    SetStretchBltMode(dc, oldMode);
+    SelectObject(mem, old);
+    DeleteObject(bmp);
+    DeleteDC(mem);
+}
+
 static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_SIZE:
@@ -271,25 +300,30 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             DeleteObject(bg);
             fill_col(dc, 0, 0, w, 1, RGB(255, 255, 255));
             fill_col(dc, 0, h - 1, w, 1, CLR_BORDER);
+            int isz = toolbar_icon_size();
+            int sy = MulDiv(4, g_app.dpi, 96);
             for (int i = 0; i < TB_COUNT; i++) {
                 if (g_tb_items[i].sep_before) {
-                    int sx = g_tb_rc[i].left - 5;
-                    line_col(dc, sx, 7, sx, h - 7, RGB(190, 190, 190), 1);
-                    line_col(dc, sx + 1, 7, sx + 1, h - 7, RGB(255, 255, 255), 1);
+                    int sx = g_tb_rc[i].left - 4;
+                    line_col(dc, sx, sy, sx, h - sy, RGB(190, 190, 190), 1);
+                    line_col(dc, sx + 1, sy, sx + 1, h - sy, RGB(255, 255, 255), 1);
                 }
                 RECT r = g_tb_rc[i];
                 bool en = toolbar_enabled(g_tb_items[i].id);
                 bool checked = false;
                 if (g_tb_items[i].id == IDM_VIEW_PANEL) checked = g_app.show_panel;
+                COLORREF icon_bg = CLR_TOOLBAR_BG;
                 if (g_tb_hover == i && en) {
-                    fill_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, en ? CLR_HOVER_BG : CLR_TOOLBAR_BG);
+                    icon_bg = en ? CLR_HOVER_BG : CLR_TOOLBAR_BG;
+                    fill_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, icon_bg);
                     frame_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, CLR_HOVER_BORDER, 1);
                 } else if (checked) {
-                    fill_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, RGB(226, 236, 248));
+                    icon_bg = RGB(226, 236, 248);
+                    fill_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, icon_bg);
                     frame_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, RGB(180, 200, 225), 1);
                 }
-                draw_tool_icon(dc, g_tb_items[i].id, r.left + 6, r.top + (r.bottom - r.top - 24) / 2, !en);
-                RECT tr = {r.left + 6 + 24 + 4, r.top, r.right - 6, r.bottom};
+                draw_tool_icon_scaled(dc, g_tb_items[i].id, r.left + 5, r.top + (r.bottom - r.top - isz) / 2, isz, !en, icon_bg);
+                RECT tr = {r.left + 5 + isz + 4, r.top, r.right - 5, r.bottom};
                 draw_text_rect(dc, g_tb_items[i].label, tr, en ? CLR_TEXT : CLR_TEXT_DIS,
                                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS, false);
             }
