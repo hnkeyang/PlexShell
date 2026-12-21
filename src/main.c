@@ -369,7 +369,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     g_app.cfg = xcalloc(1, sizeof(Config));
     config_load(g_app.cfg);
     plex_theme_set(g_app.cfg->color_scheme);
-    g_app.show_panel = true;
+    g_app.show_panel = false;
     g_app.show_toolbar = true;
     g_app.show_tabbar = true;
     g_app.show_statusbar = true;

@@ -475,6 +475,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 ### 9.7 会话管理器面板
 
+- 启动时默认隐藏（`g_app.show_panel = false`），可通过 查看 菜单或工具栏“会话管理器”按钮显示；隐藏时 `chrome_panel_width()` 返回 0，终端区域占满左侧空间。
 - `App_PanelRebuild` 按 `cfg->profiles` 顺序收集文件夹（空串归入同一分组），生成 `PanelRow[]`：文件夹头行 + 会话行；选中索引 `panel_selected` 指向 profile 索引。
 - 交互：单击选中并刷新；双击连接（`chrome_panel_click_profile` → `App_ConnectInActivePaneOrNewTab(..., true)` 或新建标签）；右键菜单（连接/编辑/复制/删除）；底部按钮：新建（`IDM_FILE_NEW_SESSION`）、编辑（当前选中）、复制（内部 2000）、删除（内部 2001，带确认）。
 - 空状态绘制提示“暂无会话 / 点击下方‘新建’创建 SSH 会话”。
