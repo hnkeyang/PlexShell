@@ -454,6 +454,79 @@ void App_OnProfileUpdated(const Profile *np) {
     App_RefreshChrome();
 }
 
+/* ---------------- links bar ---------------- */
+
+static bool link_folder_is_links(const char *folder) {
+    return folder && str_ieq(folder, "Links");
+}
+
+void App_AddActiveSessionToLinks(void) {
+    Config *cfg = g_app.cfg;
+    Pane *p = App_ActivePane();
+    if (!cfg || !p || !p->has_profile) {
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+    int idx = p->profile.id[0] ? config_find_profile_by_id(cfg, p->profile.id) : -1;
+    if (idx < 0) {
+        if (cfg->profile_count >= PLEX_MAX_PROFILES) {
+            MessageBeep(MB_ICONWARNING);
+            return;
+        }
+        Profile np = p->profile;
+        if (!np.name[0]) str_copy(np.name, sizeof np.name, np.host[0] ? np.host : "会话");
+        if (config_find_profile_by_name(cfg, np.name) >= 0) {
+            char base[96];
+            str_copy(base, sizeof base, np.name);
+            for (int n = 2; n < 1000; n++) {
+                snprintf(np.name, sizeof np.name, "%.90s (%d)", base, n);
+                if (config_find_profile_by_name(cfg, np.name) < 0) break;
+            }
+        }
+        str_copy(np.folder, sizeof np.folder, "Links");
+        np.id[0] = 0;
+        StrBuf err;
+        sb_init(&err);
+        bool added = profile_add(cfg, &np, &err);
+        sb_free(&err);
+        if (!added) {
+            MessageBeep(MB_ICONWARNING);
+            return;
+        }
+        str_copy(p->profile.id, sizeof p->profile.id, np.id);
+        str_copy(p->profile.folder, sizeof p->profile.folder, "Links");
+        str_copy(p->profile.name, sizeof p->profile.name, np.name);
+    } else {
+        if (link_folder_is_links(cfg->profiles[idx].folder)) return;
+        str_copy(cfg->profiles[idx].folder, sizeof cfg->profiles[idx].folder, "Links");
+        str_copy(p->profile.folder, sizeof p->profile.folder, "Links");
+    }
+    App_SaveConfig();
+    App_PanelRebuild();
+    App_RefreshChrome();
+}
+
+void App_MoveLinkSession(int from_pos, int to_pos) {
+    Config *cfg = g_app.cfg;
+    if (!cfg) return;
+    int slots[PLEX_MAX_PROFILES];
+    int n = 0;
+    for (int i = 0; i < cfg->profile_count; i++) {
+        if (link_folder_is_links(cfg->profiles[i].folder)) slots[n++] = i;
+    }
+    if (from_pos < 0 || from_pos >= n || to_pos < 0 || to_pos >= n || from_pos == to_pos) return;
+    Profile saved = cfg->profiles[slots[from_pos]];
+    if (from_pos < to_pos) {
+        for (int i = from_pos; i < to_pos; i++) cfg->profiles[slots[i]] = cfg->profiles[slots[i + 1]];
+    } else {
+        for (int i = from_pos; i > to_pos; i--) cfg->profiles[slots[i]] = cfg->profiles[slots[i - 1]];
+    }
+    cfg->profiles[slots[to_pos]] = saved;
+    App_SaveConfig();
+    App_PanelRebuild();
+    App_RefreshChrome();
+}
+
 /* ---------------- tabs / focus ---------------- */
 
 void App_OnPaneFocused(Pane *p) {

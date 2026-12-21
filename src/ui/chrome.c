@@ -1,6 +1,7 @@
 #include "ui/app.h"
 #include "core/util.h"
 
+#include <commctrl.h>
 #include <shellapi.h>
 #include <windowsx.h>
 #include <stdio.h>
@@ -22,6 +23,7 @@
 #define CLR_SELECTION RGB(204, 228, 247)
 
 static const wchar_t *TOOLBAR_CLASS = L"PlexToolbar";
+static const wchar_t *LINKBAR_CLASS = L"PlexLinkBar";
 static const wchar_t *TABBAR_CLASS = L"PlexTabBar";
 static const wchar_t *PANEL_CLASS = L"PlexPanel";
 static const wchar_t *STATUS_CLASS = L"PlexStatusBar";
@@ -643,6 +645,356 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 }
 
+/* ---------------- Links bar ---------------- */
+
+typedef struct {
+    int count;
+    int profile[PLEX_MAX_PROFILES];
+    RECT rc[PLEX_MAX_PROFILES];
+    RECT add_rc;
+} LinkBarGeom;
+
+static LinkBarGeom g_linkgeom;
+static int g_link_hover = -1;
+static bool g_link_hover_add = false;
+static bool g_link_tracking = false;
+static int g_link_drag = -1;
+static bool g_link_dragging = false;
+static int g_link_drop = -1;
+static int g_link_down_x = 0;
+static HWND g_link_tip = NULL;
+
+int chrome_linkbar_height(void) {
+    return MulDiv(28, g_app.dpi, 96);
+}
+
+static void linkbar_update_tip(HWND hwnd) {
+    if (!g_link_tip) return;
+    TOOLINFOW ti;
+    memset(&ti, 0, sizeof ti);
+    ti.cbSize = sizeof ti;
+    ti.hwnd = hwnd;
+    ti.uId = 1;
+    ti.rect = g_linkgeom.add_rc;
+    SendMessageW(g_link_tip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
+}
+
+static void linkbar_calc(HWND hwnd) {
+    memset(&g_linkgeom, 0, sizeof g_linkgeom);
+    RECT crc;
+    GetClientRect(hwnd, &crc);
+    int ch = crc.bottom - crc.top;
+    int dpi = g_app.dpi;
+    int add_w = MulDiv(30, dpi, 96);
+    SetRect(&g_linkgeom.add_rc, 0, 0, add_w, ch);
+    linkbar_update_tip(hwnd);
+    Config *cfg = g_app.cfg;
+    if (!cfg) return;
+    HDC dc = GetDC(hwnd);
+    HFONT old;
+    select_ui_font(dc, false, &old);
+    int x = add_w + MulDiv(6, dpi, 96);
+    for (int i = 0; i < cfg->profile_count && g_linkgeom.count < PLEX_MAX_PROFILES; i++) {
+        if (!str_ieq(cfg->profiles[i].folder, "Links")) continue;
+        const char *nm = cfg->profiles[i].name[0] ? cfg->profiles[i].name : "会话";
+        wchar_t *wn = utf8_to_wide(nm);
+        SIZE sz;
+        sz.cx = 0;
+        if (wn) GetTextExtentPoint32W(dc, wn, (int)wcslen(wn), &sz);
+        free(wn);
+        int tw = sz.cx;
+        if (tw < MulDiv(24, dpi, 96)) tw = MulDiv(24, dpi, 96);
+        if (tw > MulDiv(200, dpi, 96)) tw = MulDiv(200, dpi, 96);
+        int iw = MulDiv(11, dpi, 96) + MulDiv(5, dpi, 96) + tw + MulDiv(14, dpi, 96);
+        int pos = g_linkgeom.count++;
+        g_linkgeom.profile[pos] = i;
+        SetRect(&g_linkgeom.rc[pos], x, MulDiv(2, dpi, 96), x + iw, ch - MulDiv(2, dpi, 96));
+        x += iw + MulDiv(2, dpi, 96);
+    }
+    SelectObject(dc, old);
+    ReleaseDC(hwnd, dc);
+}
+
+static int linkbar_hit(int x, int y) {
+    POINT pt = {x, y};
+    for (int i = 0; i < g_linkgeom.count; i++) {
+        if (PtInRect(&g_linkgeom.rc[i], pt)) return i;
+    }
+    return -1;
+}
+
+static int linkbar_drop_at(int x) {
+    for (int i = 0; i < g_linkgeom.count; i++) {
+        int center = (g_linkgeom.rc[i].left + g_linkgeom.rc[i].right) / 2;
+        if (x < center) return i;
+    }
+    return g_linkgeom.count;
+}
+
+static void linkbar_draw_bookmark(HDC dc, int x, int y, int dpi, COLORREF col) {
+    int w = MulDiv(11, dpi, 96);
+    int h = MulDiv(14, dpi, 96);
+    if (w < 8) w = 8;
+    if (h < 10) h = 10;
+    int notch = h * 4 / 10;
+    int penw = MulDiv(2, dpi, 96);
+    if (penw < 1) penw = 1;
+    POINT pts[5] = {
+        {x, y},
+        {x + w - 1, y},
+        {x + w - 1, y + h - 1},
+        {x + w / 2, y + h - 1 - notch},
+        {x, y + h - 1}
+    };
+    HPEN pen = CreatePen(PS_SOLID, penw, col);
+    HGDIOBJ op = SelectObject(dc, pen);
+    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Polygon(dc, pts, 5);
+    SelectObject(dc, ob);
+    SelectObject(dc, op);
+    DeleteObject(pen);
+}
+
+/* Xshell-style "add to links bar" icon: a small page/window frame with a right arrow. */
+static void linkbar_draw_add_icon(HDC dc, RECT ar, COLORREF col, int dpi) {
+    int cx = (ar.left + ar.right) / 2;
+    int cy = (ar.top + ar.bottom) / 2;
+    int box_w = MulDiv(10, dpi, 96);
+    int box_h = MulDiv(12, dpi, 96);
+    int th = MulDiv(2, dpi, 96);
+    if (box_w < 7) box_w = 7;
+    if (box_h < 9) box_h = 9;
+    if (th < 1) th = 1;
+    int x0 = cx - MulDiv(8, dpi, 96);
+    if (x0 < ar.left + 2) x0 = ar.left + 2;
+    int y0 = cy - box_h / 2;
+    /* Frame open at the lower-right where the arrow emerges. */
+    fill_col(dc, x0, y0, box_w, th, col);
+    fill_col(dc, x0, y0, th, box_h, col);
+    fill_col(dc, x0 + box_w - th, y0, th, box_h / 2, col);
+    fill_col(dc, x0, y0 + box_h - th, box_w / 2, th, col);
+    /* Chunky solid right-pointing arrow overlapping the frame's lower-right. */
+    int ax = x0 + box_w - th;
+    int ay = y0 + box_h * 13 / 24;
+    int shaft_h = MulDiv(3, dpi, 96);
+    if (shaft_h < 2) shaft_h = 2;
+    int arrow_len = MulDiv(5, dpi, 96);
+    if (arrow_len < 4) arrow_len = 4;
+    int head_w = MulDiv(4, dpi, 96);
+    if (head_w < 3) head_w = 3;
+    int head_h = MulDiv(8, dpi, 96);
+    if (head_h < 6) head_h = 6;
+    fill_col(dc, ax, ay - shaft_h / 2, arrow_len, shaft_h, col);
+    POINT tri[3];
+    tri[0].x = ax + arrow_len - 1;
+    tri[0].y = ay - head_h / 2;
+    tri[1].x = ax + arrow_len + head_w;
+    tri[1].y = ay;
+    tri[2].x = ax + arrow_len - 1;
+    tri[2].y = ay + head_h / 2;
+    HBRUSH br = CreateSolidBrush(col);
+    HGDIOBJ ob = SelectObject(dc, br);
+    HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+    Polygon(dc, tri, 3);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(br);
+}
+
+static LRESULT CALLBACK linkbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_CREATE: {
+            g_link_tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+                                         WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                                         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                                         hwnd, NULL, g_app.inst, NULL);
+            if (g_link_tip) {
+                TOOLINFOW ti;
+                memset(&ti, 0, sizeof ti);
+                ti.cbSize = sizeof ti;
+                ti.uFlags = TTF_SUBCLASS;
+                ti.hwnd = hwnd;
+                ti.uId = 1;
+                ti.lpszText = L"添加到链接栏";
+                GetClientRect(hwnd, &ti.rect);
+                ti.rect.right = MulDiv(30, g_app.dpi, 96);
+                SendMessageW(g_link_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+                SendMessageW(g_link_tip, TTM_SETDELAYTIME, TTDT_INITIAL, MAKELPARAM(300, 0));
+            }
+            return 0;
+        }
+        case WM_DESTROY:
+            if (g_link_tip) {
+                if (IsWindow(g_link_tip)) DestroyWindow(g_link_tip);
+                g_link_tip = NULL;
+            }
+            return 0;
+        case WM_SIZE:
+            linkbar_calc(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HBITMAP bmp;
+            HGDIOBJ old;
+            int w, h;
+            HDC dc = begin_buffer(hwnd, &ps, &bmp, &old, &w, &h);
+            linkbar_calc(hwnd);
+            fill_col(dc, 0, 0, w, h, CLR_TOOLBAR_BG);
+            fill_col(dc, 0, h - 1, w, 1, CLR_BORDER);
+            int dpi = g_app.dpi;
+            Pane *ap = App_ActivePane();
+            bool can_add = ap && ap->has_profile;
+            RECT ar = g_linkgeom.add_rc;
+            if (g_link_hover_add && can_add) {
+                int bx = ar.left + MulDiv(3, dpi, 96);
+                int by = ar.top + MulDiv(3, dpi, 96);
+                int bw = ar.right - ar.left - MulDiv(6, dpi, 96);
+                int bh = ar.bottom - ar.top - MulDiv(6, dpi, 96);
+                fill_col(dc, bx, by, bw, bh, CLR_HOVER_BG);
+                frame_col(dc, bx, by, bw, bh, CLR_HOVER_BORDER, 1);
+            }
+            linkbar_draw_add_icon(dc, ar, can_add ? RGB(52, 52, 52) : RGB(170, 170, 170), dpi);
+            fill_col(dc, ar.right - 1, MulDiv(5, dpi, 96), 1, h - MulDiv(10, dpi, 96), RGB(205, 205, 205));
+            if (g_linkgeom.count == 0) {
+                RECT hr = {ar.right + MulDiv(8, dpi, 96), 0, w - MulDiv(8, dpi, 96), h};
+                draw_text_rect(dc, L"点击左侧按钮将当前会话添加到链接栏", hr, RGB(145, 145, 145),
+                               DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX, false);
+            }
+            HFONT f_old;
+            select_ui_font(dc, false, &f_old);
+            SetBkMode(dc, TRANSPARENT);
+            for (int i = 0; i < g_linkgeom.count; i++) {
+                RECT rc = g_linkgeom.rc[i];
+                bool hov = g_link_hover == i && !g_link_dragging;
+                bool src = g_link_dragging && g_link_drag == i;
+                if (hov || src) {
+                    fill_col(dc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+                             src ? RGB(206, 226, 246) : CLR_HOVER_BG);
+                    frame_col(dc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, CLR_HOVER_BORDER, 1);
+                }
+                int icon_w = MulDiv(11, dpi, 96);
+                int icon_h = MulDiv(14, dpi, 96);
+                int ix = rc.left + MulDiv(6, dpi, 96);
+                int iy = rc.top + (rc.bottom - rc.top - icon_h) / 2;
+                linkbar_draw_bookmark(dc, ix, iy, dpi, RGB(72, 72, 72));
+                RECT tr = {ix + icon_w + MulDiv(5, dpi, 96), rc.top, rc.right - MulDiv(6, dpi, 96), rc.bottom};
+                int pi = g_linkgeom.profile[i];
+                const char *nm = "会话";
+                if (g_app.cfg && pi >= 0 && pi < g_app.cfg->profile_count && g_app.cfg->profiles[pi].name[0]) {
+                    nm = g_app.cfg->profiles[pi].name;
+                }
+                wchar_t *wn = utf8_to_wide(nm);
+                SetTextColor(dc, CLR_TEXT);
+                DrawTextW(dc, wn ? wn : L"会话", -1, &tr,
+                          DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
+                free(wn);
+            }
+            if (g_link_dragging && g_link_drop >= 0) {
+                int lx;
+                if (g_link_drop < g_linkgeom.count) lx = g_linkgeom.rc[g_link_drop].left - 2;
+                else if (g_linkgeom.count > 0) lx = g_linkgeom.rc[g_linkgeom.count - 1].right + 1;
+                else lx = ar.right + 4;
+                if (lx < ar.right) lx = ar.right + 1;
+                if (lx > w - 2) lx = w - 2;
+                fill_col(dc, lx, MulDiv(4, dpi, 96), 2, h - MulDiv(8, dpi, 96), CLR_ACCENT);
+            }
+            SelectObject(dc, f_old);
+            end_buffer(hwnd, &ps, dc, bmp, old, w, h);
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (!g_link_tracking) {
+                TRACKMOUSEEVENT tme = {sizeof tme, TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&tme);
+                g_link_tracking = true;
+            }
+            int x = GET_X_LPARAM(lp);
+            int y = GET_Y_LPARAM(lp);
+            if (g_link_drag >= 0) {
+                if (!g_link_dragging && abs(x - g_link_down_x) >= MulDiv(4, g_app.dpi, 96)) g_link_dragging = true;
+                if (g_link_dragging) {
+                    int nd = linkbar_drop_at(x);
+                    if (nd != g_link_drop) g_link_drop = nd;
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+                return 0;
+            }
+            POINT pt = {x, y};
+            bool hova = PtInRect(&g_linkgeom.add_rc, pt) != 0;
+            int nh = linkbar_hit(x, y);
+            if (hova != g_link_hover_add || nh != g_link_hover) {
+                g_link_hover_add = hova;
+                g_link_hover = nh;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            g_link_tracking = false;
+            if (g_link_drag < 0) {
+                g_link_hover = -1;
+                g_link_hover_add = false;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        case WM_LBUTTONDOWN: {
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            linkbar_calc(hwnd);
+            if (PtInRect(&g_linkgeom.add_rc, pt)) {
+                App_AddActiveSessionToLinks();
+                return 0;
+            }
+            int hit = linkbar_hit(pt.x, pt.y);
+            if (hit >= 0) {
+                g_link_drag = hit;
+                g_link_dragging = false;
+                g_link_drop = hit;
+                g_link_down_x = pt.x;
+                SetCapture(hwnd);
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            if (g_link_drag >= 0) {
+                int pos = g_link_drag;
+                bool dragged = g_link_dragging;
+                int drop = g_link_drop;
+                g_link_drag = -1;
+                g_link_dragging = false;
+                g_link_drop = -1;
+                if (GetCapture() == hwnd) ReleaseCapture();
+                if (dragged) {
+                    int target = drop > pos ? drop - 1 : drop;
+                    if (target < 0) target = 0;
+                    if (target >= g_linkgeom.count) target = g_linkgeom.count - 1;
+                    if (target != pos && pos < g_linkgeom.count && target >= 0) App_MoveLinkSession(pos, target);
+                } else if (pos < g_linkgeom.count) {
+                    int pi = g_linkgeom.profile[pos];
+                    if (g_app.cfg && pi >= 0 && pi < g_app.cfg->profile_count) {
+                        App_NewTabWithProfile(&g_app.cfg->profiles[pi], true);
+                    }
+                }
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        case WM_CAPTURECHANGED:
+            if (g_link_drag >= 0) {
+                g_link_drag = -1;
+                g_link_dragging = false;
+                g_link_drop = -1;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
 /* ---------------- Session manager panel ---------------- */
 
 static RECT g_panel_btn_rc[4];
@@ -1254,6 +1606,7 @@ bool chrome_register_classes(HINSTANCE inst) {
     (void)inst;
     bool ok = true;
     ok &= register_one(TOOLBAR_CLASS, toolbar_proc, CS_HREDRAW | CS_VREDRAW, IDC_ARROW, NULL);
+    ok &= register_one(LINKBAR_CLASS, linkbar_proc, CS_HREDRAW | CS_VREDRAW, IDC_ARROW, NULL);
     ok &= register_one(TABBAR_CLASS, tabbar_proc, CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS, IDC_ARROW, NULL);
     ok &= register_one(PANEL_CLASS, panel_proc, CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS, IDC_ARROW, NULL);
     ok &= register_one(STATUS_CLASS, status_proc, CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS, IDC_ARROW, NULL);
@@ -1265,6 +1618,8 @@ bool chrome_register_classes(HINSTANCE inst) {
 void chrome_create(App *app) {
     app->toolbar = CreateWindowExW(0, TOOLBAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 100, 40, app->main,
                                    NULL, app->inst, NULL);
+    app->linkbar = CreateWindowExW(0, LINKBAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 100, 28, app->main,
+                                   NULL, app->inst, NULL);
     app->tabbar = CreateWindowExW(0, TABBAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 100, 28, app->main,
                                   NULL, app->inst, NULL);
     app->panel = CreateWindowExW(0, PANEL_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 214, 200, app->main,
@@ -1275,6 +1630,7 @@ void chrome_create(App *app) {
 
 void chrome_refresh(App *app) {
     if (app->toolbar) InvalidateRect(app->toolbar, NULL, FALSE);
+    if (app->linkbar) InvalidateRect(app->linkbar, NULL, FALSE);
     if (app->tabbar) InvalidateRect(app->tabbar, NULL, FALSE);
     if (app->panel) InvalidateRect(app->panel, NULL, FALSE);
     if (app->status) InvalidateRect(app->status, NULL, FALSE);
@@ -1285,6 +1641,7 @@ void chrome_apply_fonts(App *app) {
     (void)app;
     /* Fonts are owned by app.c; repaint everything after a DPI change. */
     if (app->toolbar) InvalidateRect(app->toolbar, NULL, FALSE);
+    if (app->linkbar) InvalidateRect(app->linkbar, NULL, FALSE);
     if (app->tabbar) InvalidateRect(app->tabbar, NULL, FALSE);
     if (app->panel) InvalidateRect(app->panel, NULL, FALSE);
     if (app->status) InvalidateRect(app->status, NULL, FALSE);
@@ -1303,6 +1660,14 @@ void chrome_layout(App *app) {
         y += th;
     } else {
         ShowWindow(app->toolbar, SW_HIDE);
+    }
+    int lh = chrome_linkbar_height();
+    if (lh) {
+        MoveWindow(app->linkbar, 0, y, w, lh, TRUE);
+        ShowWindow(app->linkbar, SW_SHOW);
+        y += lh;
+    } else {
+        ShowWindow(app->linkbar, SW_HIDE);
     }
     int tb = chrome_tabbar_height();
     if (tb) {

@@ -95,7 +95,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/ui/app.h` | UI 公共数据结构与函数声明 | `App`、`Tab`、`SplitNode`、`Pane`、`App_*` |
 | `src/ui/app.c` | 全局 `g_app`、标签/分屏树操作、焦点与标题、面板分组重建、字体/DPI/缩放、日志与重连命令 | `App_NewEmptyTab`、`App_SplitActive`、`App_CloseTab`、`App_ConnectPane`、`App_ApplyDpi` |
 | `src/ui/pane.c` | 终端窗格窗口类 `PlexPane`、本地 Shell 与行编辑、输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_display_term`、`pane_proc` |
-| `src/ui/chrome.c` | 六个自绘控件窗口类、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
+| `src/ui/chrome.c` | 七个自绘控件窗口类（工具栏、链接栏、标签栏、会话管理器、状态栏、TabView、分隔条）、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
 | `src/ui/render.c` | Direct2D/DirectWrite 渲染器 | `renderer_create`、`renderer_paint`、`renderer_set_font` |
 | `src/ui/dialogs.c` | 资源对话框逻辑 | `dialogs_show_session`、`dialogs_show_quick`、`dialogs_ask_prompt` |
 | `src/ui/resources.rc` / `resource.h` / `resources.manifest` / `plexshell.ico` | 对话框资源、命令与控件 ID、应用图标（`IDI_APPICON`，16–256 px 多尺寸 ICO，窗口使用 `LoadImageW` 加载大/小图标）、清单（Common Controls v6、PerMonitorV2、longPathAware） | `IDD_*`、`IDC_*`、`IDM_*`、`IDI_APPICON` |
@@ -124,7 +124,7 @@ g_app (App)
  │             ├─ leaf=true  → pane(Pane*)
  │             └─ leaf=false → dir(0=左右,1=上下), ratio(0.5), a, b, splitter(HWND), rect(RECT)
  │                  └─ Pane { hwnd(HWND), session, profile, has_profile, local_term, local_line/history, frame, cols/rows, 选区, 状态, 日志, renderer ... }
- ├─ toolbar / tabbar / panel / status (HWND)
+ ├─ toolbar / linkbar / tabbar / panel / status (HWND)
  └─ cfg (Config*), show_panel/toolbar/tabbar/statusbar, dpi, menu/menu_view/menu_tools ...
 ```
 
@@ -374,6 +374,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | --- | --- | --- |
 | `PlexShellMainWindow` | `main.c` | 顶层窗口：系统标题栏与菜单栏；客户区放工具栏、标签栏、会话管理器、标签视图区、状态栏；无边框拖拽逻辑交给系统 |
 | `PlexToolbar` | `chrome_create` | 经典工具栏：9 个带自绘图标的按钮（新建、快速连接、会话管理器、左右分屏、上下分屏、复制、粘贴、日志、断开）；悬停高亮、按下效果、禁用变灰、`会话管理器` 复选状态；不可用时按钮点击无效并提示 |
+| `PlexLinkBar` | `chrome_create` | 链接栏（工具栏与标签栏之间）：显示 `folder` 为 `Links` 的会话；最左侧为 Xshell 风格的“小窗口+右箭头”添加按钮（悬停提示“添加到链接栏”，`App_AddActiveSessionToLinks` 将当前活动窗格的会话移入 `Links` 目录并保存）；链接项带书签图标，点击在新标签页连接；按住拖动可调整链接顺序（`App_MoveLinkSession`，写回 `sessions.json` 的会话数组顺序，重启后保持） |
 | `PlexTabBar` | `chrome_create` | 标签栏：标签显示为“序号 标题”（序号为标签在 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），宽度随显示文本自适应（最小 108 px、最大 210 px，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建空标签并弹出快速连接（`+` 按钮宽 28 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白新建标签 |
 | `PlexPanel` | `chrome_create` | 会话管理器面板：标题“会话管理器”；按文件夹分组显示会话（头部行 + 会话行）；底部“新建/编辑/复制/删除”按钮；右键菜单“连接/编辑/复制/删除”；双击会话连接；选中项高亮；滚轮滚动 |
 | `PlexStatusBar` | `chrome_create` | 状态栏：连接状态圆点与 `SSH2 user@host:port 状态`（失败时显示错误摘要）、当前窗格尺寸 `尺寸: 列x行`、日志状态 `日志: 记录中/关闭`、`PlexShell 版本` |
@@ -497,6 +498,12 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
   - `new`：投递 `IDM_FILE_NEW_SESSION` 打开新建会话属性；`reconnect`：投递 `IDM_TOOLS_RECONNECT` 重连当前窗格的上次档案；`clear`/`cls`：重建本地终端清屏；`quit`/`exit`（以及 `Ctrl+D`）：多个标签时关闭当前标签，仅剩一个标签时关闭主窗口；`help`/`?`：显示帮助。
 - 返回本地 Shell：`pane_disconnect`（用户断开/工具栏断开）直接调用 `local_return(p, "已断开连接。")`；`pane_handle_event` 在 `SEV_STATE` 进入 `SS_DISCONNECTED`/`SS_FAILED` 且前态不是断开/失败时调用 `local_return`，打印 `text`（失败时为 `连接失败: <text>`）并输出新提示符；`local_return` 会重置行编辑状态、滚动位置与选区。
 - 尺寸与主题：`pane_resize_now` 同时调用 `term_resize(local_term, rows, cols)`；外观切换/DPI 变化时 `pane_apply_metrics` 按 `pane_theme(p)` 对 `local_term` 调用 `term_apply_theme_of`；`pane_destroy` 释放 `local_term`。
+
+### 9.10 链接栏（Links）
+
+- 约定：`Profile.folder` 等于 `Links`（不区分大小写）的会话即 Xshell 的 Links 目录会话，会显示在主窗口工具栏下方、标签栏上方的链接栏（`PlexLinkBar`，高 28px 按 DPI 缩放）。会话管理器中仍按 `Links` 文件夹分组显示。
+- 添加：链接栏最左侧的按钮为 Xshell 风格图标（线框小窗口 + 右下实心右箭头），鼠标悬停时高亮并弹出 tooltip“添加到链接栏”；点击调用 `App_AddActiveSessionToLinks()`，把当前活动窗格的会话移入 `Links` 目录（临时会话如 `ssh host port` 会先作为新会话档案加入 `profiles`，重名时追加序号）；保存 `sessions.json` 并刷新会话管理器与链接栏。无活动会话时按钮置灰，点击发出提示音。
+- 交互：链接项以书签轮廓图标加会话名显示；单击链接项在新标签页中连接该会话；按住并左右拖动超过 4px 进入拖动排序，显示插入位置竖线，松开后由 `App_MoveLinkSession(from, to)` 在 `profiles` 数组中重排 `Links` 会话的槽位并保存配置，使新顺序在下次启动时保持；悬停高亮、`WM_MOUSELEAVE` 清除悬停。无链接时显示提示“点击左侧按钮将当前会话添加到链接栏”。
 
 ---
 
