@@ -1,84 +1,98 @@
 #include "resource.h"
 
+#ifndef UDS_SETBUDDYINT
+#define UDS_SETBUDDYINT 0x0002
+#endif
+#ifndef UDS_ARROWKEYS
+#define UDS_ARROWKEYS 0x0020
+#endif
+#ifndef UDS_NOTHOUSANDS
+#define UDS_NOTHOUSANDS 0x0080
+#endif
+
 1 24 "resources.manifest"
 LANGUAGE 4, 2
 
-IDD_SESSION DIALOGEX 0, 0, 330, 222
+IDD_SESSION DIALOGEX 0, 0, 330, 160
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPSIBLINGS
 EXSTYLE WS_EX_CONTROLPARENT
 CAPTION "新建会话属性"
 FONT 9, "Microsoft YaHei UI"
 BEGIN
     LTEXT           "类别(C):", -1, 8, 8, 60, 9
-    CONTROL         "", IDC_CAT_TREE, "SysTreeView32", WS_BORDER | WS_TABSTOP | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS | TVS_FULLROWSELECT, 8, 20, 104, 178
-    DEFPUSHBUTTON   "确定", IDOK, 208, 202, 54, 14
-    PUSHBUTTON      "取消", IDCANCEL, 268, 202, 54, 14
+    CONTROL         "", IDC_CAT_TREE, "SysTreeView32", WS_BORDER | WS_TABSTOP | TVS_HASBUTTONS | TVS_HASLINES | TVS_LINESATROOT | TVS_SHOWSELALWAYS | TVS_FULLROWSELECT, 8, 20, 104, 130
+    DEFPUSHBUTTON   "确定", IDOK, 208, 140, 54, 14
+    PUSHBUTTON      "取消", IDCANCEL, 268, 140, 54, 14
 END
 
-IDD_PAGE_CONN DIALOGEX 0, 0, 202, 190
+IDD_PAGE_CONN DIALOGEX 0, 0, 202, 130
 STYLE WS_CHILD | WS_CLIPSIBLINGS | DS_CONTROL
 FONT 9, "Microsoft YaHei UI"
 BEGIN
-    GROUPBOX        "连接", -1, 0, 0, 202, 184
-    LTEXT           "常规", -1, 8, 12, 40, 9
-    LTEXT           "名称(N):", -1, 8, 28, 52, 9
-    EDITTEXT        IDC_NAME, 64, 25, 130, 13, ES_AUTOHSCROLL
-    LTEXT           "文件夹:", -1, 8, 46, 52, 9
-    EDITTEXT        IDC_FOLDER, 64, 43, 130, 13, ES_AUTOHSCROLL
-    LTEXT           "协议(P):", -1, 8, 64, 52, 9
-    COMBOBOX        IDC_PROTO, 64, 61, 130, 50, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "主机(H):", -1, 8, 82, 52, 9
-    EDITTEXT        IDC_HOST, 64, 79, 130, 13, ES_AUTOHSCROLL
-    LTEXT           "端口号(O):", -1, 8, 100, 52, 9
-    EDITTEXT        IDC_PORT, 64, 97, 52, 13, ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "连接", -1, 2, 0, 120, 10
+    GROUPBOX        "常规", -1, 0, 14, 202, 112
+    LTEXT           "名称(N):", -1, 8, 31, 52, 9
+    EDITTEXT        IDC_NAME, 64, 28, 130, 12, ES_AUTOHSCROLL
+    LTEXT           "协议(P):", -1, 8, 44, 52, 9
+    COMBOBOX        IDC_PROTO, 64, 41, 130, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "主机(H):", -1, 8, 57, 52, 9
+    EDITTEXT        IDC_HOST, 64, 54, 130, 12, ES_AUTOHSCROLL
+    LTEXT           "端口号(O):", -1, 8, 70, 52, 9
+    EDITTEXT        IDC_PORT, 64, 67, 52, 12, ES_AUTOHSCROLL | ES_NUMBER
+    CONTROL         "", IDC_PORT_SPIN, "msctls_updown32", UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 117, 67, 9, 12
+    LTEXT           "说明(D):", -1, 8, 84, 52, 9
+    EDITTEXT        IDC_DESC, 64, 81, 130, 34, ES_MULTILINE | ES_AUTOVSCROLL
 END
 
-IDD_PAGE_AUTH DIALOGEX 0, 0, 202, 190
+IDD_PAGE_AUTH DIALOGEX 0, 0, 202, 130
 STYLE WS_CHILD | WS_CLIPSIBLINGS | DS_CONTROL
 FONT 9, "Microsoft YaHei UI"
 BEGIN
-    GROUPBOX        "用户身份验证", -1, 0, 0, 202, 184
-    LTEXT           "用户名(U):", -1, 8, 20, 52, 9
-    EDITTEXT        IDC_USER, 64, 17, 130, 13, ES_AUTOHSCROLL
-    LTEXT           "认证方式(M):", -1, 8, 40, 52, 9
-    COMBOBOX        IDC_AUTH, 64, 37, 130, 50, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "密码(P):", -1, 8, 60, 52, 9
-    EDITTEXT        IDC_PASSWORD, 64, 57, 130, 13, ES_PASSWORD | ES_AUTOHSCROLL
-    CONTROL         "记住密码（DPAPI 加密保存）", IDC_REMEMBER, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 64, 74, 130, 10
-    LTEXT           "用户密钥(K):", -1, 8, 98, 52, 9
-    EDITTEXT        IDC_KEYFILE, 64, 95, 96, 13, ES_AUTOHSCROLL
-    PUSHBUTTON      "浏览...", IDC_BROWSE_KEY, 164, 95, 34, 14
-    LTEXT           "口令:", -1, 8, 118, 52, 9
-    EDITTEXT        IDC_PASSPHRASE, 64, 115, 96, 13, ES_PASSWORD | ES_AUTOHSCROLL
-    CONTROL         "记住", IDC_REMEMBER_PASS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 164, 117, 34, 10
-    LTEXT           "密码用于密码认证；用户密钥与口令用于公钥认证；键盘交互在连接时逐项询问。", IDC_STATIC_AUTH_HINT, 8, 138, 186, 30
+    LTEXT           "用户身份验证", -1, 2, 0, 120, 10
+    GROUPBOX        "登录设置", -1, 0, 14, 202, 112
+    LTEXT           "用户名(U):", -1, 8, 31, 52, 9
+    EDITTEXT        IDC_USER, 64, 28, 130, 12, ES_AUTOHSCROLL
+    LTEXT           "认证方式(M):", -1, 8, 44, 52, 9
+    COMBOBOX        IDC_AUTH, 64, 41, 130, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "密码(P):", -1, 8, 57, 52, 9
+    EDITTEXT        IDC_PASSWORD, 64, 54, 130, 12, ES_PASSWORD | ES_AUTOHSCROLL
+    CONTROL         "记住密码（DPAPI 加密保存）", IDC_REMEMBER, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 64, 69, 130, 10
+    LTEXT           "用户密钥(K):", -1, 8, 85, 52, 9
+    EDITTEXT        IDC_KEYFILE, 64, 82, 96, 12, ES_AUTOHSCROLL
+    PUSHBUTTON      "浏览...", IDC_BROWSE_KEY, 164, 81, 30, 14
+    LTEXT           "口令:", -1, 8, 99, 52, 9
+    EDITTEXT        IDC_PASSPHRASE, 64, 96, 96, 12, ES_PASSWORD | ES_AUTOHSCROLL
+    CONTROL         "记住", IDC_REMEMBER_PASS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 164, 98, 30, 10
+    LTEXT           "密码用于密码认证；用户密钥与口令用于公钥认证；键盘交互在连接时逐项询问。", IDC_STATIC_AUTH_HINT, 8, 109, 186, 15
 END
 
-IDD_PAGE_TERM DIALOGEX 0, 0, 202, 190
+IDD_PAGE_TERM DIALOGEX 0, 0, 202, 130
 STYLE WS_CHILD | WS_CLIPSIBLINGS | DS_CONTROL
 FONT 9, "Microsoft YaHei UI"
 BEGIN
-    GROUPBOX        "终端", -1, 0, 0, 202, 184
-    LTEXT           "初始终端尺寸", -1, 8, 12, 60, 9
-    LTEXT           "列(C):", -1, 8, 32, 28, 9
-    EDITTEXT        IDC_COLS, 52, 29, 44, 13, ES_AUTOHSCROLL | ES_NUMBER
-    LTEXT           "行(R):", -1, 112, 32, 28, 9
-    EDITTEXT        IDC_ROWS, 148, 29, 44, 13, ES_AUTOHSCROLL | ES_NUMBER
-    LTEXT           "连接时向远端请求的 PTY 尺寸（默认 120 列 × 32 行）。", -1, 8, 52, 186, 20
+    LTEXT           "终端", -1, 2, 0, 120, 10
+    GROUPBOX        "终端尺寸", -1, 0, 14, 202, 64
+    LTEXT           "初始终端尺寸", -1, 8, 26, 60, 9
+    LTEXT           "列(C):", -1, 8, 41, 28, 9
+    EDITTEXT        IDC_COLS, 52, 38, 44, 12, ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "行(R):", -1, 112, 41, 28, 9
+    EDITTEXT        IDC_ROWS, 148, 38, 44, 12, ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "连接时向远端请求的 PTY 尺寸（默认 120 列 × 32 行）。", -1, 8, 56, 186, 12
 END
 
-IDD_PAGE_LOG DIALOGEX 0, 0, 202, 190
+IDD_PAGE_LOG DIALOGEX 0, 0, 202, 130
 STYLE WS_CHILD | WS_CLIPSIBLINGS | DS_CONTROL
 FONT 9, "Microsoft YaHei UI"
 BEGIN
-    GROUPBOX        "日志记录", -1, 0, 0, 202, 184
-    CONTROL         "连接后自动记录日志", IDC_LOG_AUTO, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 10, 16, 110, 10
-    LTEXT           "格式:", -1, 10, 40, 28, 9
-    COMBOBOX        IDC_LOGFMT, 64, 37, 110, 50, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    CONTROL         "日志包含时间戳", IDC_LOG_TS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 10, 62, 110, 10
-    LTEXT           "日志目录:", -1, 10, 86, 48, 9
-    EDITTEXT        IDC_LOGDIR, 64, 83, 96, 13, ES_AUTOHSCROLL
-    PUSHBUTTON      "浏览...", IDC_BROWSE_LOG, 164, 83, 34, 14
+    LTEXT           "日志记录", -1, 2, 0, 120, 10
+    GROUPBOX        "日志设置", -1, 0, 14, 202, 98
+    CONTROL         "连接后自动记录日志", IDC_LOG_AUTO, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 10, 27, 110, 10
+    LTEXT           "格式:", -1, 10, 45, 28, 9
+    COMBOBOX        IDC_LOGFMT, 64, 42, 110, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    CONTROL         "日志包含时间戳", IDC_LOG_TS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 10, 63, 110, 10
+    LTEXT           "日志目录:", -1, 10, 80, 44, 9
+    EDITTEXT        IDC_LOGDIR, 64, 77, 96, 12, ES_AUTOHSCROLL
+    PUSHBUTTON      "浏览...", IDC_BROWSE_LOG, 164, 76, 30, 14
 END
 
 IDD_QUICK DIALOGEX 0, 0, 232, 212

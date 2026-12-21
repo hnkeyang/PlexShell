@@ -42,7 +42,6 @@
 
 /* Session dialog controls */
 #define IDC_NAME                  300
-#define IDC_FOLDER                301
 #define IDC_HOST                  302
 #define IDC_PORT                  303
 #define IDC_USER                  304
@@ -63,6 +62,8 @@
 #define IDC_PROTO                 319
 #define IDC_COLS                  320
 #define IDC_ROWS                  321
+#define IDC_DESC                  322
+#define IDC_PORT_SPIN             323
 
 /* Quick connect dialog controls */
 #define IDC_Q_HOST                340
@@ -118,6 +119,12 @@
 #endif
 #ifndef ES_NUMBER
 #define ES_NUMBER                 0x2000L
+#endif
+#ifndef ES_MULTILINE
+#define ES_MULTILINE              0x0004L
+#endif
+#ifndef ES_AUTOVSCROLL
+#define ES_AUTOVSCROLL            0x0040L
 #endif
 #ifndef IDOK
 #define IDOK                      1

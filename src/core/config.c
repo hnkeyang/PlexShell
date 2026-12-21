@@ -267,6 +267,7 @@ static void parse_profile(const cJSON *pj, Profile *p) {
     jstr(pj, "id", p->id, sizeof p->id);
     jstr(pj, "name", p->name, sizeof p->name);
     jstr(pj, "folder", p->folder, sizeof p->folder);
+    jstr(pj, "description", p->description, sizeof p->description);
     jstr(pj, "host", p->host, sizeof p->host);
     jstr(pj, "username", p->username, sizeof p->username);
     int port = jint(pj, "port", 22);
@@ -362,6 +363,7 @@ static cJSON *profile_to_json(const Profile *p) {
     cJSON_AddStringToObject(o, "id", p->id);
     cJSON_AddStringToObject(o, "name", p->name);
     cJSON_AddStringToObject(o, "folder", p->folder);
+    cJSON_AddStringToObject(o, "description", p->description);
     cJSON_AddStringToObject(o, "host", p->host);
     cJSON_AddNumberToObject(o, "port", p->port);
     cJSON_AddStringToObject(o, "username", p->username);

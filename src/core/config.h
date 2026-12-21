@@ -15,6 +15,7 @@ typedef struct {
     char id[PLEX_PROFILE_ID_LEN];
     char name[128];
     char folder[128];
+    char description[256];
     char host[256];
     int port;
     char username[128];

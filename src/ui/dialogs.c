@@ -50,7 +50,7 @@ static void trim_inplace(char *s) {
 #define SESSION_RIGHT_X 120
 #define SESSION_RIGHT_Y 8
 #define SESSION_RIGHT_W 202
-#define SESSION_RIGHT_H 190
+#define SESSION_RIGHT_H 130
 
 typedef struct {
     int index;
@@ -191,11 +191,16 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             }
 
             session_set_text(dlg, IDC_NAME, d->p.name);
-            session_set_text(dlg, IDC_FOLDER, d->p.folder);
             session_set_text(dlg, IDC_HOST, d->p.host);
             char num[16];
             snprintf(num, sizeof num, "%d", d->p.port > 0 ? d->p.port : 22);
             session_set_text(dlg, IDC_PORT, num);
+            session_set_text(dlg, IDC_DESC, d->p.description);
+            HWND spin = session_ctl(dlg, IDC_PORT_SPIN);
+            if (spin) {
+                SendMessageW(spin, UDM_SETBUDDY, (WPARAM)session_ctl(dlg, IDC_PORT), 0);
+                SendMessageW(spin, UDM_SETRANGE, 0, (LPARAM)MAKELONG(65535, 1));
+            }
             snprintf(num, sizeof num, "%d", d->p.cols > 0 ? d->p.cols : 120);
             session_set_text(dlg, IDC_COLS, num);
             snprintf(num, sizeof num, "%d", d->p.rows > 0 ? d->p.rows : 32);
@@ -281,12 +286,12 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             if (id == IDOK) {
                 Profile np = d->p;
                 session_get_text(dlg, IDC_NAME, np.name, sizeof np.name);
-                session_get_text(dlg, IDC_FOLDER, np.folder, sizeof np.folder);
                 session_get_text(dlg, IDC_HOST, np.host, sizeof np.host);
+                session_get_text(dlg, IDC_DESC, np.description, sizeof np.description);
                 session_get_text(dlg, IDC_USER, np.username, sizeof np.username);
                 trim_inplace(np.name);
-                trim_inplace(np.folder);
                 trim_inplace(np.host);
+                trim_inplace(np.description);
                 trim_inplace(np.username);
                 BOOL ok = FALSE;
                 unsigned port = GetDlgItemInt(d->pages[SESSION_PAGE_CONN], IDC_PORT, &ok, FALSE);
