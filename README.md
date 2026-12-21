@@ -189,7 +189,9 @@ src/
     render.c        Direct2D/DirectWrite 终端渲染
     dialogs.c       会话属性/快速连接/外观/提示框/文件选择对话框
     resources.rc    对话框资源、应用图标与清单
-    plexshell.ico   应用图标（16–256 px 多尺寸 ICO）
+    plexshell.ico   应用图标（资源内嵌副本，16–256 px 多尺寸 ICO）
+assets/icons/       图标资源集：plexshell.ico（多尺寸）、plexshell.svg（矢量源）、
+                    plexshell-{16,24,32,48,64,128,256,512,1024}.png
 tests/test_main.c   单元测试（84 项检查）
 docs/design.md      详细设计文档
 ```
