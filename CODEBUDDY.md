@@ -1,0 +1,119 @@
+# PlexShell 项目上下文（供 CodeBuddy 使用）
+
+本文件随 git 仓库共享。在任意电脑 clone 本仓库后，用 CodeBuddy 打开仓库根目录并**新建对话**，即可自动加载本上下文继续开发。修改本文件后需要新建对话才会生效。
+
+## 项目定位
+
+- **PlexShell**：纯 C 实现的仿 **Xshell 5** 风格 Windows SSH 终端，分阶段实现。
+- **第一阶段范围（当前）**：连接管理、多标签、分屏、复制粘贴、日志记录。
+- **界面基线**：Xshell 5 经典浅色桌面风格。UI 采用 Win32 原生控件打底 + 局部自绘，不引入 GTK / ImGui / Qt / Electron 等框架。
+- **平台**：Windows 10/11 x64，MSYS2 UCRT64（GCC，C17）工具链。
+
+## 技术栈与硬性约束
+
+- 语言：**C17**，尽量保持纯 C（Win32 / COM 风格接口通过 `lpVtbl->` 调用，不要改成 C++）。
+- 构建：CMake + Ninja + windres；资源脚本需 `-c 65001`（UTF-8）。
+- 依赖：libssh2 1.11.1、OpenSSL 4（`libcrypto-4-x64.dll`）、libvterm 0.3.3、cJSON 1.7.19。
+- 终端内核：libvterm，自研滚动缓冲、选区、输入编码、IME、日志、Direct2D/DirectWrite 渲染。
+- 运行时 DLL 由 CMake 变量 `PLEX_MINGW_BIN` 指向的目录复制到构建输出目录（可执行文件同目录）。
+- 不引入新的重量级第三方依赖；新增功能先对照 `docs/design.md` 的架构约定。
+
+## 构建、运行与测试
+
+在 MSYS2 UCRT64 终端（或 PATH 已包含 `ucrt64/bin` 的 shell）中执行；下面的 `C:/msys64/ucrt64` 是示例路径，按本机实际安装路径替换：
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=gcc -DCMAKE_RC_COMPILER=windres \
+  -DCMAKE_PREFIX_PATH=C:/msys64/ucrt64 \
+  -DPLEX_MINGW_BIN=C:/msys64/ucrt64/bin
+
+cmake --build build
+./build/plex_tests.exe
+```
+
+- 期望测试输出：`plex_tests: 84 checks, 0 failures`。
+- 构建产物：`build/PlexShell.exe`（主程序）、`build/plex_tests.exe`（单元测试）。
+- 首次配置前需安装 MSYS2 包：`mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,libssh2,openssl,libvterm,cjson}`。
+- Windows 下重建报 `cannot open output file PlexShell.exe: Permission denied` 时，先结束正在运行的 `PlexShell.exe` 再构建。
+- 调试/测试请用环境变量隔离数据，避免污染用户真实配置：
+  - `PLEXSHELL_DATA_DIR`：覆盖配置数据目录（默认 `%APPDATA%\PlexShell`）。
+  - `PLEXSHELL_KNOWN_HOSTS`：覆盖 known_hosts（默认 `%LOCALAPPDATA%\PlexShell\known_hosts`）。
+- 单元测试已通过上述环境变量指向临时目录。
+
+## 代码地图
+
+```
+src/
+  main.c            入口 wWinMain、菜单命令分发、主窗口消息、Per-Monitor V2 DPI
+  core/
+    util.c/.h        堆分配 xcalloc、UTF-8/宽字符转换、原子写文件等
+    config.c/.h      sessions.json / settings.json 读写、DPAPI 凭据加解密
+    known_hosts.c/.h 主机密钥指纹记录与校验
+    logger.c/.h      TXT / HTML(ANSI 颜色+时间戳) 日志状态机
+    style.h          经典浅色主题颜色、尺寸常量
+  term/
+    term.c/.h        libvterm 封装、滚动缓冲、快照、输入/鼠标编码、复制与选词、粘贴标记
+  ssh/
+    session.c/.h     每会话 worker 线程：非阻塞 socket + 非阻塞 libssh2、认证、PTY、收发、日志
+  ui/
+    app.h/.c         全局 App 状态、标签页与分屏二叉树、焦点/标题、DPI、字号缩放
+    pane.c           PlexPane 终端窗格：键盘/IME/鼠标/剪贴板/右键菜单/会话事件
+    chrome.c         自绘控件：工具栏、标签栏、会话管理器、状态栏、TabView、分隔条
+    render.c         Direct2D / DirectWrite 终端渲染（Consolas + 微软雅黑 CJK 回退）
+    dialogs.c        会话属性/快速连接/密码提示/主机密钥确认/文件选择
+    resource.h、resources.rc、resources.manifest
+tests/test_main.c    单元测试（当前 84 项检查）
+docs/design.md       第一阶段详细设计文档（13 章）
+README.md            使用说明、快捷键、配置路径与路线图
+```
+
+## 架构要点（改动前先读 `docs/design.md` 对应章节）
+
+- **数据模型**：`Window → Tab[] → SplitNode 二叉树 → Pane`。每个 Pane 对应一个 `PlexPane` 子窗口和一个 `Session` worker 线程。
+- **线程规则**：UI 线程绝不阻塞；worker 使用非阻塞 socket + 非阻塞 libssh2，通过 `PostMessageW(hwnd, PLEX_WM_SESSION_EVENT, 0, SessionEvent*)` 将事件投递到 UI 线程。UI 处理完须 `session_ack_update`；`SEV_TERM` 通过 `InterlockedExchange(&update_pending)` 合并；认证/主机密钥提示通过 `prompt_event` / `cancel_event` 与 UI 弹窗同步。
+- **会话状态机**：`SS_IDLE → SS_CONNECTING → SS_HANDSHAKING → SS_HOSTKEY → SS_AUTHENTICATING → SS_OPENING → SS_CONNECTED → SS_DISCONNECTED / SS_FAILED`。
+- **安全**：密码与私钥口令用 Windows DPAPI（`CryptProtectData`）加密后以 Base64 存入 `password_enc` / `passphrase_enc`，不落明文；`known_hosts` 使用 BCrypt SHA-256 指纹 `SHA256:<base64无填充>`，未知主机弹窗确认，密钥不匹配直接拒绝。
+- **持久化**：`%APPDATA%\PlexShell\sessions.json`、`settings.json`；`known_hosts` 位于 `%LOCALAPPDATA%\PlexShell\known_hosts`。写入使用原子写。
+- **终端**：libvterm 0.3.3 负责解析与屏幕状态；自研滚动缓冲、选区、软换行复制、宽字符（尾格 `chars[0]==0xFFFFFFFF`）、鼠标上报（SGR 1006）、bracketed paste、IME 内联组合。
+- **日志**：独立 ANSI-tap 状态机；TXT 使用 `\n` 行尾（`\r` 回退、`\n` 刷行）；HTML 使用 `<div class="line">` + `<span style>` + `.ts`；停止时刷行并闭合 `</body></html>`。
+- **渲染**：Direct2D / DirectWrite，Consolas + 微软雅黑 CJK 回退；注意 MinGW 下 C 调用 COM 的方式：`b->lpVtbl->Base.Base.Release((IUnknown *)b)`、`rt->lpVtbl->EndDraw(rt, NULL, NULL)`。
+- **DPI**：Per-Monitor V2，运行时动态取 `SetProcessDpiAwarenessContext` 与 `GetDpiForWindow`；字体、尺寸按 DPI 缩放，`WM_DPICHANGED` 时重建并重排。
+- **资源脚本**：`resources.rc` 使用 `LANGUAGE 4, 2`；`resource.h` 中手动定义 `IDOK` / `IDCANCEL`（若未定义），windres 需 UTF-8 代码页参数。
+
+## 开发约定
+
+- 改动保持与周围代码一致的风格；新增模块同步更新 `CMakeLists.txt`、`docs/design.md`（如有架构变化）和 `README.md`（如有用户可见变化）。
+- 遵循各文件职责，不把 UI 逻辑塞进 `session.c`/`term.c`，也不在 UI 线程做阻塞网络/文件操作。
+- 新增或修改数据结构字段时，检查 `pane_drain_events`、会话销毁顺序与 worker 退出路径，避免竞态或悬垂指针。
+- 配置/敏感数据不要提交；`build/`、`out/` 等已在 `.gitignore` 中忽略。
+- 当前版本仅维护 Windows 路径与 MSYS2 工具链，不假设 Linux 可构建。
+- 用户提供的中文环境：界面文案与文档均使用简体中文。
+
+## 当前进度与验证状态
+
+- 第一阶段功能已实现并提交；单元测试 **84/84 通过**。
+- 已做 GUI 冒烟（窗口/菜单/工具栏/标签栏/会话管理器/状态栏、会话属性与快速连接对话框、左右与上下分屏、关闭窗格、多标签、面板显隐、状态栏列行变化、连接失败错误提示、干净退出）。
+- **尚未验证，接手后优先补测**：
+  - 真实 SSH 服务器的端到端登录（密码/公钥/键盘交互）、PTY 交互与断开重连。
+  - Direct2D 终端画布在真实桌面的视觉效果及与 Xshell 5 的对照。
+  - 中文 IME 实机输入与候选窗跟随。
+  - 鼠标上报在 vim / htop / tmux 等实际程序中的表现。
+- 开发机测试数据位于 `%APPDATA%\PlexShell`（如“测试服务器”→ 127.0.0.1:1），新机器无需也不会同步这些数据。
+
+## 后续路线图（第二阶段候选，见 README）
+
+- 设置界面与主题（配色/字体/滚动缓冲可视化配置）
+- SFTP 文件传输、Zmodem、SSH 隧道/端口转发、代理支持
+- 自定义键盘映射、Xshell 会话导入
+- 标签拖拽重排/分离、查找、自动重连、同步输入
+- 本地 SSH 测试服务与端到端自动化验证
+
+## 参考文档
+
+- 详细设计（第一阶段，含模块清单/数据结构/线程模型/接口细节）：`docs/design.md`
+- 使用说明、快捷键、配置与路线图：`README.md`
+
+以下为自动导入的详细设计文档，便于直接回答实现细节问题：
+
+@docs/design.md

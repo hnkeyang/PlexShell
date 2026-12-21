@@ -16,6 +16,9 @@ cmake-build-*/
 *.res
 *.rc.obj
 
+# Local CodeBuddy notes (machine-specific, not shared)
+CODEBUDDY.local.md
+
 # Editor / OS
 .vs/
 .vscode/
