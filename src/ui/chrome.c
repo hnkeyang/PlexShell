@@ -1009,7 +1009,7 @@ static LRESULT CALLBACK linkbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 } else if (pos < g_linkgeom.count) {
                     int pi = g_linkgeom.profile[pos];
                     if (g_app.cfg && pi >= 0 && pi < g_app.cfg->profile_count) {
-                        App_NewTabWithProfile(&g_app.cfg->profiles[pi], true);
+                        App_ConnectInActivePaneOrNewTab(&g_app.cfg->profiles[pi], true);
                     }
                 }
                 InvalidateRect(hwnd, NULL, FALSE);
@@ -1089,7 +1089,7 @@ static void panel_context_menu(HWND hwnd, int profile_index, int sx, int sy) {
     DestroyMenu(m);
     PostMessageW(g_app.main, WM_NULL, 0, 0);
     if (cmd == 1) {
-        App_NewTabWithProfile(&g_app.cfg->profiles[profile_index], true);
+        App_ConnectInActivePaneOrNewTab(&g_app.cfg->profiles[profile_index], true);
     } else if (cmd == 2) {
         dialogs_show_session(g_app.main, profile_index);
     } else if (cmd == 3) {
@@ -1278,7 +1278,7 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (pt.y >= y && pt.y < y + row_h) {
                         if (!row->header) {
                             g_app.panel_selected = row->profile;
-                            App_NewTabWithProfile(&g_app.cfg->profiles[row->profile], true);
+                            App_ConnectInActivePaneOrNewTab(&g_app.cfg->profiles[row->profile], true);
                         }
                         break;
                     }
@@ -1339,7 +1339,7 @@ void chrome_scroll_panel(App *app, int delta) {
 void chrome_panel_click_profile(int profile_index, bool dbl) {
     if (profile_index < 0 || profile_index >= g_app.cfg->profile_count) return;
     g_app.panel_selected = profile_index;
-    if (dbl) App_NewTabWithProfile(&g_app.cfg->profiles[profile_index], true);
+    if (dbl) App_ConnectInActivePaneOrNewTab(&g_app.cfg->profiles[profile_index], true);
 }
 
 /* ---------------- Status bar ---------------- */

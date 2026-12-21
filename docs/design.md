@@ -374,7 +374,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | --- | --- | --- |
 | `PlexShellMainWindow` | `main.c` | 顶层窗口：系统标题栏与菜单栏；客户区放工具栏、标签栏、会话管理器、标签视图区、状态栏；无边框拖拽逻辑交给系统 |
 | `PlexToolbar` | `chrome_create` | 经典工具栏：9 个带自绘图标的按钮（新建、快速连接、会话管理器、左右分屏、上下分屏、复制、粘贴、日志、断开）；悬停高亮、按下效果、禁用变灰、`会话管理器` 复选状态；不可用时按钮点击无效并提示 |
-| `PlexLinkBar` | `chrome_create` | 链接栏（工具栏与标签栏之间）：显示 `folder` 为 `Links` 的会话；最左侧为 Xshell 风格的“小窗口+右箭头”添加按钮（悬停提示“添加到链接栏”，`App_AddActiveSessionToLinks` 将当前活动窗格的会话移入 `Links` 目录并保存）；链接项带书签图标，点击在新标签页连接；按住拖动可调整链接顺序（`App_MoveLinkSession`，写回 `sessions.json` 的会话数组顺序，重启后保持） |
+| `PlexLinkBar` | `chrome_create` | 链接栏（工具栏与标签栏之间）：显示 `folder` 为 `Links` 的会话；最左侧为 Xshell 风格的“小窗口+右箭头”添加按钮（悬停提示“添加到链接栏”，`App_AddActiveSessionToLinks` 将当前活动窗格的会话移入 `Links` 目录并保存）；链接项带书签图标，点击通过 `App_ConnectInActivePaneOrNewTab` 打开会话（活动窗格为本地 Shell 时直接复用当前窗格，否则在新标签页连接）；按住拖动可调整链接顺序（`App_MoveLinkSession`，写回 `sessions.json` 的会话数组顺序，重启后保持） |
 | `PlexTabBar` | `chrome_create` | 标签栏：标签显示为“序号 标题”（序号为标签在 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），宽度随显示文本自适应（最小 108 px、最大 210 px，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建空标签并弹出快速连接（`+` 按钮宽 28 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白新建标签 |
 | `PlexPanel` | `chrome_create` | 会话管理器面板：标题“会话管理器”；按文件夹分组显示会话（头部行 + 会话行）；底部“新建/编辑/复制/删除”按钮；右键菜单“连接/编辑/复制/删除”；双击会话连接；选中项高亮；滚轮滚动 |
 | `PlexStatusBar` | `chrome_create` | 状态栏：连接状态圆点与 `SSH2 user@host:port 状态`（失败时显示错误摘要）、当前窗格尺寸 `尺寸: 列x行`、日志状态 `日志: 记录中/关闭`、`PlexShell 版本` |
@@ -478,6 +478,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 - 启动时默认隐藏（`g_app.show_panel = false`），可通过 查看 菜单或工具栏“会话管理器”按钮显示；隐藏时 `chrome_panel_width()` 返回 0，终端区域占满左侧空间。
 - `App_PanelRebuild` 按 `cfg->profiles` 顺序收集文件夹（空串归入同一分组），生成 `PanelRow[]`：文件夹头行 + 会话行；选中索引 `panel_selected` 指向 profile 索引。
 - 交互：单击选中并刷新；双击连接（`chrome_panel_click_profile` → `App_ConnectInActivePaneOrNewTab(..., true)` 或新建标签）；右键菜单（连接/编辑/复制/删除）；底部按钮：新建（`IDM_FILE_NEW_SESSION`）、编辑（当前选中）、复制（内部 2000）、删除（内部 2001，带确认）。
+- 复用规则：`App_ConnectInActivePaneOrNewTab` 在活动窗格处于本地 Shell（无会话，或状态为 `SS_DISCONNECTED` / `SS_FAILED`）时直接在当前窗格连接该会话，不新开标签页；否则新建标签页。会话管理器双击/右键连接、链接栏点击与快速连接均走此路径。
 - 空状态绘制提示“暂无会话 / 点击下方‘新建’创建 SSH 会话”。
 
 ### 9.8 标签页

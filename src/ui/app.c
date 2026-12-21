@@ -636,9 +636,15 @@ void App_ConnectPane(Pane *p, const Profile *profile) {
     if (p->hwnd) SetFocus(p->hwnd);
 }
 
+static bool pane_is_local_shell(Pane *p) {
+    if (!p) return false;
+    if (!p->session) return true;
+    return p->state == SS_DISCONNECTED || p->state == SS_FAILED;
+}
+
 Pane *App_ConnectInActivePaneOrNewTab(const Profile *profile, bool connect) {
     Pane *ap = App_ActivePane();
-    if (ap && !ap->session) {
+    if (ap && pane_is_local_shell(ap)) {
         if (connect) App_ConnectPane(ap, profile);
         else {
             ap->profile = *profile;
