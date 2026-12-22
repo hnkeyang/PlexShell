@@ -210,7 +210,8 @@ static void local_cmd_help(Pane *p) {
     local_puts(p,
                "可用命令:\r\n"
                "  list                列出保存的会话\r\n"
-               "  ssh <host> [port]   直接连接主机（默认端口 22，例如 ssh 192.168.23.6 61555）\r\n"
+               "  ssh <host> [port]   直接连接主机（未指定的端口/用户名/密码等沿用名为 default 的会话，\r\n"
+               "                      例如 ssh 192.168.23.6 或 ssh user@192.168.23.6 22）\r\n"
                "  open <名称|序号>    连接已保存的会话\r\n"
                "  clear               清除屏幕\r\n"
                "  new                 新建会话属性\r\n"
@@ -289,7 +290,7 @@ static bool local_cmd_ssh(Pane *p, const char *args) {
         nt++;
     }
     if (nt < 1 || nt > 2) {
-        local_puts(p, "用法: ssh [user@]host [port]\r\n");
+        local_puts(p, "用法: ssh [user@]host [port]（未指定的参数沿用 default 会话）\r\n");
         return false;
     }
     char user[128] = "";
@@ -305,10 +306,15 @@ static bool local_cmd_ssh(Pane *p, const char *args) {
         str_copy(host, sizeof host, toks[0]);
     }
     if (!host[0]) {
-        local_puts(p, "用法: ssh [user@]host [port]\r\n");
+        local_puts(p, "用法: ssh [user@]host [port]（未指定的参数沿用 default 会话）\r\n");
         return false;
     }
+    Config *cfg = g_app.cfg;
+    int def_idx = cfg ? config_find_profile_by_name(cfg, "default") : -1;
     int port = 22;
+    if (def_idx >= 0 && cfg->profiles[def_idx].port >= 1 && cfg->profiles[def_idx].port <= 65535) {
+        port = cfg->profiles[def_idx].port;
+    }
     if (nt == 2) {
         char *end = NULL;
         long v = strtol(toks[1], &end, 10);
@@ -320,7 +326,6 @@ static bool local_cmd_ssh(Pane *p, const char *args) {
     }
     Profile *prof = xcalloc(1, sizeof *prof);
     if (!prof) return false;
-    Config *cfg = g_app.cfg;
     int match = -1;
     if (cfg) {
         for (int i = 0; i < cfg->profile_count; i++) {
@@ -335,6 +340,14 @@ static bool local_cmd_ssh(Pane *p, const char *args) {
     }
     if (match >= 0) {
         profile_copy(prof, &cfg->profiles[match]);
+    } else if (def_idx >= 0) {
+        /* Inherit username, port, password and other settings from the "default" session. */
+        profile_copy(prof, &cfg->profiles[def_idx]);
+        str_copy(prof->host, sizeof prof->host, host);
+        prof->port = port;
+        if (!user[0] && !prof->username[0]) str_copy(prof->username, sizeof prof->username, current_username());
+        prof->id[0] = 0;
+        prof->folder[0] = 0;
     } else {
         profile_init_defaults(prof);
         str_copy(prof->host, sizeof prof->host, host);
