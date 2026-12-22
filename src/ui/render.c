@@ -98,8 +98,10 @@ static void release_target(Renderer *r) {
 
 static void create_formats(Renderer *r) {
     release_formats(r);
-    r->font_px = (float)r->font_pt * (float)r->dpi / 72.0f;
-    r->cjk_px = r->font_px * 0.94f;
+    r->font_px = (float)(int)((float)r->font_pt * (float)r->dpi / 72.0f + 0.5f);
+    if (r->font_px < 6.0f) r->font_px = 6.0f;
+    r->cjk_px = (float)(int)(r->font_px * 0.94f + 0.5f);
+    if (r->cjk_px < 6.0f) r->cjk_px = 6.0f;
     wchar_t family_w[64];
     utf8_to_wide_buf(r->family[0] ? r->family : "Consolas", family_w, 64);
     if (!family_w[0]) wcscpy(family_w, L"Consolas");
@@ -130,8 +132,8 @@ static void create_formats(Renderer *r) {
     r->fmt_ui = make_format(L"Microsoft YaHei UI", r->font_px * 1.25f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
                             DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
 
-    float cell_w = r->font_px * 0.6f;
-    float cell_h = r->font_px * 1.35f + 2.0f;
+    float cell_w = (float)(int)(r->font_px * 0.6f + 0.5f);
+    float cell_h = (float)(int)(r->font_px * 1.35f + 2.0f + 0.5f);
     if (g_dw && r->fmt[0]) {
         IDWriteTextLayout *layout = NULL;
         HRESULT hr = g_dw->lpVtbl->CreateTextLayout(g_dw, L"M", 1, r->fmt[0], 1000.0f, 100.0f, &layout);
@@ -139,11 +141,14 @@ static void create_formats(Renderer *r) {
             DWRITE_TEXT_METRICS m;
             memset(&m, 0, sizeof m);
             layout->lpVtbl->GetMetrics(layout, &m);
-            if (m.width > 1.0f) cell_w = m.width;
-            if (m.height > 1.0f) cell_h = m.height + 2.0f;
+            /* Snap cell metrics to whole pixels so ClearType glyphs stay pixel aligned. */
+            if (m.width > 1.0f) cell_w = (float)(int)(m.width + 0.5f);
+            if (m.height > 1.0f) cell_h = (float)(int)(m.height + 0.5f) + 2.0f;
             layout->lpVtbl->Release(layout);
         }
     }
+    if (cell_w < 1.0f) cell_w = 1.0f;
+    if (cell_h < 1.0f) cell_h = 1.0f;
     r->cell_w = cell_w;
     r->cell_h = cell_h;
 }
@@ -183,6 +188,7 @@ static bool create_target(Renderer *r) {
     }
     ID2D1RenderTarget *rt = (ID2D1RenderTarget *)r->rt;
     rt->lpVtbl->SetDpi(rt, 96.0f, 96.0f);
+    rt->lpVtbl->SetTextAntialiasMode(rt, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
     D2D1_COLOR_F c = color_rgb(0xFFFFFF, 1.0f);
     hr = rt->lpVtbl->CreateSolidColorBrush(rt, &c, NULL, &r->brush);
     if (FAILED(hr) || !r->brush) {
@@ -259,7 +265,7 @@ static void draw_text(ID2D1RenderTarget *rt, Renderer *r, IDWriteTextFormat *fmt
     rc.right = x + w;
     rc.bottom = y + h;
     rt->lpVtbl->DrawText(rt, text, len, fmt, &rc, (ID2D1Brush *)r->brush, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                         DWRITE_MEASURING_MODE_NATURAL);
+                         DWRITE_MEASURING_MODE_GDI_CLASSIC);
 }
 
 typedef struct {
@@ -362,6 +368,7 @@ void renderer_paint(Pane *p) {
 
     ID2D1RenderTarget *rt = (ID2D1RenderTarget *)r->rt;
     rt->lpVtbl->BeginDraw(rt);
+    rt->lpVtbl->SetTextAntialiasMode(rt, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
     D2D1_MATRIX_3X2_F ident;
     ident._11 = 1.0f;
     ident._12 = 0.0f;
@@ -450,10 +457,12 @@ void renderer_paint(Pane *p) {
                             draw_text(rt, r, r->fmt[fi], buf, (UINT)n, ox + start * cw_f, y, n * cw_f + 2.0f, glyph_h);
                             if (st.flags & (PLEX_ATTR_UNDERLINE | PLEX_ATTR_STRIKE)) {
                                 if (st.flags & PLEX_ATTR_UNDERLINE) {
-                                    fill_rect(rt, r, ox + start * cw_f, y + glyph_h * 0.86f, ox + (start + n) * cw_f, y + glyph_h * 0.86f + 1.0f);
+                                    float ly = y + (float)(int)(glyph_h * 0.86f + 0.5f);
+                                    fill_rect(rt, r, ox + start * cw_f, ly, ox + (start + n) * cw_f, ly + 1.0f);
                                 }
                                 if (st.flags & PLEX_ATTR_STRIKE) {
-                                    fill_rect(rt, r, ox + start * cw_f, y + glyph_h * 0.55f, ox + (start + n) * cw_f, y + glyph_h * 0.55f + 1.0f);
+                                    float ly = y + (float)(int)(glyph_h * 0.55f + 0.5f);
+                                    fill_rect(rt, r, ox + start * cw_f, ly, ox + (start + n) * cw_f, ly + 1.0f);
                                 }
                             }
                         }
@@ -476,14 +485,16 @@ void renderer_paint(Pane *p) {
                         IDWriteTextFormat *wfmt = (cp < 0xFFFF) && (cp >= 0x2500 && cp <= 0x257F) ? r->fmt[0] : r->fmt_cjk;
                         if (!wfmt) wfmt = r->fmt[0];
                         float dx = 0.0f;
-                        if (c->width == 2) dx = (span_w - r->cjk_px) * 0.5f;
+                        if (c->width == 2) dx = (float)(int)((span_w - r->cjk_px) * 0.5f + 0.5f);
                         if (dx < 0) dx = 0;
                         draw_text(rt, r, wfmt, wbuf, (UINT)wn, ox + col * cw_f + dx, y, span_w, glyph_h);
                         if (st.flags & PLEX_ATTR_UNDERLINE) {
-                            fill_rect(rt, r, ox + col * cw_f, y + glyph_h * 0.86f, ox + col * cw_f + span_w, y + glyph_h * 0.86f + 1.0f);
+                            float ly = y + (float)(int)(glyph_h * 0.86f + 0.5f);
+                            fill_rect(rt, r, ox + col * cw_f, ly, ox + col * cw_f + span_w, ly + 1.0f);
                         }
                         if (st.flags & PLEX_ATTR_STRIKE) {
-                            fill_rect(rt, r, ox + col * cw_f, y + glyph_h * 0.55f, ox + col * cw_f + span_w, y + glyph_h * 0.55f + 1.0f);
+                            float ly = y + (float)(int)(glyph_h * 0.55f + 0.5f);
+                            fill_rect(rt, r, ox + col * cw_f, ly, ox + col * cw_f + span_w, ly + 1.0f);
                         }
                     }
                     col += c->width == 2 ? 2 : 1;
@@ -550,9 +561,10 @@ void renderer_paint(Pane *p) {
                 float thumb_h = track_h * (float)f->rows / (float)total;
                 if (thumb_h < 28.0f) thumb_h = 28.0f;
                 if (thumb_h > track_h) thumb_h = track_h;
+                thumb_h = (float)(int)(thumb_h + 0.5f);
                 float travel = track_h - thumb_h;
                 float pos = f->sb_count > 0 ? (float)f->scroll_offset / (float)f->sb_count : 0.0f;
-                float ty = travel * (1.0f - pos);
+                float ty = (float)(int)(travel * (1.0f - pos) + 0.5f);
                 set_brush(r, light ? 0xB0B0B0 : 0x6E6E6E, 0.95f);
                 fill_rect(rt, r, sx0 + 2.0f, ty, sx1 - 2.0f, ty + thumb_h);
             }

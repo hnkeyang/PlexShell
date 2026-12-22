@@ -38,8 +38,11 @@ static HFONT select_ui_font(HDC dc, bool bold, HFONT *old) {
     return *old;
 }
 
+static int g_draw_scale = 1;
+
 static void fill_col(HDC dc, int x, int y, int w, int h, COLORREF col) {
-    RECT r = {x, y, x + w, y + h};
+    int s = g_draw_scale;
+    RECT r = {x * s, y * s, (x + w) * s, (y + h) * s};
     HBRUSH b = CreateSolidBrush(col);
     FillRect(dc, &r, b);
     DeleteObject(b);
@@ -53,10 +56,11 @@ static void frame_col(HDC dc, int x, int y, int w, int h, COLORREF col, int thic
 }
 
 static void line_col(HDC dc, int x0, int y0, int x1, int y1, COLORREF col, int thick) {
-    HPEN pen = CreatePen(PS_SOLID, thick, col);
+    int s = g_draw_scale;
+    HPEN pen = CreatePen(PS_SOLID, thick * s, col);
     HGDIOBJ old = SelectObject(dc, pen);
-    MoveToEx(dc, x0, y0, NULL);
-    LineTo(dc, x1, y1);
+    MoveToEx(dc, x0 * s, y0 * s, NULL);
+    LineTo(dc, x1 * s, y1 * s);
     SelectObject(dc, old);
     DeleteObject(pen);
 }
@@ -89,7 +93,18 @@ static HDC begin_buffer(HWND hwnd, PAINTSTRUCT *ps, HBITMAP *bmp, HGDIOBJ *old, 
     if (*w < 1) *w = 1;
     if (*h < 1) *h = 1;
     HDC mem = CreateCompatibleDC(dc);
-    *bmp = CreateCompatibleBitmap(dc, *w, *h);
+    /* Use a 32bpp top-down DIB so GDI ClearType stays enabled in the offscreen buffer. */
+    BITMAPINFO bmi;
+    memset(&bmi, 0, sizeof bmi);
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = *w;
+    bmi.bmiHeader.biHeight = -*h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    *bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!*bmp) *bmp = CreateCompatibleBitmap(dc, *w, *h);
     *old = SelectObject(mem, *bmp);
     return mem;
 }
@@ -173,13 +188,11 @@ static void toolbar_calc(HWND hwnd) {
 }
 
 static void tb_fill(HDC dc, int x, int y, int w, int h, COLORREF c) {
-    RECT r = {x, y, x + w, y + h};
-    HBRUSH b = CreateSolidBrush(c);
-    FillRect(dc, &r, b);
-    DeleteObject(b);
+    fill_col(dc, x, y, w, h, c);
 }
 
-static void draw_tool_icon(HDC dc, int id, int x, int y, bool disabled, bool active) {
+/* Pixel-aligned 16px toolbar icons: crisp at 100% scaling, like classic Xshell bitmaps. */
+static void draw_tool_icon16(HDC dc, int id, int x, int y, bool disabled, bool active) {
     COLORREF blue = disabled ? RGB(170, 170, 170) : RGB(58, 110, 165);
     COLORREF lblue = disabled ? RGB(205, 205, 205) : RGB(176, 205, 235);
     COLORREF green = disabled ? RGB(170, 170, 170) : RGB(40, 160, 80);
@@ -189,18 +202,23 @@ static void draw_tool_icon(HDC dc, int id, int x, int y, bool disabled, bool act
     COLORREF gray = disabled ? RGB(170, 170, 170) : RGB(120, 120, 120);
     switch (id) {
         case IDM_FILE_NEW_SESSION:
-            frame_col(dc, x + 1, y + 3, 17, 12, blue, 2);
-            tb_fill(dc, x + 4, y + 6, 11, 1, lblue);
-            tb_fill(dc, x + 7, y + 14, 7, 2, blue);
-            tb_fill(dc, x + 15, y + 13, 8, 2, green);
-            tb_fill(dc, x + 18, y + 10, 2, 8, green);
+            frame_col(dc, x + 1, y + 2, 12, 9, blue, 1);
+            tb_fill(dc, x + 2, y + 3, 10, 7, white);
+            tb_fill(dc, x + 3, y + 4, 8, 1, lblue);
+            tb_fill(dc, x + 11, y + 11, 4, 2, green);
+            tb_fill(dc, x + 12, y + 10, 2, 4, green);
             break;
         case IDM_FILE_QUICK_CONNECT: {
-            POINT pts[7] = {{x + 12, y + 1}, {x + 5, y + 13}, {x + 11, y + 13}, {x + 9, y + 22},
-                            {x + 18, y + 10}, {x + 12, y + 10}, {x + 15, y + 1}};
+            POINT pts[7] = {{x + 9, y + 1}, {x + 4, y + 9}, {x + 8, y + 9}, {x + 6, y + 15},
+                            {x + 12, y + 7}, {x + 8, y + 7}, {x + 10, y + 1}};
+            int s = g_draw_scale;
+            for (int i = 0; i < 7; i++) {
+                pts[i].x *= s;
+                pts[i].y *= s;
+            }
             HBRUSH b = CreateSolidBrush(yellow);
             HGDIOBJ ob = SelectObject(dc, b);
-            HPEN p = CreatePen(PS_SOLID, 1, disabled ? gray : RGB(190, 130, 10));
+            HPEN p = CreatePen(PS_SOLID, s, disabled ? gray : RGB(190, 130, 10));
             HGDIOBJ op = SelectObject(dc, p);
             Polygon(dc, pts, 7);
             SelectObject(dc, op);
@@ -210,86 +228,153 @@ static void draw_tool_icon(HDC dc, int id, int x, int y, bool disabled, bool act
             break;
         }
         case IDM_VIEW_PANEL:
-            frame_col(dc, x + 1, y + 3, 22, 17, blue, 1);
-            tb_fill(dc, x + 2, y + 4, 7, 15, lblue);
-            tb_fill(dc, x + 10, y + 6, 11, 1, blue);
-            tb_fill(dc, x + 10, y + 9, 9, 1, blue);
-            tb_fill(dc, x + 10, y + 12, 11, 1, blue);
-            tb_fill(dc, x + 10, y + 15, 7, 1, blue);
+            frame_col(dc, x + 1, y + 2, 14, 12, blue, 1);
+            tb_fill(dc, x + 2, y + 3, 4, 10, lblue);
+            tb_fill(dc, x + 7, y + 4, 6, 1, blue);
+            tb_fill(dc, x + 7, y + 7, 5, 1, blue);
+            tb_fill(dc, x + 7, y + 10, 6, 1, blue);
             break;
         case IDM_VIEW_SPLIT_H:
-            frame_col(dc, x + 1, y + 3, 22, 17, blue, 1);
-            tb_fill(dc, x + 2, y + 4, 9, 15, lblue);
-            tb_fill(dc, x + 12, y + 4, 10, 15, white);
-            line_col(dc, x + 11, y + 3, x + 11, y + 20, blue, 2);
+            frame_col(dc, x + 1, y + 2, 14, 12, blue, 1);
+            tb_fill(dc, x + 2, y + 3, 6, 10, lblue);
+            tb_fill(dc, x + 9, y + 3, 5, 10, white);
+            line_col(dc, x + 8, y + 2, x + 8, y + 13, blue, 1);
             break;
         case IDM_VIEW_SPLIT_V:
-            frame_col(dc, x + 1, y + 3, 22, 17, blue, 1);
-            tb_fill(dc, x + 2, y + 4, 20, 6, lblue);
-            tb_fill(dc, x + 2, y + 12, 20, 7, white);
-            line_col(dc, x + 1, y + 11, x + 22, y + 11, blue, 2);
+            frame_col(dc, x + 1, y + 2, 14, 12, blue, 1);
+            tb_fill(dc, x + 2, y + 3, 12, 5, lblue);
+            tb_fill(dc, x + 2, y + 9, 12, 4, white);
+            line_col(dc, x + 1, y + 8, x + 14, y + 8, blue, 1);
             break;
         case IDM_EDIT_COPY:
-            frame_col(dc, x + 7, y + 3, 13, 16, gray, 1);
-            tb_fill(dc, x + 8, y + 4, 11, 14, white);
-            frame_col(dc, x + 3, y + 6, 13, 16, blue, 1);
-            tb_fill(dc, x + 4, y + 7, 11, 14, white);
-            tb_fill(dc, x + 6, y + 10, 7, 1, blue);
-            tb_fill(dc, x + 6, y + 13, 7, 1, blue);
-            tb_fill(dc, x + 6, y + 16, 5, 1, blue);
+            frame_col(dc, x + 6, y + 2, 8, 10, gray, 1);
+            tb_fill(dc, x + 7, y + 3, 6, 8, white);
+            frame_col(dc, x + 2, y + 5, 9, 10, blue, 1);
+            tb_fill(dc, x + 3, y + 6, 7, 8, white);
+            tb_fill(dc, x + 4, y + 8, 5, 1, blue);
+            tb_fill(dc, x + 4, y + 11, 5, 1, blue);
             break;
         case IDM_EDIT_PASTE:
-            tb_fill(dc, x + 4, y + 2, 15, 4, gray);
-            frame_col(dc, x + 3, y + 4, 18, 18, blue, 1);
-            tb_fill(dc, x + 4, y + 5, 16, 16, white);
-            tb_fill(dc, x + 8, y + 2, 7, 4, gray);
-            tb_fill(dc, x + 7, y + 10, 10, 1, blue);
-            tb_fill(dc, x + 7, y + 13, 10, 1, blue);
-            tb_fill(dc, x + 7, y + 16, 7, 1, blue);
+            frame_col(dc, x + 3, y + 2, 10, 13, blue, 1);
+            tb_fill(dc, x + 4, y + 3, 8, 11, white);
+            tb_fill(dc, x + 6, y + 1, 4, 3, gray);
+            tb_fill(dc, x + 5, y + 7, 6, 1, blue);
+            tb_fill(dc, x + 5, y + 10, 6, 1, blue);
+            tb_fill(dc, x + 5, y + 13, 4, 1, blue);
             break;
         case IDM_TOOLS_LOG: {
             COLORREF lc = active ? RGB(30, 150, 70) : blue;
-            frame_col(dc, x + 4, y + 2, 15, 20, lc, 1);
-            tb_fill(dc, x + 5, y + 3, 13, 18, active ? RGB(235, 248, 238) : white);
-            tb_fill(dc, x + 7, y + 7, 9, 1, lc);
-            tb_fill(dc, x + 7, y + 10, 9, 1, lc);
-            tb_fill(dc, x + 7, y + 13, 9, 1, lc);
-            tb_fill(dc, x + 7, y + 16, 6, 1, lc);
-            if (active && !disabled) tb_fill(dc, x + 15, y + 2, 5, 5, red);
+            frame_col(dc, x + 3, y + 1, 10, 14, lc, 1);
+            tb_fill(dc, x + 4, y + 2, 8, 12, active ? RGB(235, 248, 238) : white);
+            tb_fill(dc, x + 5, y + 4, 6, 1, lc);
+            tb_fill(dc, x + 5, y + 7, 6, 1, lc);
+            tb_fill(dc, x + 5, y + 10, 6, 1, lc);
+            tb_fill(dc, x + 5, y + 13, 4, 1, lc);
+            if (active && !disabled) tb_fill(dc, x + 11, y + 1, 3, 3, red);
             break;
         }
         case IDM_TOOLS_DISCONNECT:
-            line_col(dc, x + 5, y + 5, x + 19, y + 19, red, 3);
-            line_col(dc, x + 19, y + 5, x + 5, y + 19, red, 3);
+            line_col(dc, x + 3, y + 3, x + 12, y + 12, red, 2);
+            line_col(dc, x + 12, y + 3, x + 3, y + 12, red, 2);
             break;
         default:
-            frame_col(dc, x + 2, y + 3, 20, 18, gray, 1);
+            frame_col(dc, x + 2, y + 2, 12, 12, gray, 1);
             break;
     }
     (void)id;
 }
 
 static void draw_tool_icon_scaled(HDC dc, int id, int x, int y, int size, bool disabled, bool active, COLORREF bg) {
-    if (size >= 24) {
-        draw_tool_icon(dc, id, x, y, disabled, active);
+    if (size < 8) size = 8;
+    if (size <= 16) {
+        draw_tool_icon16(dc, id, x, y, disabled, active);
         return;
     }
+    /* Scaled DPI: render the 16-unit icon at 4x into a DIB, then area-average down
+       to the exact target pixel size so edges stay smooth without StretchBlt blur. */
+    const int SS = 4;
+    const int SW = 16 * SS;
+    BITMAPINFO bmi;
+    memset(&bmi, 0, sizeof bmi);
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = SW;
+    bmi.bmiHeader.biHeight = -SW;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
     HDC mem = CreateCompatibleDC(dc);
-    HBITMAP bmp = CreateCompatibleBitmap(dc, 24, 24);
+    HBITMAP bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        DeleteDC(mem);
+        draw_tool_icon16(dc, id, x, y, disabled, active);
+        return;
+    }
     HGDIOBJ old = SelectObject(mem, bmp);
     HBRUSH br = CreateSolidBrush(bg);
-    RECT r = {0, 0, 24, 24};
+    RECT r = {0, 0, SW, SW};
     FillRect(mem, &r, br);
     DeleteObject(br);
-    draw_tool_icon(mem, id, 0, 0, disabled, active);
-    int oldMode = SetStretchBltMode(dc, HALFTONE);
-    POINT oldOrg;
-    SetBrushOrgEx(dc, 0, 0, &oldOrg);
-    StretchBlt(dc, x, y, size, size, mem, 0, 0, 24, 24, SRCCOPY);
-    SetStretchBltMode(dc, oldMode);
+    g_draw_scale = SS;
+    draw_tool_icon16(mem, id, 0, 0, disabled, active);
+    g_draw_scale = 1;
     SelectObject(mem, old);
-    DeleteObject(bmp);
     DeleteDC(mem);
+
+    unsigned char *dst = xcalloc((size_t)size * (size_t)size, 4);
+    const unsigned char *src = (const unsigned char *)bits;
+    for (int dy = 0; dy < size; dy++) {
+        float fy0 = (float)dy * (float)SW / (float)size;
+        float fy1 = (float)(dy + 1) * (float)SW / (float)size;
+        int iy0 = (int)fy0;
+        int iy1 = (int)(fy1 - 0.0001f) + 1;
+        if (iy1 > SW) iy1 = SW;
+        for (int dx = 0; dx < size; dx++) {
+            float fx0 = (float)dx * (float)SW / (float)size;
+            float fx1 = (float)(dx + 1) * (float)SW / (float)size;
+            int ix0 = (int)fx0;
+            int ix1 = (int)(fx1 - 0.0001f) + 1;
+            if (ix1 > SW) ix1 = SW;
+            float wsum = 0.0f, sb = 0.0f, sg = 0.0f, sr = 0.0f;
+            for (int sy = iy0; sy < iy1; sy++) {
+                float wy0 = (float)sy > fy0 ? (float)sy : fy0;
+                float wy1 = (float)(sy + 1) < fy1 ? (float)(sy + 1) : fy1;
+                float wy = wy1 - wy0;
+                if (wy <= 0.0f) continue;
+                for (int sx = ix0; sx < ix1; sx++) {
+                    float wx0 = (float)sx > fx0 ? (float)sx : fx0;
+                    float wx1 = (float)(sx + 1) < fx1 ? (float)(sx + 1) : fx1;
+                    float wx = wx1 - wx0;
+                    if (wx <= 0.0f) continue;
+                    float wt = wx * wy;
+                    const unsigned char *px = src + ((size_t)sy * SW + (size_t)sx) * 4;
+                    sb += px[0] * wt;
+                    sg += px[1] * wt;
+                    sr += px[2] * wt;
+                    wsum += wt;
+                }
+            }
+            unsigned char *o = dst + ((size_t)dy * size + (size_t)dx) * 4;
+            if (wsum > 0.0f) {
+                o[0] = (unsigned char)(sb / wsum + 0.5f);
+                o[1] = (unsigned char)(sg / wsum + 0.5f);
+                o[2] = (unsigned char)(sr / wsum + 0.5f);
+            }
+            o[3] = 255;
+        }
+    }
+    DeleteObject(bmp);
+    BITMAPINFO dbmi;
+    memset(&dbmi, 0, sizeof dbmi);
+    dbmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    dbmi.bmiHeader.biWidth = size;
+    dbmi.bmiHeader.biHeight = -size;
+    dbmi.bmiHeader.biPlanes = 1;
+    dbmi.bmiHeader.biBitCount = 32;
+    dbmi.bmiHeader.biCompression = BI_RGB;
+    StretchDIBits(dc, x, y, size, size, 0, 0, size, size, dst, &dbmi, DIB_RGB_COLORS, SRCCOPY);
+    free(dst);
 }
 
 static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {

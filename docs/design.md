@@ -383,6 +383,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
   11. `EndDraw`。
 - **主题**（`src/core/style.h` + `src/core/theme.c`）：内置 `classic`（默认前景 `0xD4D4D4`、背景 `0x000000`、选区背景 `0x3A6EA5`）、`campbell`、`solarized-dark`、`one-dark`、`dracula`、`solarized-light`、`light` 七套配色。每个窗格通过 `pane_theme(p)` 取自己的 `PlexTheme`（会话配置优先，否则用全局默认 `g_theme`），渲染时按该主题解析前景/背景/光标/选区色（`plex_resolve_fg_in/bg_in`）；`term_apply_theme_of(Term*, const PlexTheme*)` 把对应调色板与默认色注入 libvterm 实例（`plex_xterm256_in`）。终端字体族/字号由 `pane_apply_metrics` 按窗格会话配置传入 `renderer_set_font`（失败时回退 Consolas / Cascadia Mono / Courier New），光标形状读取 `pane_cursor_style(p)`。日志器仍使用全局 `g_theme` 调色板。
 - **DPI**：`renderer_set_font(font_pt, dpi)` 在字体或 DPI 变化时重建文本格式与度量；`App_ApplyDpi` 遍历所有窗格更新并触发重排。
+- **清晰度处理**：终端字号像素、单元格宽高（由 “M” 度量取整）和文字/下划线/光标/滚动条坐标均对齐整数像素；渲染目标显式启用 `D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE`，`DrawText` 使用 `DWRITE_MEASURING_MODE_GDI_CLASSIC`，减少小字号在深色背景上的发虚与彩边。自绘控件（`chrome.c`）使用 32bpp top-down DIB Section 双缓冲以保留 GDI ClearType；工具栏图标改为 16px 像素对齐矢量绘制（高 DPI 下先 4x 超采样再按目标像素面积平均缩放），不再使用 24→16 的 `StretchBlt` 缩放。
 
 ---
 
