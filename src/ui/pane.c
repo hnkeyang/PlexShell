@@ -1068,6 +1068,12 @@ static bool key_produces_char(WPARAM vk) {
     }
 }
 
+static int alt_digit_tab_index(WPARAM vk) {
+    if (vk >= '1' && vk <= '9') return (int)(vk - '1');
+    if (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9) return (int)(vk - VK_NUMPAD1);
+    return -1;
+}
+
 static bool pane_on_keydown(Pane *p, WPARAM vk, LPARAM lp) {
     (void)lp;
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
@@ -1134,6 +1140,15 @@ static bool pane_on_keydown(Pane *p, WPARAM vk, LPARAM lp) {
         return false;
     }
 
+    if (alt && !ctrl) {
+        int ti = alt_digit_tab_index(vk);
+        if (ti >= 0) {
+            if (ti < g_app.tab_count) App_SetActiveTab(ti);
+            p->swallow_char = true;
+            return true;
+        }
+    }
+
     if (!ctrl && !alt && vk == VK_INSERT) {
         if (shift) {
             pane_paste(p);
@@ -1167,6 +1182,12 @@ static bool pane_on_syskeydown(Pane *p, WPARAM vk, LPARAM lp) {
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
     if (!alt || ctrl) return false;
     if (vk == VK_F4 || vk == VK_MENU || vk == VK_SPACE || vk == VK_TAB || vk == VK_ESCAPE) return false;
+    int dti = alt_digit_tab_index(vk);
+    if (dti >= 0) {
+        if (dti < g_app.tab_count) App_SetActiveTab(dti);
+        p->swallow_char = true;
+        return true;
+    }
     if (pane_showing_local(p)) {
         p->swallow_char = true;
         return true;

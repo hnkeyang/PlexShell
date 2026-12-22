@@ -439,10 +439,11 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `Ctrl+A` | 全选当前屏幕 |
 | `Ctrl+T` / `Ctrl+W` | 新建标签页 / 关闭标签页 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个标签页 |
+| `Alt+1`…`Alt+9` | 切换到指定编号的标签页（`App_SetActiveTab`，编号为标签标题前的序号；超出标签数时忽略） |
 | `Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` | 放大 / 缩小 / 重置终端字号（有会话时保存到该会话的 `sessions.json` 配置，否则保存到 `settings.json`） |
 | `Ctrl+滚轮` | 字号缩放 |
 | `Shift+PageUp` / `Shift+PageDown` | 回滚缓冲上/下翻一页 |
-| `Alt+键` | 发送 `ESC` + 字符（不拦截 `Alt+F4`、`Alt+Space`、`Alt+Tab` 等系统快捷键） |
+| `Alt+键` | 发送 `ESC` + 字符（`Alt+1`…`Alt+9` 用于切换标签页；不拦截 `Alt+F4`、`Alt+Space`、`Alt+Tab` 等系统快捷键） |
 | 其他 `Ctrl+字母` | 生成对应控制字符（`^A`…`^Z`）发送；未处理的字符交由 `WM_CHAR` |
 | `F1`–`F12`、方向键、Home/End/Ins/Del/PgUp/PgDn、Enter/Tab/Backspace/Esc | 经 libvterm `term_encode_key` 编码，遵循远端应用光标/键盘模式 |
 
@@ -623,7 +624,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 - 粘贴：`Shift+Insert`、`Ctrl+V`、`Ctrl+Shift+V`
 - 全选：`Ctrl+A`
 - 发送中断：无选区时 `Ctrl+C`
-- 标签页：`Ctrl+T` 新建、`Ctrl+W` 关闭、`Ctrl+Tab` / `Ctrl+Shift+Tab` 切换
+- 标签页：`Ctrl+T` 新建、`Ctrl+W` 关闭、`Ctrl+Tab` / `Ctrl+Shift+Tab` 切换、`Alt+1`…`Alt+9` 按编号切换
 - 字号：`Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` / `Ctrl+滚轮`
 - 回滚：滚轮、`Shift+PageUp` / `Shift+PageDown`、滚动条点击上下翻页
 - 选择：拖动、双击选词、三击选行；右键菜单
