@@ -4,12 +4,313 @@
 
 #include <commctrl.h>
 #include <objbase.h>
+#include <shellapi.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 
 static const wchar_t *MAIN_CLASS = L"PlexShellMainWindow";
+
+/* ---------------- command line ---------------- */
+
+typedef struct {
+    bool have_target;
+    int protocol;
+    char host[256];
+    int port;
+    char user[128];
+    bool has_user;
+    char title[128];
+    wchar_t error[512];
+} CliOptions;
+
+static CliOptions g_cli;
+
+#define PLEX_INSTANCE_MUTEX L"Local\\PlexShell.Instance"
+#define PLEX_CLI_COPYDATA 0x504C5843u
+#define PLEX_CLI_FORWARD_OK 1
+
+static HANDLE g_instance_mutex = NULL;
+
+static bool cli_span_copy(char *dst, size_t cap, const char *s, const char *e) {
+    size_t n = (size_t)(e - s);
+    if (n == 0 || n >= cap) return false;
+    memcpy(dst, s, n);
+    dst[n] = 0;
+    return true;
+}
+
+static bool cli_span_port(const char *s, const char *e, int *out) {
+    if (s >= e) return false;
+    long v = 0;
+    for (const char *p = s; p < e; p++) {
+        if (*p < '0' || *p > '9') return false;
+        v = v * 10 + (*p - '0');
+        if (v > 65535) return false;
+    }
+    if (v < 1) return false;
+    *out = (int)v;
+    return true;
+}
+
+static void cli_set_error(CliOptions *o, const wchar_t *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnwprintf(o->error, sizeof o->error / sizeof o->error[0], fmt, ap);
+    va_end(ap);
+    o->error[sizeof o->error / sizeof o->error[0] - 1] = 0;
+}
+
+static void cli_parse_url(CliOptions *o, const wchar_t *wurl) {
+    char *u8 = wide_to_utf8(wurl ? wurl : L"");
+    if (!u8) return;
+    char *url = u8;
+    while (*url == ' ' || *url == '\t') url++;
+    size_t len = strlen(url);
+    while (len > 0 && (url[len - 1] == ' ' || url[len - 1] == '\t' || url[len - 1] == '\r' || url[len - 1] == '\n')) {
+        url[--len] = 0;
+    }
+    const char *sep = strstr(url, "://");
+    if (!sep) {
+        cli_set_error(o, L"无法解析连接地址（应为 telnet://host:port 或 ssh://[user@]host[:port]）：%ls", wurl);
+        free(u8);
+        return;
+    }
+    int proto = -1;
+    size_t slen = (size_t)(sep - url);
+    if (slen == 6 && _strnicmp(url, "telnet", 6) == 0) proto = PLEX_PROTO_TELNET;
+    else if (slen == 3 && _strnicmp(url, "ssh", 3) == 0) proto = PLEX_PROTO_SSH;
+    if (proto < 0) {
+        cli_set_error(o, L"不支持的协议（仅支持 telnet:// 与 ssh://）：%ls", wurl);
+        free(u8);
+        return;
+    }
+    int defport = proto == PLEX_PROTO_TELNET ? 23 : 22;
+    const char *a = sep + 3;
+    const char *end = a;
+    while (*end && *end != '/' && *end != '?' && *end != '#') end++;
+    const char *at = NULL;
+    for (const char *q = a; q < end; q++) {
+        if (*q == '@') at = q;
+    }
+    const char *hs = a;
+    char user[128] = "";
+    bool has_user = false;
+    if (at) {
+        if (!cli_span_copy(user, sizeof user, a, at)) {
+            cli_set_error(o, L"连接地址中的用户名无效：%ls", wurl);
+            free(u8);
+            return;
+        }
+        has_user = true;
+        hs = at + 1;
+    }
+    char host[256] = "";
+    int port = defport;
+    if (hs < end && *hs == '[') {
+        const char *rb = memchr(hs + 1, ']', (size_t)(end - hs - 1));
+        if (!rb || !cli_span_copy(host, sizeof host, hs + 1, rb)) {
+            cli_set_error(o, L"连接地址中的主机名无效：%ls", wurl);
+            free(u8);
+            return;
+        }
+        if (rb + 1 < end) {
+            if (rb[1] != ':' || !cli_span_port(rb + 2, end, &port)) {
+                cli_set_error(o, L"连接地址中的端口无效：%ls", wurl);
+                free(u8);
+                return;
+            }
+        }
+    } else {
+        const char *colon = NULL;
+        int colons = 0;
+        for (const char *q = hs; q < end; q++) {
+            if (*q == ':') {
+                colon = q;
+                colons++;
+            }
+        }
+        const char *he = end;
+        if (colons == 1) {
+            he = colon;
+            if (!cli_span_port(colon + 1, end, &port)) {
+                cli_set_error(o, L"连接地址中的端口无效：%ls", wurl);
+                free(u8);
+                return;
+            }
+        }
+        if (!cli_span_copy(host, sizeof host, hs, he)) {
+            cli_set_error(o, L"连接地址中的主机名无效：%ls", wurl);
+            free(u8);
+            return;
+        }
+    }
+    o->have_target = true;
+    o->protocol = proto;
+    str_copy(o->host, sizeof o->host, host);
+    o->port = port;
+    o->has_user = has_user;
+    if (has_user) str_copy(o->user, sizeof o->user, user);
+    else o->user[0] = 0;
+    free(u8);
+}
+
+static bool cli_flag_match(const wchar_t *arg, const wchar_t *name, const wchar_t **value) {
+    if (!arg || (arg[0] != L'-' && arg[0] != L'/')) return false;
+    arg++;
+    size_t n = wcslen(name);
+    if (_wcsnicmp(arg, name, n) != 0) return false;
+    if (arg[n] == 0) {
+        *value = NULL;
+        return true;
+    }
+    if (arg[n] == L'=') {
+        *value = arg + n + 1;
+        return true;
+    }
+    return false;
+}
+
+/* Xshell-compatible subset: -url <telnet://host:port | ssh://[user@]host[:port]>
+   and -newtab <title> (used by GNS3 console commands). */
+static void cli_parse_line(const wchar_t *cmdline, CliOptions *o) {
+    memset(o, 0, sizeof *o);
+    int argc = 0;
+    LPWSTR *argv = CommandLineToArgvW(cmdline && cmdline[0] ? cmdline : L"", &argc);
+    if (!argv) return;
+    for (int i = 1; i < argc; i++) {
+        const wchar_t *arg = argv[i];
+        const wchar_t *val = NULL;
+        if (cli_flag_match(arg, L"url", &val)) {
+            if (!val) {
+                if (i + 1 < argc) {
+                    val = argv[++i];
+                } else {
+                    cli_set_error(o, L"缺少 -url 参数值（应为 telnet://host:port 或 ssh://[user@]host[:port]）。");
+                    continue;
+                }
+            }
+            cli_parse_url(o, val);
+        } else if (cli_flag_match(arg, L"newtab", &val) || cli_flag_match(arg, L"new-tab", &val)) {
+            if (!val) {
+                if (i + 1 >= argc) continue;
+                val = argv[++i];
+            }
+            char *t = wide_to_utf8(val);
+            if (t) {
+                str_copy(o->title, sizeof o->title, t);
+                free(t);
+            }
+        } else if (_wcsnicmp(arg, L"telnet://", 9) == 0 || _wcsnicmp(arg, L"ssh://", 6) == 0) {
+            cli_parse_url(o, arg);
+        }
+    }
+    LocalFree(argv);
+}
+
+static void cli_parse_args(void) {
+    cli_parse_line(GetCommandLineW(), &g_cli);
+}
+
+static void cli_default_appearance(Profile *prof) {
+    if (!g_app.cfg) return;
+    str_copy(prof->color_scheme, sizeof prof->color_scheme, g_app.cfg->color_scheme);
+    str_copy(prof->font_family, sizeof prof->font_family, g_app.cfg->font_family);
+    prof->font_size = g_app.cfg->font_size;
+    prof->cursor_style = g_app.cfg->cursor_style;
+}
+
+static void cli_build_profile(const CliOptions *o, Profile *prof) {
+    if (o->protocol == PLEX_PROTO_SSH) {
+        int def_idx = g_app.cfg ? config_find_profile_by_name(g_app.cfg, "default") : -1;
+        if (def_idx >= 0) {
+            profile_copy(prof, &g_app.cfg->profiles[def_idx]);
+            prof->id[0] = 0;
+            prof->folder[0] = 0;
+        } else {
+            profile_init_defaults(prof);
+            cli_default_appearance(prof);
+            wchar_t wu[128];
+            DWORD wsz = (DWORD)(sizeof wu / sizeof wu[0]);
+            if (GetEnvironmentVariableW(L"USERNAME", wu, wsz) > 0 && wu[0]) {
+                char *u = wide_to_utf8(wu);
+                if (u) {
+                    str_copy(prof->username, sizeof prof->username, u);
+                    free(u);
+                }
+            }
+            if (!prof->username[0]) str_copy(prof->username, sizeof prof->username, "root");
+            prof->auth_method = PLEX_AUTH_PASSWORD;
+            prof->remember_password = false;
+        }
+        str_copy(prof->host, sizeof prof->host, o->host);
+        prof->port = o->port;
+        prof->protocol = PLEX_PROTO_SSH;
+        if (o->has_user) str_copy(prof->username, sizeof prof->username, o->user);
+    } else {
+        profile_init_defaults(prof);
+        cli_default_appearance(prof);
+        prof->protocol = PLEX_PROTO_TELNET;
+        str_copy(prof->host, sizeof prof->host, o->host);
+        prof->port = o->port;
+    }
+    if (o->title[0]) {
+        str_copy(prof->name, sizeof prof->name, o->title);
+    } else {
+        _snprintf(prof->name, sizeof prof->name, "%s:%d", o->host, o->port);
+        prof->name[sizeof(prof->name) - 1] = 0;
+    }
+}
+
+static void cli_connect_initial(const CliOptions *o) {
+    if (!o->have_target || o->error[0]) return;
+    Pane *p = App_ActivePane();
+    if (!p) {
+        Tab *t = App_NewEmptyTab();
+        if (t) p = t->active;
+    }
+    if (!p) return;
+    Profile *prof = xcalloc(1, sizeof *prof);
+    if (!prof) return;
+    cli_build_profile(o, prof);
+    App_ConnectPane(p, prof);
+    free(prof);
+}
+
+static bool cli_open_new_tab(const CliOptions *o) {
+    if (!o->have_target || o->error[0]) return false;
+    Profile *prof = xcalloc(1, sizeof *prof);
+    if (!prof) return false;
+    cli_build_profile(o, prof);
+    Tab *t = App_NewTabWithProfile(prof, true);
+    free(prof);
+    return t != NULL;
+}
+
+/* Hand the CLI target to an already running PlexShell window via WM_COPYDATA
+   so it opens a new tab there instead of spawning another window. */
+static bool cli_forward_existing(const CliOptions *o) {
+    if (!o->have_target || o->error[0]) return false;
+    HWND existing = NULL;
+    for (int i = 0; i < 40; i++) {
+        existing = FindWindowW(MAIN_CLASS, NULL);
+        if (existing) break;
+        Sleep(100);
+    }
+    if (!existing) return false;
+    const wchar_t *cmdline = GetCommandLineW();
+    COPYDATASTRUCT cds;
+    memset(&cds, 0, sizeof cds);
+    cds.dwData = PLEX_CLI_COPYDATA;
+    cds.cbData = (DWORD)((wcslen(cmdline) + 1) * sizeof(wchar_t));
+    cds.lpData = (void *)cmdline;
+    DWORD_PTR result = 0;
+    LRESULT sent = SendMessageTimeoutW(existing, WM_COPYDATA, 0, (LPARAM)&cds, SMTO_ABORTIFHUNG | SMTO_BLOCK, 5000,
+                                       &result);
+    return sent != 0 && result == PLEX_CLI_FORWARD_OK;
+}
 
 /* ---------------- menus ---------------- */
 
@@ -290,6 +591,20 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_NOTIFY:
             return 0;
+        case WM_COPYDATA: {
+            COPYDATASTRUCT *cds = (COPYDATASTRUCT *)lp;
+            if (!cds || cds->dwData != PLEX_CLI_COPYDATA || !cds->lpData || cds->cbData < sizeof(wchar_t)) return 0;
+            CliOptions opts;
+            cli_parse_line((const wchar_t *)cds->lpData, &opts);
+            if (opts.error[0]) {
+                MessageBoxW(hwnd, opts.error, L"PlexShell 命令行", MB_OK | MB_ICONWARNING);
+                return 0;
+            }
+            if (!cli_open_new_tab(&opts)) return 0;
+            if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+            return PLEX_CLI_FORWARD_OK;
+        }
         case WM_CLOSE:
             if (!g_app.closing) {
                 if (App_AnySessionConnected()) {
@@ -358,6 +673,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     (void)prev;
     (void)cmd;
     enable_dpi_awareness();
+    g_instance_mutex = CreateMutexW(NULL, FALSE, PLEX_INSTANCE_MUTEX);
+    bool instance_exists = g_instance_mutex != NULL && GetLastError() == ERROR_ALREADY_EXISTS;
+    cli_parse_args();
+    if (instance_exists && cli_forward_existing(&g_cli)) {
+        if (g_instance_mutex) CloseHandle(g_instance_mutex);
+        return 0;
+    }
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     INITCOMMONCONTROLSEX icc;
     icc.dwSize = sizeof icc;
@@ -419,6 +741,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     }
     ShowWindow(hwnd, show == SW_HIDE ? SW_SHOW : show);
     UpdateWindow(hwnd);
+    if (g_cli.error[0]) {
+        MessageBoxW(hwnd, g_cli.error, L"PlexShell 命令行", MB_OK | MB_ICONWARNING);
+    } else {
+        cli_connect_initial(&g_cli);
+    }
     focus_active_pane();
 
     MSG msg;
@@ -427,5 +754,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
         DispatchMessageW(&msg);
     }
     CoUninitialize();
+    if (g_instance_mutex) {
+        CloseHandle(g_instance_mutex);
+        g_instance_mutex = NULL;
+    }
     return (int)msg.wParam;
 }

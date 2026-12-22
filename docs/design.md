@@ -92,7 +92,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 
 | 文件 | 职责 | 关键接口 / 符号 |
 | --- | --- | --- |
-| `src/main.c` | 入口 `wWinMain`、DPI 感知、菜单构建、主窗口过程、`WM_COMMAND` 分发、删除/复制会话、退出清理 | `main_proc`、`build_menu` |
+| `src/main.c` | 入口 `wWinMain`、命令行参数解析（`-url`/`-newtab`）、DPI 感知、菜单构建、主窗口过程、`WM_COMMAND` 分发、删除/复制会话、退出清理 | `main_proc`、`build_menu`、`cli_parse_args`、`cli_connect_target` |
 | `src/ui/app.h` | UI 公共数据结构与函数声明 | `App`、`Tab`、`SplitNode`、`Pane`、`App_*` |
 | `src/ui/app.c` | 全局 `g_app`、标签/分屏树操作、焦点与标题、面板分组重建、字体/DPI/缩放、日志与重连命令 | `App_NewEmptyTab`、`App_SplitActive`、`App_CloseTab`、`App_ConnectPane`、`App_ApplyDpi` |
 | `src/ui/pane.c` | 终端窗格窗口类 `PlexPane`、本地 Shell 与行编辑、输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_display_term`、`pane_proc` |
@@ -526,6 +526,26 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 - 添加：链接栏最左侧的按钮为 Xshell 风格图标（线框小窗口 + 右下实心右箭头），鼠标悬停时高亮并弹出 tooltip“添加到链接栏”；点击调用 `App_AddActiveSessionToLinks()`，把当前活动窗格的会话移入 `Links` 目录（临时会话如 `ssh host port` 会先作为新会话档案加入 `profiles`，重名时追加序号）；保存 `sessions.json` 并刷新会话管理器与链接栏。无活动会话时按钮置灰，点击发出提示音。
 - 交互：链接项以书签轮廓图标加会话名显示；单击链接项在新标签页中连接该会话；按住并左右拖动超过 4px 进入拖动排序，显示插入位置竖线，松开后由 `App_MoveLinkSession(from, to)` 在 `profiles` 数组中重排 `Links` 会话的槽位并保存配置，使新顺序在下次启动时保持；悬停高亮、`WM_MOUSELEAVE` 清除悬停。无链接时显示提示“点击左侧按钮将当前会话添加到链接栏”。
 
+### 9.11 命令行启动（Xshell 5 兼容）
+
+`wWinMain` 在创建窗口前调用 `cli_parse_args()`（`CommandLineToArgvW`），支持用于 **GNS3 设备 Console** 的 Xshell 风格参数：
+
+```text
+PlexShell.exe -url telnet://%h:%p -newtab %d
+```
+
+- `-url <地址>`（也接受 `-url=<地址>`、`/url`，或直接传入 `telnet://...` / `ssh://...` 参数）：解析 `telnet://[user@]host[:port]` 与 `ssh://[user@]host[:port]`，协议名不区分大小写；未指定端口时 Telnet 默认 23、SSH 默认 22；支持 `[IPv6]:port` 形式；忽略地址中的 `/路径`、`?查询`、`#片段` 部分。解析失败时把错误文本写入 `g_cli.error`（地址格式、协议或端口无效等）。
+- `-newtab <标题>`（也接受 `-newtab=<标题>`、`-new-tab`）：UTF-8 保存到 `g_cli.title`，用作临时会话的 `Profile.name`，因此标签栏显示 `序号 标题`、窗口标题显示 `标题 - PlexShell`。参数顺序任意，未知参数忽略。
+- **复用已有窗口（单实例转发）**：`wWinMain` 启动时用命名互斥量 `Local\PlexShell.Instance` 判断是否已有实例在运行；若已完成启动且本次命令行带有有效的 `-url` 目标（`cli_forward_existing`），则轮询 `FindWindowW(L"PlexShellMainWindow")` 找到已有主窗口（最多约 4 秒，覆盖另一实例正在启动的竞态），用 `SendMessageTimeoutW(WM_COPYDATA, dwData=0x504C5843)` 把 `GetCommandLineW()` 字符串发给已有窗口并退出：
+  - 已有窗口的 `main_proc` 在 `WM_COPYDATA` 中调用 `cli_parse_line` 重新解析参数，成功则通过 `cli_open_new_tab` → `App_NewTabWithProfile(prof, true)` 在现有窗口中新建标签页并连接（临时档案，不写入 `sessions.json`），必要时 `ShowWindow(SW_RESTORE)` 还原最小化窗口并 `SetForegroundWindow`，返回 `PLEX_CLI_FORWARD_OK`（1）。
+  - 若标签页已达上限、发送超时/失败或目标无效，则返回 0/失败，当前进程回退为正常新建窗口流程。无参数启动不转发，仍打开新窗口。
+  - 所有实例都会创建/打开该互斥量句柄并在退出时关闭（进程退出时系统自动释放）。
+- 窗口显示后（`ShowWindow`/`UpdateWindow` 之后）：若 `g_cli.error` 非空则弹出“PlexShell 命令行”提示框并正常进入本地 Shell；否则调用 `cli_connect_initial(&g_cli)`（初始标签页尚未连接时）：
+  - 取首个标签页的窗格（`App_ActivePane()`），用 `xcalloc` 创建临时 `Profile`。
+  - Telnet：`profile_init_defaults` + 复制全局默认外观（`color_scheme`/`font_family`/`font_size`/`cursor_style`），设置 `protocol = PLEX_PROTO_TELNET`、`host`、`port`。
+  - SSH：若存在名为 `default` 的会话则 `profile_copy` 继承其设置（清空 `id`/`folder`），否则默认档案 + 全局外观 + `USERNAME` 环境变量（回退 `root`）作为用户名，密码认证；随后覆盖 `host`/`port`/`protocol`，URL 中带有 `user@` 时覆盖 `username`。
+  - `name` 取 `-newtab` 标题，否则 `host:port`；调用 `App_ConnectPane(p, prof)` 连接并释放临时档案。临时会话不加入 `cfg->profiles`，不会写入 `sessions.json`。
+
 ---
 
 ## 10. 配置、数据文件与安全
@@ -612,7 +632,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 - 仅支持 `password` / `publickey`（libssh2 内存私钥，支持 `.pub` 可选） / `keyboard-interactive` 三种认证；不支持 PuTTY `.ppk` 专用格式转换、智能卡、Kerberos/GSSAPI。
 - 终端画布未做光标闪烁、未支持用户自定义配色（内置预设之外）与选中文本后按键自动清除选区等细节。
 - 键盘映射为内置固定规则，尚不支持自定义键映射或 Xshell 的 `.key` 映射文件。
-- 无窗口位置/大小记忆、无自动更新、无单实例限制、无命令行参数自动化。
+- 无窗口位置/大小记忆、无自动更新；无参数启动不限制单实例（仍可打开多个窗口），仅带 `-url` 的命令行启动会复用已有窗口新建标签；命令行仅支持 Xshell 风格的 `-url` / `-newtab`（GNS3 Console 等场景），不支持其余 Xshell 命令行选项（如 `-login`/`-pass`/`-ssh` 等）。
 - 本地 Shell 仅支持内置命令（`list`/`ssh`/`telnet`/`open`/`new`/`reconnect`/`clear`/`quit`/`exit`/`help`），不是完整的本地命令解释器；`ssh` 直连不解析 `~/.ssh/config`、`-p` 等选项与 IPv6 字面量端口写法；Telnet 仅实现基础选项协商（NAWS/TTYPE/SGA/ECHO/BINARY），不支持 LINEMODE 等高级选项。
 - 标签页关闭后不保留“最近关闭”恢复；启动时总是创建一个空标签页，不自动恢复上次会话。
 
