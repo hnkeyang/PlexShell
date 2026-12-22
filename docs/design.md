@@ -97,7 +97,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/ui/pane.c` | 终端窗格窗口类 `PlexPane`、本地 Shell 与行编辑、输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_display_term`、`pane_proc` |
 | `src/ui/chrome.c` | 七个自绘控件窗口类（工具栏、链接栏、标签栏、会话管理器、状态栏、TabView、分隔条）、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
 | `src/ui/render.c` | Direct2D/DirectWrite 渲染器 | `renderer_create`、`renderer_paint`、`renderer_set_font` |
-| `src/ui/dialogs.c` | 资源对话框逻辑 | `dialogs_show_session`、`dialogs_show_quick`、`dialogs_ask_prompt` |
+| `src/ui/dialogs.c` | 资源对话框逻辑 | `dialogs_show_session`、`dialogs_show_quick`、`dialogs_ask_prompt`、`dialogs_ask_confirm`（主机密钥确认：隐藏输入框并收缩对话框） |
 | `src/ui/resources.rc` / `resource.h` / `resources.manifest` / `plexshell.ico` | 对话框资源、命令与控件 ID、应用图标（`IDI_APPICON`，16–256 px 多尺寸 ICO，窗口使用 `LoadImageW` 加载大/小图标）、清单（Common Controls v6、PerMonitorV2、longPathAware） | `IDD_*`、`IDC_*`、`IDM_*`、`IDI_APPICON` |
 | `assets/icons/` | 对外发布用图标资源集：`plexshell.ico`（16/20/24/32/40/48/64/128/256 px）、`plexshell.svg`（矢量源文件）、`plexshell-{16,24,32,48,64,128,256,512,1024}.png` | — |
 | `src/term/term.c` | libvterm 封装 | `Term`、`term_create`、`term_feed`、`term_snapshot`、`term_encode_*`、`term_mouse_*`、`term_copy_range` |
@@ -206,7 +206,7 @@ worker 通过 `PostMessageW(s->notify, PLEX_WM_SESSION_EVENT, 0, (LPARAM)ev)` �
 | `type` | 含义 | 字段 | UI 处理 |
 | --- | --- | --- | --- |
 | `SEV_STATE` | 会话状态变化 | `state`、`text` | 更新窗格状态文本；连接成功重置滚动；断开/失败清理日志状态并将窗格退回本地 Shell（打印断开/失败原因与新提示符）；刷新工具栏/状态栏/菜单 |
-| `SEV_PROMPT` | 需要用户交互（认证/主机密钥） | `code` = `PromptKind` | 读取 `SessionPrompt`，调用 `dialogs_ask_prompt`，再 `session_prompt_answer` |
+| `SEV_PROMPT` | 需要用户交互（认证/主机密钥） | `code` = `PromptKind` | 读取 `SessionPrompt`，密码/口令/键盘交互调用 `dialogs_ask_prompt`，主机密钥确认调用 `dialogs_ask_confirm`，再 `session_prompt_answer` |
 | `SEV_TITLE` | 远端设置了窗口标题（OSC 0/2） | `text` | `App_SetPaneTitle` 更新标签页与主窗口标题 |
 | `SEV_BELL` | BEL | — | `MessageBeep(MB_OK)` |
 | `SEV_TERM` | 终端内容已更新（合并投递） | — | 调整滚动/选区锚点，`session_ack_update`，`InvalidateRect` |

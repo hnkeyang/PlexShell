@@ -1627,8 +1627,9 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
             wchar_t *wx = utf8_to_wide(sp.text);
             wchar_t answer[512];
             answer[0] = 0;
-            bool ask_echo = sp.echo || sp.kind == PROMPT_HOSTKEY;
-            bool ok = dialogs_ask_prompt(p->hwnd ? p->hwnd : g_app.main, wt, wx, ask_echo, answer, 512);
+            bool ok;
+            if (sp.kind == PROMPT_HOSTKEY) ok = dialogs_ask_confirm(p->hwnd ? p->hwnd : g_app.main, wt, wx);
+            else ok = dialogs_ask_prompt(p->hwnd ? p->hwnd : g_app.main, wt, wx, sp.echo, answer, 512);
             free(wt);
             free(wx);
             if (sp.kind == PROMPT_HOSTKEY) {

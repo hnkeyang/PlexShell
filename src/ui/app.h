@@ -245,6 +245,7 @@ void dialogs_show_session(HWND parent, int profile_index);
 void dialogs_show_quick(HWND parent);
 void dialogs_show_appearance(HWND parent);
 bool dialogs_ask_prompt(HWND parent, const wchar_t *title, const wchar_t *text, bool echo, wchar_t *out, size_t cap);
+bool dialogs_ask_confirm(HWND parent, const wchar_t *title, const wchar_t *text);
 bool dialogs_browse_key(HWND parent, wchar_t *path, size_t cap);
 bool dialogs_browse_logfile(HWND parent, const wchar_t *initial, wchar_t *out, size_t cap);
 bool dialogs_browse_folder(HWND parent, wchar_t *path, size_t cap);

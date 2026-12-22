@@ -663,6 +663,7 @@ typedef struct {
     const wchar_t *title;
     const wchar_t *text;
     bool echo;
+    bool confirm_only;
     wchar_t *out;
     size_t cap;
 } PromptDlg;
@@ -676,15 +677,41 @@ static INT_PTR CALLBACK prompt_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             center_dialog(dlg);
             SetWindowTextW(dlg, d->title ? d->title : L"PlexShell");
             SetDlgItemTextW(dlg, IDC_PROMPT_TEXT, d->text ? d->text : L"");
-            if (!d->echo) SendDlgItemMessageW(dlg, IDC_PROMPT_EDIT, EM_SETPASSWORDCHAR, (WPARAM)L'\u25CF', 0);
-            SetFocus(GetDlgItem(dlg, IDC_PROMPT_EDIT));
+            if (d->confirm_only) {
+                /* No input needed: hide the edit box, move buttons up and shrink the dialog. */
+                ShowWindow(GetDlgItem(dlg, IDC_PROMPT_EDIT), SW_HIDE);
+                RECT unit = {0, 0, 0, 18};
+                MapDialogRect(dlg, &unit);
+                int dy = unit.bottom;
+                HWND okh = GetDlgItem(dlg, IDOK);
+                HWND cah = GetDlgItem(dlg, IDCANCEL);
+                RECT r;
+                if (okh && GetWindowRect(okh, &r)) {
+                    MapWindowPoints(NULL, dlg, (POINT *)&r, 2);
+                    MoveWindow(okh, r.left, r.top - dy, r.right - r.left, r.bottom - r.top, TRUE);
+                }
+                if (cah && GetWindowRect(cah, &r)) {
+                    MapWindowPoints(NULL, dlg, (POINT *)&r, 2);
+                    MoveWindow(cah, r.left, r.top - dy, r.right - r.left, r.bottom - r.top, TRUE);
+                }
+                RECT dr;
+                if (GetWindowRect(dlg, &dr)) {
+                    SetWindowPos(dlg, NULL, 0, 0, dr.right - dr.left, dr.bottom - dr.top - dy,
+                                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                SetFocus(okh ? okh : GetDlgItem(dlg, IDOK));
+            } else {
+                if (!d->echo) SendDlgItemMessageW(dlg, IDC_PROMPT_EDIT, EM_SETPASSWORDCHAR, (WPARAM)L'\u25CF', 0);
+                SetFocus(GetDlgItem(dlg, IDC_PROMPT_EDIT));
+            }
             return FALSE;
         }
         case WM_COMMAND: {
             int id = LOWORD(wp);
             if (id == IDOK) {
                 if (d && d->out && d->cap) {
-                    GetDlgItemTextW(dlg, IDC_PROMPT_EDIT, d->out, (int)d->cap);
+                    if (d->confirm_only) d->out[0] = 0;
+                    else GetDlgItemTextW(dlg, IDC_PROMPT_EDIT, d->out, (int)d->cap);
                 }
                 EndDialog(dlg, 1);
                 return TRUE;
@@ -708,8 +735,19 @@ bool dialogs_ask_prompt(HWND parent, const wchar_t *title, const wchar_t *text, 
     d.title = title;
     d.text = text;
     d.echo = echo;
+    d.confirm_only = false;
     d.out = out;
     d.cap = cap;
+    INT_PTR r = DialogBoxParamW(g_app.inst, MAKEINTRESOURCEW(IDD_PROMPT), parent, prompt_proc, (LPARAM)&d);
+    return r == 1;
+}
+
+bool dialogs_ask_confirm(HWND parent, const wchar_t *title, const wchar_t *text) {
+    PromptDlg d;
+    memset(&d, 0, sizeof d);
+    d.title = title;
+    d.text = text;
+    d.confirm_only = true;
     INT_PTR r = DialogBoxParamW(g_app.inst, MAKEINTRESOURCEW(IDD_PROMPT), parent, prompt_proc, (LPARAM)&d);
     return r == 1;
 }
