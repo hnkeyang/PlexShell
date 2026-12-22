@@ -60,6 +60,16 @@ static void line_col(HDC dc, int x0, int y0, int x1, int y1, COLORREF col, int t
     DeleteObject(pen);
 }
 
+static void fill_circle(HDC dc, int cx, int cy, int d, COLORREF col) {
+    HBRUSH b = CreateSolidBrush(col);
+    HGDIOBJ ob = SelectObject(dc, b);
+    HGDIOBJ op = SelectObject(dc, GetStockObject(NULL_PEN));
+    Ellipse(dc, cx - d / 2, cy - d / 2, cx - d / 2 + d, cy - d / 2 + d);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(b);
+}
+
 static void draw_text_rect(HDC dc, const wchar_t *text, RECT rc, COLORREF col, UINT flags, bool bold) {
     HFONT old;
     select_ui_font(dc, bold, &old);
@@ -421,6 +431,25 @@ static void tab_display_title(int idx, wchar_t *buf, size_t cap) {
     buf[cap - 1] = 0;
 }
 
+static COLORREF tab_status_color(int idx) {
+    Tab *tab = (idx >= 0 && idx < g_app.tab_count) ? g_app.tabs[idx] : NULL;
+    Pane *p = tab ? tab->active : NULL;
+    if (!p || !p->session) return RGB(220, 55, 45);
+    switch (p->state) {
+        case SS_CONNECTING:
+        case SS_HANDSHAKING:
+            return RGB(230, 150, 30);
+        case SS_HOSTKEY:
+        case SS_AUTHENTICATING:
+        case SS_OPENING:
+            return RGB(60, 130, 210);
+        case SS_CONNECTED:
+            return RGB(40, 170, 80);
+        default:
+            return RGB(220, 55, 45);
+    }
+}
+
 static void tabbar_calc(HWND hwnd) {
     memset(&g_tabgeom, 0, sizeof g_tabgeom);
     memset(g_tabgeom.rc, 0, sizeof g_tabgeom.rc);
@@ -434,14 +463,15 @@ static void tabbar_calc(HWND hwnd) {
     select_ui_font(dc, false, &old);
     int widths[PLEX_MAX_TABS];
     int total = 0;
+    int dot_extra = MulDiv(14, g_app.dpi, 96);
     for (int i = 0; i < g_app.tab_count; i++) {
         SIZE sz;
         wchar_t disp[300];
         tab_display_title(i, disp, 300);
         GetTextExtentPoint32W(dc, disp, (int)wcslen(disp), &sz);
-        int w = sz.cx + 46;
-        if (w < 108) w = 108;
-        if (w > 210) w = 210;
+        int w = sz.cx + 46 + dot_extra;
+        if (w < 108 + dot_extra) w = 108 + dot_extra;
+        if (w > 210 + dot_extra) w = 210 + dot_extra;
         widths[i] = w;
         total += w;
     }
@@ -532,6 +562,8 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             fill_col(dc, 0, h - 1, w, 1, RGB(140, 140, 140));
             HFONT f_old;
             select_ui_font(dc, false, &f_old);
+            int dot_d = MulDiv(9, g_app.dpi, 96);
+            int dot_gap = MulDiv(5, g_app.dpi, 96);
             for (int vi = 0; vi < g_tabgeom.visible_count; vi++) {
                 int i = g_tabgeom.vis_index[vi];
                 RECT rc = g_tabgeom.rc[i];
@@ -544,7 +576,10 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     fill_col(dc, rc.left, rc.top, 1, rc.bottom - rc.top, RGB(190, 190, 190));
                 }
                 fill_col(dc, rc.right - 1, rc.top, 1, rc.bottom - rc.top, RGB(190, 190, 190));
-                RECT tr = {rc.left + 8, rc.top, rc.right - 26, rc.bottom};
+                int dot_cx = rc.left + 8 + dot_d / 2;
+                int dot_cy = (rc.top + rc.bottom) / 2;
+                fill_circle(dc, dot_cx, dot_cy, dot_d, tab_status_color(i));
+                RECT tr = {rc.left + 8 + dot_d + dot_gap, rc.top, rc.right - 26, rc.bottom};
                 HFONT f = active && g_app.font_bold ? g_app.font_bold : g_app.font;
                 HFONT of = (HFONT)SelectObject(dc, f ? f : (HFONT)GetStockObject(DEFAULT_GUI_FONT));
                 SetBkMode(dc, TRANSPARENT);

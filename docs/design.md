@@ -391,7 +391,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `PlexShellMainWindow` | `main.c` | 顶层窗口：系统标题栏与菜单栏；客户区放工具栏、标签栏、会话管理器、标签视图区、状态栏；无边框拖拽逻辑交给系统 |
 | `PlexToolbar` | `chrome_create` | 经典工具栏：9 个带自绘图标的按钮（新建、快速连接、会话管理器、左右分屏、上下分屏、复制、粘贴、日志、断开）；悬停高亮、按下效果、禁用变灰、`会话管理器` 复选状态；不可用时按钮点击无效并提示 |
 | `PlexLinkBar` | `chrome_create` | 链接栏（工具栏与标签栏之间）：显示 `folder` 为 `Links` 的会话；最左侧为 Xshell 风格的“小窗口+右箭头”添加按钮（悬停提示“添加到链接栏”，`App_AddActiveSessionToLinks` 将当前活动窗格的会话移入 `Links` 目录并保存）；链接项带书签图标，点击通过 `App_ConnectInActivePaneOrNewTab` 打开会话（活动窗格为本地 Shell 时直接复用当前窗格，否则在新标签页连接）；按住拖动可调整链接顺序（`App_MoveLinkSession`，写回 `sessions.json` 的会话数组顺序，重启后保持） |
-| `PlexTabBar` | `chrome_create` | 标签栏：标签显示为“序号 标题”（序号为标签在 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），宽度随显示文本自适应（最小 108 px、最大 210 px，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建标签页并直接进入本地 Shell（不弹出快速连接；`+` 按钮宽 28 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白同样新建本地 Shell 标签 |
+| `PlexTabBar` | `chrome_create` | 标签栏：标签显示为“序号 标题”（序号为标签在 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），编号左侧绘制连接状态圆点（绿=已连接、橙=连接中、蓝=认证/打开中、红=未连接/失败）；宽度随显示文本自适应（最小 122 px、最大 224 px，含圆点预留，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建标签页并直接进入本地 Shell（不弹出快速连接；`+` 按钮宽 28 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白同样新建本地 Shell 标签 |
 | `PlexPanel` | `chrome_create` | 会话管理器面板：标题“会话管理器”；按文件夹分组显示会话（头部行 + 会话行）；底部“新建/编辑/复制/删除”按钮；右键菜单“连接/编辑/复制/删除”；双击会话连接；选中项高亮；滚轮滚动 |
 | `PlexStatusBar` | `chrome_create` | 状态栏：连接状态圆点与 `SSH2 user@host:port 状态`（Telnet 会话为 `TELNET host:port 状态`；失败时显示错误摘要）、当前窗格尺寸 `尺寸: 列x行`、日志状态 `日志: 记录中/关闭`、`PlexShell 版本` |
 | `PlexTabView` | `tabview_create` | 每个标签页的容器窗口，负责布局子窗格与分隔条（`WM_SIZE` → `tabview_layout`）；隐藏非活动标签视图 |
@@ -502,6 +502,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 ### 9.8 标签页
 
 - 标题来源：连接时默认取 `profile.name`；远端通过 OSC 0/2 设置标题后由 `App_SetPaneTitle` 记录在窗格的 `remote_title`，但标签页始终优先使用会话名（仅在窗格没有关联档案时才使用远端标题）；一个标签内有多个窗格时，标签标题跟随当前活动窗格。标签栏绘制时统一格式化为 `"%d %ls"`（序号 + 标题）。
+- 状态圆点：标签栏在每个标签编号左侧绘制一个直径 9px（按 DPI 缩放）的圆点，颜色取自该标签活动窗格（`tab->active`）的会话状态（`tab_status_color`）：已连接 `SS_CONNECTED` 为绿色、`SS_CONNECTING`/`SS_HANDSHAKING` 为橙色、`SS_HOSTKEY`/`SS_AUTHENTICATING`/`SS_OPENING` 为蓝色、无会话/`SS_DISCONNECTED`/`SS_FAILED` 等其他状态为红色。标签宽度计算会为圆点额外预留约 14px（最小/最大宽度同步加宽）。`SEV_STATE` 触发的 `App_RefreshChrome` 会重绘标签栏，圆点随连接状态实时更新。
 - 关闭：标签栏 `X` 或 `Ctrl+W`/菜单/右键；若含活动连接弹确认框。
 - 新建空标签为“新会话”，终端区直接进入本地 Shell（见 9.9）。
 

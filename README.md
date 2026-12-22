@@ -20,7 +20,7 @@
   - 三种认证方式：密码、公钥（`libssh2_userauth_publickey_frommemory`，支持 `.pub` 与口令）、键盘交互
   - 主机密钥校验：`known_hosts`（`SHA256:<base64>` 指纹），未知主机弹窗确认，密钥不匹配直接拒绝
   - 密码与私钥口令使用 Windows DPAPI 加密保存，不落明文
-- **多标签页**：标签栏切换、关闭、`+` 新建本地 Shell 终端、溢出滚动、双击空白新建；标签标题始终按“序号 会话名”显示（不随远端 shell 标题变化）
+- **多标签页**：标签栏切换、关闭、`+` 新建本地 Shell 终端、溢出滚动、双击空白新建；每个标签编号前显示连接状态圆点（绿色已连接、橙色连接中、蓝色认证/打开中、红色未连接或失败）；标签标题始终按“序号 会话名”显示（不随远端 shell 标题变化）
 - **链接栏（Links）**：工具栏下方的链接栏显示 `folder` 为 `Links` 的会话（Xshell 的 Links 目录）；最左侧 Xshell 风格“小窗口+右箭头”按钮把当前会话加入链接栏（鼠标悬停显示“添加到链接栏”），链接项带书签图标，单击链接项连接会话，拖动链接项可调整顺序并保存到 `sessions.json`，下次启动保持新位置
 - **本地 Shell**：新建的空标签、断开连接或远端退出后自动进入本地命令行（提示符 `[c:\~]$`），支持 `list` 查看保存的会话、`ssh <host> [port]` / `telnet <host> [port]` 直接连接（如 `ssh 192.168.23.6 61555`、`telnet 192.168.1.1 2323`，此时标签标题为 `IP:port`）、`open`、`clear`、`help`、`exit` 等命令（`Ctrl+D` 也可退出本地 Shell）；命令行支持行内编辑、历史记录与粘贴
 - **命令行启动（Xshell 5 兼容）**：支持 `-url telnet://host:port` / `-url ssh://[user@]host:port` 与 `-newtab <标题>`，可直接作为 **GNS3** 设备 Console 命令使用（如 `"D:\apps\PlexShell\PlexShell.exe" -url telnet://%h:%p -newtab %d`）；若已有 PlexShell 窗口在运行，会在该窗口中新开一个标签页连接并激活窗口，而不是再开一个新窗口
