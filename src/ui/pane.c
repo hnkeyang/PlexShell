@@ -1687,6 +1687,10 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
                 }
                 session_ack_update(p->session);
             }
+            if (p->tab && p->tab != App_ActiveTab() && !p->tab->unread_output) {
+                p->tab->unread_output = true;
+                App_TabbarRefresh();
+            }
             pane_invalidate(p);
             break;
         }

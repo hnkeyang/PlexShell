@@ -545,6 +545,10 @@ void App_OnPaneFocused(Pane *p) {
     int ti = tab_index_of(tab);
     if (ti < 0) return;
     bool changed = false;
+    if (tab->unread_output) {
+        tab->unread_output = false;
+        changed = true;
+    }
     if (g_app.active_tab != ti) {
         g_app.active_tab = ti;
         for (int i = 0; i < g_app.tab_count; i++) {
@@ -576,6 +580,7 @@ void App_SetActiveTab(int index) {
     App_Layout();
     Tab *tab = g_app.tabs[index];
     if (tab) {
+        tab->unread_output = false;
         Pane *p = tab->active ? tab->active : App_FirstPane(tab);
         tab->active = p;
         sync_tab_title(tab);

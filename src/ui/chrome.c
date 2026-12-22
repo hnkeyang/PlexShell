@@ -540,6 +540,19 @@ static void tabbar_calc(HWND hwnd) {
     }
 }
 
+static void draw_tab_notify_badge(HDC dc, int cx, int cy, int d, int dpi) {
+    (void)dpi;
+    fill_circle(dc, cx, cy, d, RGB(45, 156, 235));
+    int bar_w = d / 4;
+    if (bar_w < 1) bar_w = 1;
+    int bar_h = d * 4 / 10;
+    if (bar_h < 2) bar_h = 2;
+    fill_col(dc, cx - bar_w / 2, cy - d * 3 / 8, bar_w, bar_h, RGB(255, 255, 255));
+    int dot_s = bar_w;
+    if (dot_s < 1) dot_s = 1;
+    fill_col(dc, cx - dot_s / 2, cy + d * 3 / 10, dot_s, dot_s, RGB(255, 255, 255));
+}
+
 static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_SIZE:
@@ -579,7 +592,12 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 fill_col(dc, rc.right - 1, rc.top, 1, rc.bottom - rc.top, RGB(190, 190, 190));
                 int dot_cx = rc.left + 8 + dot_d / 2;
                 int dot_cy = (rc.top + rc.bottom) / 2;
-                fill_circle(dc, dot_cx, dot_cy, dot_d, tab_status_color(i));
+                Tab *tabp = (i >= 0 && i < g_app.tab_count) ? g_app.tabs[i] : NULL;
+                if (!active && tabp && tabp->unread_output) {
+                    draw_tab_notify_badge(dc, dot_cx, dot_cy, dot_d + MulDiv(2, g_app.dpi, 96), g_app.dpi);
+                } else {
+                    fill_circle(dc, dot_cx, dot_cy, dot_d, tab_status_color(i));
+                }
                 RECT tr = {rc.left + 8 + dot_d + dot_gap, rc.top, rc.right - 26, rc.bottom};
                 HFONT f = active && g_app.font_bold ? g_app.font_bold : g_app.font;
                 HFONT of = (HFONT)SelectObject(dc, f ? f : (HFONT)GetStockObject(DEFAULT_GUI_FONT));

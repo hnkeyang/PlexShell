@@ -101,6 +101,7 @@ struct Tab {
     Pane *active;
     wchar_t title[256];
     bool title_from_remote;
+    bool unread_output;
 };
 
 typedef struct {
