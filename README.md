@@ -127,6 +127,7 @@ cmake --build build
 | `Shift+Insert` / `Ctrl+V` / `Ctrl+Shift+V` | 粘贴（多行时二次确认，支持 bracketed paste） |
 | `Ctrl+A` | 全选当前屏幕 |
 | `Ctrl+T` / `Ctrl+W` | 新建 / 关闭标签页 |
+| `Ctrl+Shift+R` | 重新连接当前终端 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个标签页 |
 | `Alt+1`…`Alt+9` | 切换到指定编号的标签页（编号见标签标题前的数字） |
 | `Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` / `Ctrl+滚轮` | 放大 / 缩小 / 重置终端字号 |

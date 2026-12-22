@@ -1269,6 +1269,10 @@ static bool pane_on_keydown(Pane *p, WPARAM vk, LPARAM lp) {
                 pane_paste(p);
                 return true;
             }
+            if (vk == 'R') {
+                PostMessageW(g_app.main, WM_COMMAND, IDM_TOOLS_RECONNECT, 0);
+                return true;
+            }
         } else {
             switch (vk) {
                 case 'C':

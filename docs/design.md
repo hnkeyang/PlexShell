@@ -398,7 +398,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 编辑 | 全选 | `IDM_EDIT_SELECT_ALL` (1012) | 选中当前屏幕可见区域 |
 | 查看 | 会话管理器/工具栏/标签栏/状态栏 | 1020–1023 | 切换显示，菜单勾选与工具栏状态同步 |
 | 查看 | 左右分屏/上下分屏/关闭窗格 | 1024–1026 | `App_SplitActive(0/1)` / `App_ClosePane` |
-| 工具 | 日志记录/断开连接/重新连接 | 1030–1032 | `App_ToggleLog` / `App_DisconnectPane` / `App_ReconnectPane` |
+| 工具 | 日志记录/断开连接/重新连接 | 1030–1032 | `App_ToggleLog` / `App_DisconnectPane` / `App_ReconnectPane`（`Ctrl+Shift+R` 触发重新连接） |
 | 工具 | 外观... | 1033 (`IDM_TOOLS_APPEARANCE`) | `dialogs_show_appearance`：配色方案/字体/字号/光标形状 |
 | 标签页 | 新建/关闭/下一个/上一个 | 1040–1043 | Ctrl+T / Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab 对应 |
 | 帮助 | 关于 PlexShell | 1050 | 版本与功能简介 |
@@ -440,6 +440,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `Shift+Insert` / `Ctrl+V` / `Ctrl+Shift+V` | 粘贴剪贴板文本（多行时按设置确认；bracketed paste；LF/CRLF → CR） |
 | `Ctrl+A` | 全选当前屏幕 |
 | `Ctrl+T` / `Ctrl+W` | 新建标签页 / 关闭标签页 |
+| `Ctrl+Shift+R` | 重新连接当前终端（通过 `IDM_TOOLS_RECONNECT` 调用 `App_ReconnectPane`，无关联会话时忽略） |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个标签页 |
 | `Alt+1`…`Alt+9` | 切换到指定编号的标签页（`App_SetActiveTab`，编号为标签标题前的序号；超出标签数时忽略） |
 | `Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` | 放大 / 缩小 / 重置终端字号（有会话时保存到该会话的 `sessions.json` 配置，否则保存到 `settings.json`） |
@@ -627,6 +628,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 - 全选：`Ctrl+A`
 - 发送中断：无选区时 `Ctrl+C`
 - 标签页：`Ctrl+T` 新建、`Ctrl+W` 关闭、`Ctrl+Tab` / `Ctrl+Shift+Tab` 切换、`Alt+1`…`Alt+9` 按编号切换
+- 重新连接：`Ctrl+Shift+R`
 - 字号：`Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` / `Ctrl+滚轮`
 - 回滚：滚轮、`Shift+PageUp` / `Shift+PageDown`、滚动条点击上下翻页
 - 选择：拖动、双击选词、三击选行；右键菜单
