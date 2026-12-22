@@ -636,7 +636,6 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (PtInRect(&g_tabgeom.plus_rc, pt)) {
                 App_NewEmptyTab();
-                dialogs_show_quick(g_app.main);
                 return 0;
             }
             if (g_tabgeom.has_overflow && PtInRect(&g_tabgeom.left_rc, pt)) {
@@ -659,7 +658,6 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (!on_tab && !PtInRect(&g_tabgeom.plus_rc, pt)) {
                 App_NewEmptyTab();
-                dialogs_show_quick(g_app.main);
             }
             return 0;
         }
