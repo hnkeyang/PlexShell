@@ -176,7 +176,7 @@ cmake --build build
 | 文件 | 路径 | 说明 |
 | --- | --- | --- |
 | `sessions.json` | `%APPDATA%\PlexShell\` | 会话列表（含每个会话的外观：`color_scheme`、`font_family`、`font_size`、`cursor_style`），密码/口令字段为 DPAPI 加密后的 Base64 |
-| `settings.json` | `%APPDATA%\PlexShell\` | 全局设置（滚动缓冲行数、多行粘贴确认、选中即复制、快速命令及其显示状态，以及新建会话/本地 Shell 使用的默认外观） |
+| `settings.json` | `%APPDATA%\PlexShell\` | 全局设置（滚动缓冲行数、多行粘贴确认、选中即复制、状态栏与快速命令栏显示状态、快速命令，以及新建会话/本地 Shell 使用的默认外观） |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts` | 主机密钥记录，格式 `host[:port] algo base64key` |
 
 `settings.json` 常用字段（其中外观四项为默认外观，新会话创建时复制到会话配置；各会话自身的值存于 `sessions.json`）：
@@ -191,6 +191,7 @@ cmake --build build
   "color_scheme": "classic",
   "cursor_style": 0,
   "log_dir": "C:\\Users\\<user>\\Documents\\PlexShell\\Logs",
+  "show_statusbar": true,
   "show_quick_cmd": true,
   "quick_cmds": [
     { "name": "列出目录", "text": "ls -l", "enter": true }

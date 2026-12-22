@@ -530,6 +530,8 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     break;
                 case IDM_VIEW_STATUSBAR:
                     g_app.show_statusbar = !g_app.show_statusbar;
+                    if (g_app.cfg) g_app.cfg->show_statusbar = g_app.show_statusbar;
+                    App_SaveConfig();
                     App_Layout();
                     App_UpdateMenuChecks();
                     App_RefreshChrome();
@@ -707,7 +709,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     g_app.show_panel = false;
     g_app.show_toolbar = true;
     g_app.show_tabbar = true;
-    g_app.show_statusbar = true;
+    g_app.show_statusbar = g_app.cfg->show_statusbar;
     g_app.show_quickcmd = g_app.cfg->show_quick_cmd;
     g_app.panel_selected = g_app.cfg->profile_count > 0 ? 0 : -1;
     g_app.active_tab = -1;

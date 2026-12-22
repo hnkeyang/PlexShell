@@ -66,6 +66,7 @@ typedef struct {
     int cursor_style; /* 0 = block, 1 = underline, 2 = bar */
     char log_dir[512];
     char last_profile[PLEX_PROFILE_ID_LEN];
+    bool show_statusbar;
     bool show_quick_cmd;
     QuickCmd quick_cmds[PLEX_MAX_QUICK_CMDS];
     int quick_cmd_count;

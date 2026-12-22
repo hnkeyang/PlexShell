@@ -159,6 +159,7 @@ Config
  ├─ cursor_style            0=块状 / 1=下划线 / 2=竖线
  ├─ log_dir                 旧字段，默认 [程序目录]\logs（保留兼容）
  ├─ last_profile
+ ├─ show_statusbar          默认 true（状态栏显示，可在查看菜单切换并保存）
  ├─ show_quick_cmd          默认 true（快速命令栏显示，可在查看菜单切换）
  ├─ quick_cmds[12]          QuickCmd { name[64], text[512], enter } 快速命令
  └─ quick_cmd_count
@@ -414,7 +415,8 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 编辑 | 复制 | `IDM_EDIT_COPY` (1010) | 当前活动窗格有选区时可用 |
 | 编辑 | 粘贴 | `IDM_EDIT_PASTE` (1011) | 已连接时可用 |
 | 编辑 | 全选 | `IDM_EDIT_SELECT_ALL` (1012) | 选中当前屏幕可见区域 |
-| 查看 | 会话管理器/工具栏/标签栏/状态栏 | 1020–1023 | 切换显示，菜单勾选与工具栏状态同步 |
+| 查看 | 会话管理器/工具栏/标签栏 | 1020–1022 | 切换显示，菜单勾选与工具栏状态同步 |
+| 查看 | 状态栏 | 1023 (`IDM_VIEW_STATUSBAR`) | 切换 `g_app.show_statusbar`（同步 `settings.json` 的 `show_statusbar`）并重新布局 |
 | 查看 | 快速命令栏 | 1027 (`IDM_VIEW_QUICKCMD`) | 切换 `g_app.show_quickcmd`（同步 `settings.json` 的 `show_quick_cmd`）并重新布局 |
 | 查看 | 左右分屏/上下分屏/关闭窗格 | 1024–1026 | `App_SplitActive(0/1)` / `App_ClosePane` |
 | 快速命令 | 触发第 1…12 条命令 | 1100–1111 (`IDM_QUICKCMD_BASE + index`) | 由 `Ctrl+F1`…`Ctrl+F12` 或快捷命令栏按钮触发，调用 `App_TriggerQuickCommand(index)` |
@@ -571,7 +573,7 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 | 文件 | 路径 | 内容 |
 | --- | --- | --- |
 | `sessions.json` | `%APPDATA%\PlexShell\`（可用 `PLEXSHELL_DATA_DIR` 覆盖整个目录） | `version` + `profiles[]`（含 `password_enc`/`passphrase_enc`，仅在对应 `remember_*` 为真时写入非空值；以及每个会话的外观 `color_scheme`/`font_family`/`font_size`/`cursor_style`） |
-| `settings.json` | 同上 | `version`、`last_profile`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select`、默认外观 `font_size`/`font_family`/`color_scheme`/`cursor_style`、`log_dir`（旧字段，保留兼容）、`show_quick_cmd`、`quick_cmds`（快速命令数组） |
+| `settings.json` | 同上 | `version`、`last_profile`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select`、默认外观 `font_size`/`font_family`/`color_scheme`/`cursor_style`、`log_dir`（旧字段，保留兼容）、`show_statusbar`、`show_quick_cmd`、`quick_cmds`（快速命令数组） |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts`（可用 `PLEXSHELL_KNOWN_HOSTS` 覆盖） | 每行 `host algo base64key`，非 22 端口 `[host]:port` |
 | 日志文件 | 默认 `[程序目录]\logs\` | 文件名默认模板 `%n_%Y-%m-%d_%t.log`（`%n` 会话名称、`%Y` 年、`%m` 月、`%d` 日、`%t` 时间 `HHMMSS`）；模板含路径分隔符/盘符时视为完整路径；扩展名 `.html`/`.htm` 决定 HTML 格式，否则 TXT；`log_overwrite` 为真时覆盖，否则同名自动追加 `_1`、`_2`… |
 
