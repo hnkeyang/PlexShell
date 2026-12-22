@@ -496,7 +496,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
   - 重绘：每次编辑通过 `\r\x1b[K` + 提示符 + 当前行重绘，并按 UTF-8/CJK 显示宽度（宽字符占 2 列）用 `\x1b[<n>D` 把光标移回正确位置。
 - 命令（`local_execute`，大小写不敏感）：
   - `list` / `ls`：输出 “Directory of PlexShell sessions” 表头（Name / Host / Protocol / User Name），先列出非空文件夹（`folder/`），再按 `cfg->profiles` 列出全部会话（非 22 端口显示为 `host:port`）。
-  - `ssh [user@]host [port]`：解析用户、主机与端口（命令行未指定端口时，若存在名为 `default` 的会话则用其端口，否则默认 22，范围 1–65535）。若 `cfg->profiles` 中存在 host+port 匹配（且用户名匹配或未指定）的会话，则复制该档案并复用其用户名、认证方式与凭据；否则若存在名为 `default` 的会话，则复制该档案作为模板（沿用其用户名、端口、密码/密钥、认证方式、外观、日志等全部设置），再用命令行指定的主机/端口/用户名覆盖，并清空临时档案的 `id` 与 `folder`；再否则使用 `profile_init_defaults` 创建临时档案，用户名为命令行指定或当前 Windows 用户名，认证方式为密码（连接时由 worker 弹窗询问）。档案 `name` 固定写为 `host:port`，连接后标签页按会话名显示为 `序号 host:port`。
+  - `ssh [user@]host [port]`：解析用户、主机与端口（命令行未指定端口时，若存在名为 `default` 的会话则用其端口，否则默认 22，范围 1–65535）。不查找或复用已保存的同主机会话：若存在名为 `default` 的会话，则复制该档案作为模板（沿用其用户名、端口、密码/密钥、认证方式、外观、日志等全部设置），再用命令行指定的主机/端口/用户名覆盖，并清空临时档案的 `id` 与 `folder`；否则使用 `profile_init_defaults` 创建临时档案，用户名为命令行指定或当前 Windows 用户名，认证方式为密码（连接时由 worker 弹窗询问）。档案 `name` 固定写为 `host:port`，连接后标签页按会话名显示为 `序号 host:port`。
   - `open <名称|序号>`：按 1 起始序号或名称（不区分大小写）连接已保存会话。
   - `new`：投递 `IDM_FILE_NEW_SESSION` 打开新建会话属性；`reconnect`：投递 `IDM_TOOLS_RECONNECT` 重连当前窗格的上次档案；`clear`/`cls`：重建本地终端清屏；`quit`/`exit`（以及 `Ctrl+D`）：多个标签时关闭当前标签，仅剩一个标签时关闭主窗口；`help`/`?`：显示帮助。
 - 返回本地 Shell：`pane_disconnect`（用户断开/工具栏断开）直接调用 `local_return(p, "已断开连接。")`；`pane_handle_event` 在 `SEV_STATE` 进入 `SS_DISCONNECTED`/`SS_FAILED` 且前态不是断开/失败时调用 `local_return`，打印 `text`（失败时为 `连接失败: <text>`）并输出新提示符；`local_return` 会重置行编辑状态、滚动位置与选区。

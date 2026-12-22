@@ -326,26 +326,12 @@ static bool local_cmd_ssh(Pane *p, const char *args) {
     }
     Profile *prof = xcalloc(1, sizeof *prof);
     if (!prof) return false;
-    int match = -1;
-    if (cfg) {
-        for (int i = 0; i < cfg->profile_count; i++) {
-            const Profile *cand = &cfg->profiles[i];
-            if (cand->port == port && str_ieq(cand->host, host)) {
-                if (!user[0] || str_ieq(cand->username, user)) {
-                    match = i;
-                    break;
-                }
-            }
-        }
-    }
-    if (match >= 0) {
-        profile_copy(prof, &cfg->profiles[match]);
-    } else if (def_idx >= 0) {
+    if (def_idx >= 0) {
         /* Inherit username, port, password and other settings from the "default" session. */
         profile_copy(prof, &cfg->profiles[def_idx]);
         str_copy(prof->host, sizeof prof->host, host);
         prof->port = port;
-        if (!user[0] && !prof->username[0]) str_copy(prof->username, sizeof prof->username, current_username());
+        if (!prof->username[0]) str_copy(prof->username, sizeof prof->username, current_username());
         prof->id[0] = 0;
         prof->folder[0] = 0;
     } else {
