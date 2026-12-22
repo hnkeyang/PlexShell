@@ -702,6 +702,292 @@ static void ob_append(OutBuf *o, const char *data, size_t n) {
     o->len += n;
 }
 
+/* ---------------- Telnet ---------------- */
+
+#define TEL_IAC 255
+#define TEL_DONT 254
+#define TEL_DO 253
+#define TEL_WONT 252
+#define TEL_WILL 251
+#define TEL_SB 250
+#define TEL_SE 240
+#define TEL_OPT_BINARY 0
+#define TEL_OPT_ECHO 1
+#define TEL_OPT_SGA 3
+#define TEL_OPT_TTYPE 24
+#define TEL_OPT_NAWS 31
+
+typedef struct {
+    int state;
+    unsigned char cmd;
+    unsigned char sb[256];
+    int sb_len;
+} TelnetParser;
+
+static void tel_append(OutBuf *o, const unsigned char *b, size_t n) {
+    /* Escape 0xFF as 0xFF 0xFF in the data stream. */
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = b[i];
+        ob_append(o, (const char *)&c, 1);
+        if (c == TEL_IAC) {
+            unsigned char ff = TEL_IAC;
+            ob_append(o, (const char *)&ff, 1);
+        }
+    }
+}
+
+static void tel_cmd(OutBuf *o, unsigned char cmd, unsigned char opt) {
+    unsigned char t[3] = {TEL_IAC, cmd, opt};
+    ob_append(o, (const char *)t, 3);
+}
+
+static void tel_sb(OutBuf *o, const unsigned char *payload, size_t n) {
+    unsigned char hdr[2] = {TEL_IAC, TEL_SB};
+    ob_append(o, (const char *)hdr, 2);
+    tel_append(o, payload, n);
+    unsigned char end[2] = {TEL_IAC, TEL_SE};
+    ob_append(o, (const char *)end, 2);
+}
+
+static void tel_send_naws(OutBuf *o, int cols, int rows) {
+    if (cols < 1) cols = 1;
+    if (cols > 9999) cols = 9999;
+    if (rows < 1) rows = 1;
+    if (rows > 9999) rows = 9999;
+    unsigned char p[5];
+    p[0] = TEL_OPT_NAWS;
+    p[1] = (unsigned char)((cols >> 8) & 0xFF);
+    p[2] = (unsigned char)(cols & 0xFF);
+    p[3] = (unsigned char)((rows >> 8) & 0xFF);
+    p[4] = (unsigned char)(rows & 0xFF);
+    tel_sb(o, p, sizeof p);
+}
+
+static void tel_handle_neg(OutBuf *o, unsigned char cmd, unsigned char opt, int cols, int rows) {
+    if (cmd == TEL_DO) {
+        if (opt == TEL_OPT_NAWS) {
+            tel_cmd(o, TEL_WILL, opt);
+            tel_send_naws(o, cols, rows);
+        } else if (opt == TEL_OPT_TTYPE || opt == TEL_OPT_SGA || opt == TEL_OPT_BINARY) {
+            tel_cmd(o, TEL_WILL, opt);
+        } else {
+            tel_cmd(o, TEL_WONT, opt);
+        }
+    } else if (cmd == TEL_WILL) {
+        if (opt == TEL_OPT_ECHO || opt == TEL_OPT_SGA || opt == TEL_OPT_BINARY) tel_cmd(o, TEL_DO, opt);
+        else tel_cmd(o, TEL_DONT, opt);
+    }
+}
+
+static void tel_handle_sb(OutBuf *o, const unsigned char *sb, int len) {
+    if (len >= 2 && sb[0] == TEL_OPT_TTYPE && sb[1] == 1) {
+        static const char term[] = "xterm-256color";
+        unsigned char p[2 + sizeof term - 1 + 1];
+        p[0] = TEL_OPT_TTYPE;
+        p[1] = 0; /* IS */
+        memcpy(p + 2, term, sizeof term - 1);
+        p[2 + sizeof term - 1] = 0;
+        tel_sb(o, p, sizeof term + 1);
+    }
+}
+
+static void tel_emit(Session *s, const char *data, size_t n, OutBuf *out, StrBuf *tmp) {
+    if (!n) return;
+    logger_feed(s->logger, data, n);
+    term_feed(s->term, data, n);
+    char title[512];
+    if (term_take_title(s->term, title, sizeof title)) post_event(s, SEV_TITLE, 0, 0, title);
+    if (term_take_bell(s->term)) post_event(s, SEV_BELL, 0, 0, NULL);
+    sb_clear(tmp);
+    term_drain_output(s->term, tmp);
+    if (tmp->len) ob_append(out, tmp->data, tmp->len);
+    mark_dirty(s);
+}
+
+static void start_auto_log(Session *s) {
+    if (!(s->log_auto && !s->log_prompt_path)) return;
+    char path[1024] = "", lerr[256] = "";
+    char full[1024];
+    build_log_path(s->log_dir, s->log_template, s->profile.name, full, sizeof full);
+    if (logger_start_path(s->logger, full, s->profile.name, s->profile.host, s->log_overwrite, s->log_timestamps,
+                          s->log_raw, path, sizeof path, lerr, sizeof lerr)) {
+        post_event(s, SEV_LOG, 1, 0, path);
+    } else {
+        post_event(s, SEV_LOG, 0, 0, lerr);
+    }
+}
+
+static void run_telnet(Session *s, SOCKET sock, int *end_state, char *end_text, size_t end_cap) {
+    u_long nb = 1;
+    ioctlsocket(sock, FIONBIO, &nb);
+    OutBuf out = {0};
+    StrBuf tmp;
+    sb_init(&tmp);
+    TelnetParser tp;
+    memset(&tp, 0, sizeof tp);
+    int cols = 80, rows = 24;
+    term_get_size(s->term, &rows, &cols);
+
+    set_state(s, SS_OPENING, NULL);
+    tel_cmd(&out, TEL_WILL, TEL_OPT_NAWS);
+    tel_cmd(&out, TEL_WILL, TEL_OPT_TTYPE);
+    tel_cmd(&out, TEL_WILL, TEL_OPT_SGA);
+    tel_send_naws(&out, cols, rows);
+
+    InterlockedExchange(&s->connected, 1);
+    set_state(s, SS_CONNECTED, NULL);
+    start_auto_log(s);
+
+    char rbuf[16384];
+    char data[4096];
+    int dlen = 0;
+    *end_state = SS_DISCONNECTED;
+    end_text[0] = 0;
+
+    while (!is_cancelled(s)) {
+        for (;;) {
+            int n = recv(sock, rbuf, (int)sizeof rbuf, 0);
+            if (n > 0) {
+                for (int i = 0; i < n; i++) {
+                    unsigned char b = (unsigned char)rbuf[i];
+                    switch (tp.state) {
+                        case 0:
+                            if (b == TEL_IAC) {
+                                tp.state = 1;
+                            } else {
+                                data[dlen++] = (char)b;
+                                if (dlen == (int)sizeof data) {
+                                    if (tp.state == 0) {
+                                        tel_emit(s, data, (size_t)dlen, &out, &tmp);
+                                        dlen = 0;
+                                    }
+                                }
+                            }
+                            break;
+                        case 1:
+                            if (b == TEL_IAC) {
+                                data[dlen++] = (char)TEL_IAC;
+                                if (dlen == (int)sizeof data) {
+                                    tel_emit(s, data, (size_t)dlen, &out, &tmp);
+                                    dlen = 0;
+                                }
+                                tp.state = 0;
+                            } else if (b == TEL_WILL || b == TEL_WONT || b == TEL_DO || b == TEL_DONT) {
+                                tp.cmd = b;
+                                tp.state = 2;
+                            } else if (b == TEL_SB) {
+                                tp.sb_len = 0;
+                                tp.state = 3;
+                            } else {
+                                tp.state = 0;
+                            }
+                            break;
+                        case 2:
+                            tel_handle_neg(&out, tp.cmd, b, cols, rows);
+                            tp.state = 0;
+                            break;
+                        case 3:
+                            if (b == TEL_IAC) {
+                                tp.state = 4;
+                            } else if (tp.sb_len < (int)sizeof tp.sb) {
+                                tp.sb[tp.sb_len++] = b;
+                            }
+                            break;
+                        case 4:
+                            if (b == TEL_SE) {
+                                tel_handle_sb(&out, tp.sb, tp.sb_len);
+                                tp.state = 0;
+                            } else if (b == TEL_IAC) {
+                                if (tp.sb_len < (int)sizeof tp.sb) tp.sb[tp.sb_len++] = TEL_IAC;
+                                tp.state = 3;
+                            } else {
+                                tp.state = 3;
+                            }
+                            break;
+                        default:
+                            tp.state = 0;
+                            break;
+                    }
+                    if (dlen == (int)sizeof data) {
+                        tel_emit(s, data, (size_t)dlen, &out, &tmp);
+                        dlen = 0;
+                    }
+                }
+                if (dlen) {
+                    tel_emit(s, data, (size_t)dlen, &out, &tmp);
+                    dlen = 0;
+                }
+                continue;
+            }
+            if (n == 0) {
+                *end_state = SS_DISCONNECTED;
+                str_copy(end_text, end_cap, "远端已关闭连接");
+                goto done;
+            }
+            int e = WSAGetLastError();
+            if (e == WSAEWOULDBLOCK) break;
+            if (is_cancelled(s)) break;
+            *end_state = SS_FAILED;
+            snprintf(end_text, end_cap, "读取远端数据失败 (Winsock 错误 %d)", e);
+            goto done;
+        }
+
+        bool rp = false;
+        int rcols = 0, rrows = 0;
+        EnterCriticalSection(&s->cs);
+        if (s->resize_pending) {
+            rp = true;
+            rcols = s->resize_cols;
+            rrows = s->resize_rows;
+            s->resize_pending = false;
+        }
+        LeaveCriticalSection(&s->cs);
+        if (rp) {
+            cols = rcols;
+            rows = rrows;
+            tel_send_naws(&out, cols, rows);
+        }
+
+        EnterCriticalSection(&s->cs);
+        if (s->input_len) {
+            tel_append(&out, (const unsigned char *)s->input, s->input_len);
+            s->input_len = 0;
+        }
+        LeaveCriticalSection(&s->cs);
+
+        while (out.off < out.len) {
+            size_t rem = out.len - out.off;
+            if (rem > 65536) rem = 65536;
+            int wn = send(sock, out.data + out.off, (int)rem, 0);
+            if (wn > 0) {
+                out.off += (size_t)wn;
+                if (out.off == out.len) {
+                    out.off = 0;
+                    out.len = 0;
+                }
+            } else {
+                int e = WSAGetLastError();
+                if (e == WSAEWOULDBLOCK) break;
+                if (is_cancelled(s)) break;
+                *end_state = SS_FAILED;
+                snprintf(end_text, end_cap, "发送数据失败 (Winsock 错误 %d)", e);
+                goto done;
+            }
+        }
+        WaitForSingleObject(s->wake_event, out.off < out.len ? 2 : 12);
+    }
+    *end_state = SS_DISCONNECTED;
+    str_copy(end_text, end_cap, "已断开连接");
+
+done:
+    if (is_cancelled(s) && *end_state == SS_FAILED) {
+        *end_state = SS_DISCONNECTED;
+        str_copy(end_text, end_cap, "已断开连接");
+    }
+    free(out.data);
+    sb_free(&tmp);
+}
+
 static unsigned __stdcall worker_main(void *arg) {
     Session *s = (Session *)arg;
     LIBSSH2_SESSION *ssh = NULL;
@@ -730,6 +1016,11 @@ static unsigned __stdcall worker_main(void *arg) {
     if (is_cancelled(s)) {
         end_state = SS_DISCONNECTED;
         str_copy(end_text, sizeof end_text, "已断开连接");
+        goto cleanup;
+    }
+
+    if (s->profile.protocol == PLEX_PROTO_TELNET) {
+        run_telnet(s, sock, &end_state, end_text, sizeof end_text);
         goto cleanup;
     }
 
@@ -857,17 +1148,7 @@ static unsigned __stdcall worker_main(void *arg) {
     InterlockedExchange(&s->connected, 1);
     set_state(s, SS_CONNECTED, NULL);
 
-    if (s->log_auto && !s->log_prompt_path) {
-        char path[1024] = "", lerr[256] = "";
-        char full[1024];
-        build_log_path(s->log_dir, s->log_template, s->profile.name, full, sizeof full);
-        if (logger_start_path(s->logger, full, s->profile.name, s->profile.host, s->log_overwrite,
-                             s->log_timestamps, s->log_raw, path, sizeof path, lerr, sizeof lerr)) {
-            post_event(s, SEV_LOG, 1, 0, path);
-        } else {
-            post_event(s, SEV_LOG, 0, 0, lerr);
-        }
-    }
+    start_auto_log(s);
 
     uint64_t last_keepalive = now_ms();
     while (!is_cancelled(s)) {

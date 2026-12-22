@@ -297,6 +297,7 @@ static void local_cmd_help(Pane *p) {
                "  list                列出保存的会话\r\n"
                "  ssh <host> [port]   直接连接主机（未指定的端口/用户名/密码等沿用名为 default 的会话，\r\n"
                "                      例如 ssh 192.168.23.6 或 ssh user@192.168.23.6 22）\r\n"
+               "  telnet <host> [port] 使用 Telnet 协议连接主机（默认端口 23）\r\n"
                "  open <名称|序号>    连接已保存的会话\r\n"
                "  clear               清除屏幕\r\n"
                "  new                 新建会话属性\r\n"
@@ -333,12 +334,13 @@ static void local_cmd_list(Pane *p) {
     for (int i = 0; i < n; i++) {
         const Profile *pr = &cfg->profiles[i];
         char hostbuf[320];
-        if (pr->port && pr->port != 22) _snprintf(hostbuf, sizeof hostbuf, "%s:%d", pr->host, pr->port);
+        int defport = pr->protocol == PLEX_PROTO_TELNET ? 23 : 22;
+        if (pr->port && pr->port != defport) _snprintf(hostbuf, sizeof hostbuf, "%s:%d", pr->host, pr->port);
         else str_copy(hostbuf, sizeof hostbuf, pr->host);
         hostbuf[sizeof(hostbuf) - 1] = 0;
         sb_append_padded(&sb, pr->name[0] ? pr->name : "(未命名)", 20);
         sb_append_padded(&sb, hostbuf, 22);
-        sb_append_padded(&sb, "SSH", 8);
+        sb_append_padded(&sb, pr->protocol == PLEX_PROTO_TELNET ? "Telnet" : "SSH", 8);
         sb_append_str(&sb, pr->username[0] ? pr->username : "-");
         sb_append_str(&sb, "\r\n");
     }
@@ -428,7 +430,46 @@ static bool local_cmd_ssh(Pane *p, const char *args) {
         prof->remember_password = false;
     }
     if (user[0]) str_copy(prof->username, sizeof prof->username, user);
+    prof->protocol = PLEX_PROTO_SSH;
     _snprintf(prof->name, sizeof prof->name, "%s:%d", host, port);
+    prof->name[sizeof(prof->name) - 1] = 0;
+    App_ConnectPane(p, prof);
+    free(prof);
+    return true;
+}
+
+static bool local_cmd_telnet(Pane *p, const char *args) {
+    char toks[2][256];
+    int nt = 0;
+    const char *s = args;
+    for (; nt < 2; nt++) {
+        while (*s == ' ' || *s == '\t') s++;
+        if (!*s) break;
+        int n = 0;
+        while (*s && *s != ' ' && *s != '\t' && n < 255) toks[nt][n++] = *s++;
+        toks[nt][n] = 0;
+    }
+    if (nt < 1 || nt > 2 || !toks[0][0]) {
+        local_puts(p, "用法: telnet <host> [port]（默认端口 23）\r\n");
+        return false;
+    }
+    int port = 23;
+    if (nt == 2) {
+        char *end = NULL;
+        long v = strtol(toks[1], &end, 10);
+        if (!end || *end || v < 1 || v > 65535) {
+            local_puts(p, "无效的端口号，端口范围应为 1-65535。\r\n");
+            return false;
+        }
+        port = (int)v;
+    }
+    Profile *prof = xcalloc(1, sizeof *prof);
+    if (!prof) return false;
+    profile_init_defaults(prof);
+    prof->protocol = PLEX_PROTO_TELNET;
+    str_copy(prof->host, sizeof prof->host, toks[0]);
+    prof->port = port;
+    _snprintf(prof->name, sizeof prof->name, "%s:%d", toks[0], port);
     prof->name[sizeof(prof->name) - 1] = 0;
     App_ConnectPane(p, prof);
     free(prof);
@@ -500,6 +541,8 @@ static void local_execute(Pane *p) {
             local_cmd_list(p);
         } else if (str_ieq(cmd, "ssh")) {
             started = local_cmd_ssh(p, s);
+        } else if (str_ieq(cmd, "telnet")) {
+            started = local_cmd_telnet(p, s);
         } else if (str_ieq(cmd, "open")) {
             started = local_cmd_open(p, s);
         } else if (str_ieq(cmd, "clear") || str_ieq(cmd, "cls")) {
@@ -1135,8 +1178,8 @@ void pane_connect(Pane *p, const Profile *profile) {
         p->pw_override_pending = false;
         SecureZeroMemory(p->pw_override, sizeof p->pw_override);
         p->state = SS_FAILED;
-        str_copy(p->state_text, sizeof p->state_text, "无法创建 SSH 会话");
-        if (p->local_term) local_return(p, "无法创建 SSH 会话。");
+        str_copy(p->state_text, sizeof p->state_text, "无法创建会话");
+        if (p->local_term) local_return(p, "无法创建会话。");
     }
     pane_invalidate(p);
 }

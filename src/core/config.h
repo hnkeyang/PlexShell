@@ -8,6 +8,8 @@
 #define PLEX_AUTH_PASSWORD 0
 #define PLEX_AUTH_PUBLICKEY 1
 #define PLEX_AUTH_KBDINT 2
+#define PLEX_PROTO_SSH 0
+#define PLEX_PROTO_TELNET 1
 #define PLEX_LOG_TXT 0
 #define PLEX_LOG_HTML 1
 #define PLEX_LOG_DEFAULT_TEMPLATE "%n_%Y-%m-%d_%t.log"
@@ -19,6 +21,7 @@ typedef struct {
     char description[256];
     char host[256];
     int port;
+    int protocol; /* PLEX_PROTO_SSH / PLEX_PROTO_TELNET */
     char username[128];
     int auth_method;
     bool remember_password;

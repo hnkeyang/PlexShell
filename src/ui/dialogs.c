@@ -302,7 +302,8 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
 
             HWND proto = session_ctl(dlg, IDC_PROTO);
             SendMessageW(proto, CB_ADDSTRING, 0, (LPARAM)L"SSH");
-            SendMessageW(proto, CB_SETCURSEL, 0, 0);
+            SendMessageW(proto, CB_ADDSTRING, 0, (LPARAM)L"Telnet");
+            SendMessageW(proto, CB_SETCURSEL, (WPARAM)(d->p.protocol == PLEX_PROTO_TELNET ? 1 : 0), 0);
 
             session_set_text(dlg, IDC_USER, d->p.username);
             HWND auth = session_ctl(dlg, IDC_AUTH);
@@ -409,6 +410,8 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 BOOL ok = FALSE;
                 unsigned port = GetDlgItemInt(d->pages[SESSION_PAGE_CONN], IDC_PORT, &ok, FALSE);
                 np.port = ok ? (int)port : 0;
+                int pi = (int)SendMessageW(session_ctl(dlg, IDC_PROTO), CB_GETCURSEL, 0, 0);
+                np.protocol = (pi == 1) ? PLEX_PROTO_TELNET : PLEX_PROTO_SSH;
                 BOOL okc = FALSE, okr = FALSE;
                 unsigned cols = GetDlgItemInt(d->pages[SESSION_PAGE_TERM], IDC_COLS, &okc, FALSE);
                 unsigned rows = GetDlgItemInt(d->pages[SESSION_PAGE_TERM], IDC_ROWS, &okr, FALSE);
@@ -452,9 +455,9 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 sb_init(&err);
                 if (!np.name[0]) sb_append_str(&err, "会话名称不能为空。");
                 else if (!np.host[0]) sb_append_str(&err, "主机地址不能为空。");
-                else if (!np.username[0]) sb_append_str(&err, "用户名不能为空。");
+                else if (np.protocol != PLEX_PROTO_TELNET && !np.username[0]) sb_append_str(&err, "用户名不能为空。");
                 else if (!ok || port < 1 || port > 65535) sb_append_str(&err, "端口必须是 1-65535 之间的数字。");
-                else if (np.auth_method == PLEX_AUTH_PUBLICKEY && !np.key_path[0]) sb_append_str(&err, "公钥认证需要选择私钥文件。");
+                else if (np.protocol != PLEX_PROTO_TELNET && np.auth_method == PLEX_AUTH_PUBLICKEY && !np.key_path[0]) sb_append_str(&err, "公钥认证需要选择私钥文件。");
                 else if (!okc || cols < 20 || cols > 1000) sb_append_str(&err, "终端列数必须是 20-1000 之间的数字。");
                 else if (!okr || rows < 5 || rows > 300) sb_append_str(&err, "终端行数必须是 5-300 之间的数字。");
 
@@ -474,8 +477,8 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                     session_get_text(dlg, IDC_PASSPHRASE, pp, sizeof pp);
                     bool rem = session_is_checked(dlg, IDC_REMEMBER) != 0;
                     bool remp = session_is_checked(dlg, IDC_REMEMBER_PASS) != 0;
-                    profile_set_password(&np, pw, rem && np.auth_method == PLEX_AUTH_PASSWORD);
-                    profile_set_passphrase(&np, pp, remp && np.auth_method == PLEX_AUTH_PUBLICKEY);
+                    profile_set_password(&np, pw, rem && np.protocol != PLEX_PROTO_TELNET && np.auth_method == PLEX_AUTH_PASSWORD);
+                    profile_set_passphrase(&np, pp, remp && np.protocol != PLEX_PROTO_TELNET && np.auth_method == PLEX_AUTH_PUBLICKEY);
                     SecureZeroMemory(pw, sizeof pw);
                     SecureZeroMemory(pp, sizeof pp);
                     bool saved;

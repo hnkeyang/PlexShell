@@ -190,6 +190,7 @@ void config_effective_log_dir(const Config *cfg, const Profile *p, char *out, si
 void profile_init_defaults(Profile *p) {
     memset(p, 0, sizeof *p);
     p->port = 22;
+    p->protocol = PLEX_PROTO_SSH;
     p->auth_method = PLEX_AUTH_PASSWORD;
     p->log_format = PLEX_LOG_TXT;
     str_copy(p->log_template, sizeof p->log_template, PLEX_LOG_DEFAULT_TEMPLATE);
@@ -287,6 +288,9 @@ static void parse_profile(const cJSON *pj, Profile *p) {
     int port = jint(pj, "port", 22);
     if (port < 1 || port > 65535) port = 22;
     p->port = port;
+    char proto[16] = "ssh";
+    jstr(pj, "protocol", proto, sizeof proto);
+    p->protocol = str_ieq(proto, "telnet") ? PLEX_PROTO_TELNET : PLEX_PROTO_SSH;
     char am[64] = "";
     jstr(pj, "auth", am, sizeof am);
     p->auth_method = auth_method_from_key(am);
@@ -396,6 +400,7 @@ static cJSON *profile_to_json(const Profile *p) {
     cJSON_AddStringToObject(o, "description", p->description);
     cJSON_AddStringToObject(o, "host", p->host);
     cJSON_AddNumberToObject(o, "port", p->port);
+    cJSON_AddStringToObject(o, "protocol", p->protocol == PLEX_PROTO_TELNET ? "telnet" : "ssh");
     cJSON_AddStringToObject(o, "username", p->username);
     cJSON_AddStringToObject(o, "auth", auth_method_key(p->auth_method));
     cJSON_AddBoolToObject(o, "remember_password", p->remember_password);
@@ -487,11 +492,11 @@ bool profile_is_valid(const Profile *p, StrBuf *err) {
         if (err) sb_append_str(err, "端口必须在 1-65535 之间。");
         return false;
     }
-    if (!p->username[0]) {
+    if (p->protocol != PLEX_PROTO_TELNET && !p->username[0]) {
         if (err) sb_append_str(err, "用户名不能为空。");
         return false;
     }
-    if (p->auth_method == PLEX_AUTH_PUBLICKEY && !p->key_path[0]) {
+    if (p->protocol != PLEX_PROTO_TELNET && p->auth_method == PLEX_AUTH_PUBLICKEY && !p->key_path[0]) {
         if (err) sb_append_str(err, "公钥认证需要选择私钥文件。");
         return false;
     }

@@ -8,7 +8,7 @@
 
 ## 1. 概述
 
-PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH 终端，界面基线为 **Xshell 5 经典浅色桌面风格**（标题栏 + 菜单栏 + 经典工具栏 + 标签栏 + 会话管理器 + 状态栏）。
+PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH / Telnet 终端，界面基线为 **Xshell 5 经典浅色桌面风格**（标题栏 + 菜单栏 + 经典工具栏 + 标签栏 + 会话管理器 + 状态栏）。
 
 主窗口布局：
 
@@ -52,6 +52,7 @@ PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH 终�
 | 终端画布渲染 | Direct2D + DirectWrite | 硬件加速、亚像素文本、CJK 回退字体、DPI 缩放方便 |
 | 终端内核 | libvterm 0.3.3（MIT） | 解析器/屏幕状态机成熟；外层自研滚动缓冲、选区、输入编码、IME、日志与渲染 |
 | SSH | libssh2 1.11.1 + OpenSSL 4 | Windows 上成熟、支持密码/公钥/键盘交互、非阻塞模式 |
+| Telnet | 内置 RFC 854 实现（`src/ssh/session.c`） | 协议简单，直接复用非阻塞 socket、终端与日志管线，不引入额外依赖 |
 | JSON | cJSON 1.7.19 | 体积小、单文件 |
 | 加密 | Windows DPAPI（`CryptProtectData`）、BCrypt SHA-256 | 不引入额外运行时即可安全保存密码/口令与主机指纹 |
 
@@ -101,7 +102,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/ui/resources.rc` / `resource.h` / `resources.manifest` / `plexshell.ico` | 对话框资源、命令与控件 ID、应用图标（`IDI_APPICON`，16–256 px 多尺寸 ICO，窗口使用 `LoadImageW` 加载大/小图标）、清单（Common Controls v6、PerMonitorV2、longPathAware） | `IDD_*`、`IDC_*`、`IDM_*`、`IDI_APPICON` |
 | `assets/icons/` | 对外发布用图标资源集：`plexshell.ico`（16/20/24/32/40/48/64/128/256 px）、`plexshell.svg`（矢量源文件）、`plexshell-{16,24,32,48,64,128,256,512,1024}.png` | — |
 | `src/term/term.c` | libvterm 封装 | `Term`、`term_create`、`term_feed`、`term_snapshot`、`term_encode_*`、`term_mouse_*`、`term_copy_range` |
-| `src/ssh/session.c` | SSH 会话 worker 线程与事件上报 | `Session`、`session_create`、`session_start`、`session_prompt_get/answer` |
+| `src/ssh/session.c` | SSH / Telnet 会话 worker 线程与事件上报（含 Telnet 选项协商） | `Session`、`session_create`、`session_start`、`session_prompt_get/answer`、`run_telnet` |
 | `src/core/util.c` | 基础工具 | `StrBuf`、`xmalloc`、`utf8_*`、`win_atomic_write` |
 | `src/core/config.c` | 配置加载/保存、DPAPI、Profile 管理 | `config_load/save`、`profile_*`、`secret_protect_b64` |
 | `src/core/theme.c` | 运行时配色方案预设 | `plex_theme_presets`、`plex_theme_find/set`、`g_theme` |
@@ -161,7 +162,7 @@ Config
 
 Profile
  ├─ id（GUID 字符串） name folder description
- ├─ host port username
+ ├─ host port protocol(0=ssh, 1=telnet) username
  ├─ auth_method             0=password, 1=publickey, 2=keyboard-interactive
  ├─ remember_password password_enc（DPAPI+Base64）
  ├─ key_path remember_passphrase passphrase_enc
@@ -197,7 +198,7 @@ PlexFrame {
 ### 5.1 线程划分
 
 - **UI 线程**：唯一的窗口消息循环（`main.c`），负责全部窗口、渲染、终端快照、输入编码、剪贴板、对话框、配置读写。所有 `Term` 操作通过内部 `CRITICAL_SECTION` 加锁，允许与 worker 线程并发安全访问。
-- **每会话一个 worker 线程**（`_beginthreadex` → `worker_main`）：负责 TCP 连接、SSH 握手、认证、打开通道、非阻塞收发循环、Keepalive、日志写入（`logger_feed`）。worker 不直接碰任何窗口或 UI 数据。
+- **每会话一个 worker 线程**（`_beginthreadex` → `worker_main`）：负责 TCP 连接，SSH 会话继续执行 SSH 握手、认证、打开通道、非阻塞收发循环与 Keepalive；Telnet 会话（`profile.protocol == PLEX_PROTO_TELNET`）跳过 libssh2，在 TCP 连接成功后直接进入 `run_telnet` 做 Telnet 协商与非阻塞收发（见 §6.7）；两者共用日志写入（`logger_feed`）。worker 不直接碰任何窗口或 UI 数据。
 
 ### 5.2 worker → UI 事件
 
@@ -235,7 +236,7 @@ worker 通过 `PostMessageW(s->notify, PLEX_WM_SESSION_EVENT, 0, (LPARAM)ev)` �
 
 ---
 
-## 6. SSH 会话层（`src/ssh/session.c`）
+## 6. SSH / Telnet 会话层（`src/ssh/session.c`）
 
 ### 6.1 状态机
 
@@ -305,6 +306,19 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 - 自动日志：状态进入 `SS_CONNECTED` 后若 `profile.log_auto` 且在 worker 中直接按模板启动（`logger_start_path`，目录由 `config_effective_log_dir` 决定：Profile `log_dir` 指定 > 默认 `[程序目录]\logs`），成功投递 `SEV_LOG(1, path)`，失败投递 `SEV_LOG(0, err)` 由 UI 弹窗提示；若同时勾选“开始记录时，选择一个文件路径”（`log_prompt_path`），worker 不自动启动，UI 收到 `SS_CONNECTED` 后调用 `App_ToggleLog` 弹出保存对话框。
 - 手动日志：未记录时 `App_ToggleLog` 计算默认路径（`App_LogDefaultPath` = 有效日志目录 + 展开模板）并调用 `dialogs_browse_logfile`（`GetSaveFileNameW`）让用户确认或另选目录/文件名，随后 `session_log_start_path` 启动；记录中再次点击直接 `session_log_toggle(false)` 停止。工具栏按钮在记录中显示绿色高亮与红色记录点，菜单项加勾选，状态栏显示“日志: 记录中”。
 - `logger_stop` 会刷出剩余行并闭合 HTML 文档（raw 模式闭合 `<pre>`）。
+
+### 6.7 Telnet 会话
+
+`Profile.protocol` 为 `PLEX_PROTO_TELNET`（JSON 中 `"protocol": "telnet"`，默认 `"ssh"`）时，`worker_main` 在 TCP 连接成功后跳过 libssh2，直接进入 `run_telnet(s, sock, &end_state, end_text, ...)`：
+
+- socket 设为非阻塞；状态切到 `SS_OPENING` 后发送初始协商：`WILL NAWS`、`WILL TTYPE`、`WILL SGA` 以及当前终端尺寸的 `SB NAWS`，随后置 `connected=1`、`SS_CONNECTED` 并调用 `start_auto_log`（与 SSH 共用自动日志逻辑）。
+- 接收循环用状态机 `TelnetParser`（0 普通数据 / 1 收到 IAC / 2 命令+选项 / 3 子协商 / 4 子协商中的 IAC）解析字节流：
+  - `IAC IAC` 还原为数据字节 `0xFF`；普通数据累积到 4096 字节后经 `tel_emit` 送入 `logger_feed` / `term_feed`，处理窗口标题、响铃与终端自动应答（`term_drain_output` 合并到待发送缓冲），并 `mark_dirty` 通知 UI；不使用 libvterm 之外的任何终端逻辑。
+  - 选项协商 `tel_handle_neg`：`DO NAWS` → 回 `WILL NAWS` 并发送 `SB NAWS`；`DO TTYPE/SGA/BINARY` → 回 `WILL`；`WILL ECHO/SGA/BINARY` → 回 `DO`；其余一律 `WONT` / `DONT` 拒绝。
+  - 子协商 `tel_handle_sb`：收到 `SB TTYPE SEND`（`IAC SB 24 1 IAC SE`）时回复 `SB TTYPE IS "xterm-256color"`（`24 0 ...`）。
+- 输入方向：从 `s->input` 取出的数据经 `tel_append` 将数据中的 `0xFF` 转义为 `0xFF 0xFF` 后 `send` 排空；窗口尺寸变化（`resize_pending`）时调用 `tel_send_naws` 发送新的 `SB NAWS`。
+- 循环休眠同为 `WaitForSingleObject(wake_event, pending ? 2 : 12)`；`recv` 返回 0 时以 `SS_DISCONNECTED`（“远端已关闭连接”）结束，Winsock 错误以 `SS_FAILED` 结束；用户主动断开时归一为 `SS_DISCONNECTED`。结束路径与 SSH 共用 worker `cleanup`（`ssh == NULL` 时跳过 libssh2 清理）。
+- Telnet 会话不使用主机密钥校验、认证与 PTY 请求；终端尺寸由 NAWS 上报，终端类型由 TTYPE 上报。
 
 ---
 
@@ -379,7 +393,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `PlexLinkBar` | `chrome_create` | 链接栏（工具栏与标签栏之间）：显示 `folder` 为 `Links` 的会话；最左侧为 Xshell 风格的“小窗口+右箭头”添加按钮（悬停提示“添加到链接栏”，`App_AddActiveSessionToLinks` 将当前活动窗格的会话移入 `Links` 目录并保存）；链接项带书签图标，点击通过 `App_ConnectInActivePaneOrNewTab` 打开会话（活动窗格为本地 Shell 时直接复用当前窗格，否则在新标签页连接）；按住拖动可调整链接顺序（`App_MoveLinkSession`，写回 `sessions.json` 的会话数组顺序，重启后保持） |
 | `PlexTabBar` | `chrome_create` | 标签栏：标签显示为“序号 标题”（序号为标签在 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），宽度随显示文本自适应（最小 108 px、最大 210 px，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建标签页并直接进入本地 Shell（不弹出快速连接；`+` 按钮宽 28 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白同样新建本地 Shell 标签 |
 | `PlexPanel` | `chrome_create` | 会话管理器面板：标题“会话管理器”；按文件夹分组显示会话（头部行 + 会话行）；底部“新建/编辑/复制/删除”按钮；右键菜单“连接/编辑/复制/删除”；双击会话连接；选中项高亮；滚轮滚动 |
-| `PlexStatusBar` | `chrome_create` | 状态栏：连接状态圆点与 `SSH2 user@host:port 状态`（失败时显示错误摘要）、当前窗格尺寸 `尺寸: 列x行`、日志状态 `日志: 记录中/关闭`、`PlexShell 版本` |
+| `PlexStatusBar` | `chrome_create` | 状态栏：连接状态圆点与 `SSH2 user@host:port 状态`（Telnet 会话为 `TELNET host:port 状态`；失败时显示错误摘要）、当前窗格尺寸 `尺寸: 列x行`、日志状态 `日志: 记录中/关闭`、`PlexShell 版本` |
 | `PlexTabView` | `tabview_create` | 每个标签页的容器窗口，负责布局子窗格与分隔条（`WM_SIZE` → `tabview_layout`）；隐藏非活动标签视图 |
 | `PlexSplitter` | `app.c`（`node_new_split`） | 6px（DPI 缩放）分隔条，悬停/拖动调整 `ratio`，双击恢复 50/50 |
 | `PlexPane` | `pane_create` | 终端窗格：绘制终端（远端会话或本地 Shell）、所有键盘/IME/鼠标交互、右键菜单、会话事件处理 |
@@ -412,7 +426,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 - **类别树**：`连接`（含子节点 `用户身份验证`）、`终端`、`外观`、`日志记录`；默认选中 `连接`。切换节点通过 `TVN_SELCHANGEDW` 获取节点 `lParam`（页面索引），调用 `session_show_page` 显示对应子页面。
 - **页面**：5 个 `WS_CHILD | DS_CONTROL` 子对话框模板按索引创建并定位到右侧页面区，切换时用 `ShowWindow` 控制显隐；每页顶部为页面标题，下方为紧凑分组框（行距约 13–14 DLU，控件高 12 DLU）：
-  - `IDD_PAGE_CONN`（连接）：标题“连接”，分组“常规”，包含名称、协议（SSH 下拉框）、主机、端口号（带 `msctls_updown32` 微调按钮 `IDC_PORT_SPIN`，范围 1–65535，通过 `UDM_SETBUDDY` 绑定 `IDC_PORT`）与说明（多行文本框 `IDC_DESC`）。
+  - `IDD_PAGE_CONN`（连接）：标题“连接”，分组“常规”，包含名称、协议（`IDC_PROTO` 下拉框：`SSH` / `Telnet`）、主机、端口号（带 `msctls_updown32` 微调按钮 `IDC_PORT_SPIN`，范围 1–65535，通过 `UDM_SETBUDDY` 绑定 `IDC_PORT`）与说明（多行文本框 `IDC_DESC`）。选择 Telnet 时不要求用户名与公钥文件，也不保存密码/口令。
   - `IDD_PAGE_AUTH`（用户身份验证）：标题“用户身份验证”，分组“登录设置”，包含用户名、认证方式、密码/记住密码、用户密钥/浏览、口令/记住与底部说明文字。
   - `IDD_PAGE_TERM`（终端）：标题“终端”，分组“终端尺寸”，包含初始终端尺寸列/行（`cols` 20–1000、`rows` 5–300，默认 120×32）。
   - `IDD_PAGE_APPEAR`（外观）：标题“外观”，分组“字体和颜色”（配色方案 `IDC_SESS_SCHEME`、字体名 `IDC_SESS_FONT`、字体大小 `IDC_SESS_SIZE`）与“游标”（光标形状 `IDC_SESS_CURSOR`），对应 `Profile` 的 `color_scheme`/`font_family`/`font_size`/`cursor_style`。
@@ -498,8 +512,9 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
   - 编辑：可打印字符与中文在当前光标处插入；`Backspace`/`Delete` 按 UTF-8 码点删除；左右方向键、`Home`/`End` 移动光标；上下方向键浏览历史；`Enter` 执行；`Ctrl+C` 取消当前行（输出 `^C`）；`Ctrl+D` 退出本地 Shell（多个标签时关闭当前标签，仅一个标签时关闭主窗口，与 `quit`/`exit` 一致）；`Ctrl+L` 清屏（重建 `local_term`）；`Ctrl+U` 清空当前行；粘贴内容逐字符插入，换行逐条执行。
   - 重绘：每次编辑通过 `\r\x1b[K` + 提示符 + 当前行重绘，并按 UTF-8/CJK 显示宽度（宽字符占 2 列）用 `\x1b[<n>D` 把光标移回正确位置。
 - 命令（`local_execute`，大小写不敏感）：
-  - `list` / `ls`：输出 “Directory of PlexShell sessions” 表头（Name / Host / Protocol / User Name），先列出非空文件夹（`folder/`），再按 `cfg->profiles` 列出全部会话（非 22 端口显示为 `host:port`）。
+  - `list` / `ls`：输出 “Directory of PlexShell sessions” 表头（Name / Host / Protocol / User Name），先列出非空文件夹（`folder/`），再按 `cfg->profiles` 列出全部会话（Protocol 列显示 `Telnet` / `SSH`，非默认端口时显示为 `host:port`，Telnet 默认端口 23、SSH 默认端口 22）。
   - `ssh [user@]host [port]`：解析用户、主机与端口（命令行未指定端口时，若存在名为 `default` 的会话则用其端口，否则默认 22，范围 1–65535）。不查找或复用已保存的同主机会话：若存在名为 `default` 的会话，则复制该档案作为模板（沿用其用户名、端口、密码/密钥、认证方式、外观、日志等全部设置），再用命令行指定的主机/端口/用户名覆盖，并清空临时档案的 `id` 与 `folder`；否则使用 `profile_init_defaults` 创建临时档案，用户名为命令行指定或当前 Windows 用户名，认证方式为密码（连接时由 worker 弹窗询问）。档案 `name` 固定写为 `host:port`，连接后标签页按会话名显示为 `序号 host:port`。
+  - `telnet <host> [port]`：Telnet 直连（默认端口 23，范围 1–65535）。使用 `profile_init_defaults` 创建临时档案并设置 `protocol = PLEX_PROTO_TELNET`，`name` 固定为 `host:port`，外观/日志等取全局默认值，连接后标签页标题为 `序号 host:port`、状态栏显示 `TELNET host:port`。
   - `open <名称|序号>`：按 1 起始序号或名称（不区分大小写）连接已保存会话。
   - `new`：投递 `IDM_FILE_NEW_SESSION` 打开新建会话属性；`reconnect`：投递 `IDM_TOOLS_RECONNECT` 重连当前窗格的上次档案；`clear`/`cls`：重建本地终端清屏；`quit`/`exit`（以及 `Ctrl+D`）：多个标签时关闭当前标签，仅剩一个标签时关闭主窗口；`help`/`?`：显示帮助。
 - 返回本地 Shell：`pane_disconnect`（用户断开/工具栏断开）直接调用 `local_return(p, "已断开连接。")`；`pane_handle_event` 在 `SEV_STATE` 进入 `SS_DISCONNECTED`/`SS_FAILED` 且前态不是断开/失败时调用 `local_return`，打印 `text`（失败时为 `连接失败: <text>`）并输出新提示符；若为密码认证失败（`session_password_auth_failed(p->session)` 且认证方式为密码），则改为调用 `local_password_begin(p)`：保留当前终端，只输出 Linux 风格重试提示并进入不回显的密码输入模式（`local_password_submit/backspace/cancel/append_cp`，粘贴直接输入、回车触发一次性密码重试）。`local_return` 会重置行编辑状态、滚动位置、选区与密码重试状态。
@@ -598,7 +613,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 - 终端画布未做光标闪烁、未支持用户自定义配色（内置预设之外）与选中文本后按键自动清除选区等细节。
 - 键盘映射为内置固定规则，尚不支持自定义键映射或 Xshell 的 `.key` 映射文件。
 - 无窗口位置/大小记忆、无自动更新、无单实例限制、无命令行参数自动化。
-- 本地 Shell 仅支持内置命令（`list`/`ssh`/`open`/`new`/`reconnect`/`clear`/`quit`/`exit`/`help`），不是完整的本地命令解释器；`ssh` 直连不解析 `~/.ssh/config`、`-p` 等选项与 IPv6 字面量端口写法。
+- 本地 Shell 仅支持内置命令（`list`/`ssh`/`telnet`/`open`/`new`/`reconnect`/`clear`/`quit`/`exit`/`help`），不是完整的本地命令解释器；`ssh` 直连不解析 `~/.ssh/config`、`-p` 等选项与 IPv6 字面量端口写法；Telnet 仅实现基础选项协商（NAWS/TTYPE/SGA/ECHO/BINARY），不支持 LINEMODE 等高级选项。
 - 标签页关闭后不保留“最近关闭”恢复；启动时总是创建一个空标签页，不自动恢复上次会话。
 
 ### 12.2 第二阶段候选

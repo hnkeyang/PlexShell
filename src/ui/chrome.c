@@ -1416,7 +1416,23 @@ static LRESULT CALLBACK status_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 else if (st == SS_HOSTKEY || st == SS_AUTHENTICATING || st == SS_OPENING) dot = RGB(60, 130, 210);
                 else if (st == SS_CONNECTED) dot = RGB(40, 170, 80);
                 else if (st == SS_FAILED) dot = RGB(210, 60, 50);
-                if (st == SS_FAILED) {
+                if (p->profile.protocol == PLEX_PROTO_TELNET) {
+                    if (st == SS_FAILED) {
+                        wchar_t *wm = utf8_to_wide(p->state_text[0] ? p->state_text : "连接失败");
+                        wchar_t brief[160];
+                        _snwprintf(brief, 160, L"%ls", wm);
+                        free(wm);
+                        for (wchar_t *q = brief; *q; q++) {
+                            if (*q == L'\n' || *q == L'\r') {
+                                *q = 0;
+                                break;
+                            }
+                        }
+                        _snwprintf(text, 512, L"TELNET %ls:%d  %ls", whost, p->profile.port, brief);
+                    } else {
+                        _snwprintf(text, 512, L"TELNET %ls:%d  %ls", whost, p->profile.port, state_label(st));
+                    }
+                } else if (st == SS_FAILED) {
                     wchar_t *wm = utf8_to_wide(p->state_text[0] ? p->state_text : "连接失败");
                     wchar_t brief[160];
                     _snwprintf(brief, 160, L"%ls", wm);
