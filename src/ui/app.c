@@ -235,6 +235,15 @@ void App_SaveConfig(void) {
     if (g_app.cfg) config_save(g_app.cfg);
 }
 
+void App_TriggerQuickCommand(int index) {
+    if (!g_app.cfg || index < 0 || index >= g_app.cfg->quick_cmd_count) return;
+    Pane *p = App_ActivePane();
+    if (!p) return;
+    if (p->hwnd) SetFocus(p->hwnd);
+    const QuickCmd *qc = &g_app.cfg->quick_cmds[index];
+    pane_send_quick_cmd(p, qc->text, qc->enter);
+}
+
 void App_UpdateWindowTitle(void) {
     if (!g_app.main) return;
     wchar_t title[512];

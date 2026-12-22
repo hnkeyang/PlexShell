@@ -906,6 +906,88 @@ void dialogs_show_appearance(HWND parent) {
     free(d);
 }
 
+/* ---------------- quick command dialog ---------------- */
+
+typedef struct {
+    QuickCmd *cmd;
+    bool edit;
+} QuickCmdDlg;
+
+static INT_PTR CALLBACK quickcmd_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
+    QuickCmdDlg *d = (QuickCmdDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    switch (msg) {
+        case WM_INITDIALOG: {
+            d = (QuickCmdDlg *)lp;
+            SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)d);
+            center_dialog(dlg);
+            SetWindowTextW(dlg, d && d->edit ? L"编辑快速命令" : L"添加快速命令");
+            if (d && d->cmd) {
+                wchar_t *wn = utf8_to_wide(d->cmd->name);
+                wchar_t *wt = utf8_to_wide(d->cmd->text);
+                SetDlgItemTextW(dlg, IDC_QC_NAME, wn ? wn : L"");
+                SetDlgItemTextW(dlg, IDC_QC_TEXT, wt ? wt : L"");
+                free(wn);
+                free(wt);
+                CheckDlgButton(dlg, IDC_QC_ENTER, d->cmd->enter ? BST_CHECKED : BST_UNCHECKED);
+            }
+            SetFocus(GetDlgItem(dlg, d && d->edit ? IDC_QC_TEXT : IDC_QC_NAME));
+            return FALSE;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            if (id == IDOK) {
+                char name[64] = "";
+                char text[512] = "";
+                get_utf8_text(dlg, IDC_QC_NAME, name, sizeof name);
+                get_utf8_text(dlg, IDC_QC_TEXT, text, sizeof text);
+                trim_inplace(name);
+                trim_inplace(text);
+                if (!text[0]) {
+                    MessageBoxW(dlg, L"请输入要发送的命令文本。", L"快速命令", MB_OK | MB_ICONWARNING);
+                    SetFocus(GetDlgItem(dlg, IDC_QC_TEXT));
+                    return TRUE;
+                }
+                if (d && d->cmd) {
+                    str_copy(d->cmd->name, sizeof d->cmd->name, name);
+                    str_copy(d->cmd->text, sizeof d->cmd->text, text);
+                    d->cmd->enter = IsDlgButtonChecked(dlg, IDC_QC_ENTER) == BST_CHECKED;
+                }
+                EndDialog(dlg, 1);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                EndDialog(dlg, 0);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            SendMessageW(dlg, WM_COMMAND, IDCANCEL, 0);
+            return TRUE;
+        default:
+            break;
+    }
+    return FALSE;
+}
+
+bool dialogs_show_quickcmd(HWND parent, bool edit, QuickCmd *cmd) {
+    if (!cmd) return false;
+    QuickCmd work = *cmd;
+    if (!edit) {
+        memset(&work, 0, sizeof work);
+        work.enter = true;
+    }
+    QuickCmdDlg d;
+    d.cmd = &work;
+    d.edit = edit;
+    INT_PTR r = DialogBoxParamW(g_app.inst, MAKEINTRESOURCEW(IDD_QUICKCMD), parent, quickcmd_proc, (LPARAM)&d);
+    if (r == 1) {
+        *cmd = work;
+        return true;
+    }
+    return false;
+}
+
 /* ---------------- shell pickers ---------------- */
 
 bool dialogs_browse_key(HWND parent, wchar_t *path, size_t cap) {

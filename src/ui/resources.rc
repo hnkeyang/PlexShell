@@ -170,3 +170,18 @@ BEGIN
     DEFPUSHBUTTON   "确定", IDOK, 152, 186, 54, 15
     PUSHBUTTON      "取消", IDCANCEL, 210, 186, 52, 15
 END
+
+IDD_QUICKCMD DIALOGEX 0, 0, 256, 124
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "添加快速命令"
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    LTEXT           "名称(N):", -1, 12, 14, 46, 9
+    EDITTEXT        IDC_QC_NAME, 62, 11, 182, 13, ES_AUTOHSCROLL
+    LTEXT           "命令(C):", -1, 12, 34, 46, 9
+    EDITTEXT        IDC_QC_TEXT, 62, 31, 182, 13, ES_AUTOHSCROLL
+    CONTROL         "发送时追加回车（Enter）", IDC_QC_ENTER, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 62, 49, 140, 10
+    LTEXT           "命令会发送到当前活动终端；快捷键 Ctrl+F1、Ctrl+F2… 依次触发第 1、2… 条命令。", -1, 12, 64, 232, 20
+    DEFPUSHBUTTON   "确定", IDOK, 138, 102, 50, 15
+    PUSHBUTTON      "取消", IDCANCEL, 194, 102, 50, 15
+END

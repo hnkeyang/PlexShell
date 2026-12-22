@@ -218,6 +218,8 @@ void config_defaults(Config *cfg) {
     str_copy(cfg->font_family, sizeof cfg->font_family, "Consolas");
     str_copy(cfg->color_scheme, sizeof cfg->color_scheme, "classic");
     cfg->cursor_style = 0;
+    cfg->show_quick_cmd = true;
+    cfg->quick_cmd_count = 0;
     config_default_log_dir(cfg->log_dir, sizeof cfg->log_dir);
 }
 
@@ -363,6 +365,23 @@ bool config_load(Config *cfg) {
             jstr(root, "log_dir", cfg->log_dir, sizeof cfg->log_dir);
             jstr(root, "last_profile", cfg->last_profile, sizeof cfg->last_profile);
             if (!cfg->log_dir[0]) config_default_log_dir(cfg->log_dir, sizeof cfg->log_dir);
+            cfg->show_quick_cmd = jbool(root, "show_quick_cmd", cfg->show_quick_cmd);
+            cfg->quick_cmd_count = 0;
+            const cJSON *qarr = cJSON_GetObjectItemCaseSensitive(root, "quick_cmds");
+            if (cJSON_IsArray(qarr)) {
+                const cJSON *it = NULL;
+                cJSON_ArrayForEach(it, qarr) {
+                    if (!cJSON_IsObject(it) || cfg->quick_cmd_count >= PLEX_MAX_QUICK_CMDS) continue;
+                    QuickCmd qc;
+                    memset(&qc, 0, sizeof qc);
+                    qc.enter = true;
+                    jstr(it, "name", qc.name, sizeof qc.name);
+                    jstr(it, "text", qc.text, sizeof qc.text);
+                    qc.enter = jbool(it, "enter", true);
+                    if (!qc.text[0]) continue;
+                    cfg->quick_cmds[cfg->quick_cmd_count++] = qc;
+                }
+            }
             cJSON_Delete(root);
         }
         free(text);
@@ -440,6 +459,16 @@ bool config_save(const Config *cfg) {
     cJSON_AddStringToObject(sroot, "color_scheme", cfg->color_scheme);
     cJSON_AddNumberToObject(sroot, "cursor_style", cfg->cursor_style);
     cJSON_AddStringToObject(sroot, "log_dir", cfg->log_dir);
+    cJSON_AddBoolToObject(sroot, "show_quick_cmd", cfg->show_quick_cmd);
+    cJSON *qarr = cJSON_AddArrayToObject(sroot, "quick_cmds");
+    for (int i = 0; i < cfg->quick_cmd_count && i < PLEX_MAX_QUICK_CMDS; i++) {
+        cJSON *qo = cJSON_CreateObject();
+        if (!qo) continue;
+        cJSON_AddStringToObject(qo, "name", cfg->quick_cmds[i].name);
+        cJSON_AddStringToObject(qo, "text", cfg->quick_cmds[i].text);
+        cJSON_AddBoolToObject(qo, "enter", cfg->quick_cmds[i].enter);
+        cJSON_AddItemToArray(qarr, qo);
+    }
     char *stext = cJSON_Print(sroot);
     cJSON_Delete(sroot);
     wchar_t spath[MAX_PATH];

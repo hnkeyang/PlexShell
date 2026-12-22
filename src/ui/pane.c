@@ -1040,6 +1040,68 @@ void pane_paste(Pane *p) {
     }
 }
 
+void pane_send_quick_cmd(Pane *p, const char *text, bool append_enter) {
+    if (!p || !text || !text[0]) return;
+    size_t len = strlen(text);
+    bool need_enter = append_enter;
+    if (len > 0 && (text[len - 1] == '\r' || text[len - 1] == '\n')) need_enter = false;
+
+    if (pane_showing_local(p)) {
+        for (size_t i = 0; i < len;) {
+            uint32_t cp = 0;
+            int adv = utf8_decode_one(text + i, len - i, &cp);
+            if (adv <= 0) {
+                i++;
+                continue;
+            }
+            i += (size_t)adv;
+            if (cp == '\r' || cp == '\n') {
+                if (cp == '\r' && i < len && text[i] == '\n') i++;
+                if (p->pw_retry) {
+                    local_password_submit(p);
+                    break;
+                }
+                local_execute(p);
+                if (!pane_showing_local(p)) return;
+                continue;
+            }
+            if (cp < 0x20) continue;
+            local_insert_cp(p, cp);
+        }
+        if (need_enter && pane_showing_local(p) && !p->pw_retry) local_execute(p);
+        return;
+    }
+
+    if (!p->session || !session_connected(p->session)) return;
+    Term *t = session_term(p->session);
+    if (!t) return;
+    StrBuf out;
+    sb_init(&out);
+    for (size_t i = 0; i < len;) {
+        uint32_t cp = 0;
+        int adv = utf8_decode_one(text + i, len - i, &cp);
+        if (adv <= 0) {
+            i++;
+            continue;
+        }
+        i += (size_t)adv;
+        if (cp == '\r') {
+            if (i < len && text[i] == '\n') i++;
+            cp = '\r';
+        } else if (cp == '\n') {
+            cp = '\r';
+        }
+        term_encode_unichar(t, cp, VTERM_MOD_NONE, &out);
+    }
+    if (need_enter) term_encode_unichar(t, '\r', VTERM_MOD_NONE, &out);
+    pane_send_strbuf(p, &out);
+    sb_free(&out);
+    if (p->scroll_offset != 0) {
+        p->scroll_offset = 0;
+        pane_invalidate(p);
+    }
+}
+
 void pane_select_all(Pane *p) {
     if (!p) return;
     pane_refresh_frame(p);
@@ -1295,6 +1357,10 @@ static bool pane_on_keydown(Pane *p, WPARAM vk, LPARAM lp) {
     if (ctrl && alt) return false; /* AltGr: let WM_CHAR / WM_SYSCHAR deliver text */
 
     if (ctrl) {
+        if (vk >= VK_F1 && vk <= VK_F12) {
+            PostMessageW(g_app.main, WM_COMMAND, IDM_QUICKCMD_BASE + (int)(vk - VK_F1), 0);
+            return true;
+        }
         if (vk == VK_TAB) {
             PostMessageW(g_app.main, WM_COMMAND, shift ? IDM_TAB_PREV : IDM_TAB_NEXT, 0);
             return true;

@@ -96,7 +96,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/ui/app.h` | UI 公共数据结构与函数声明 | `App`、`Tab`、`SplitNode`、`Pane`、`App_*` |
 | `src/ui/app.c` | 全局 `g_app`、标签/分屏树操作、焦点与标题、面板分组重建、字体/DPI/缩放、日志与重连命令 | `App_NewEmptyTab`、`App_SplitActive`、`App_CloseTab`、`App_ConnectPane`、`App_ApplyDpi` |
 | `src/ui/pane.c` | 终端窗格窗口类 `PlexPane`、本地 Shell 与行编辑、输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_display_term`、`pane_proc` |
-| `src/ui/chrome.c` | 七个自绘控件窗口类（工具栏、链接栏、标签栏、会话管理器、状态栏、TabView、分隔条）、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
+| `src/ui/chrome.c` | 八个自绘控件窗口类（工具栏、链接栏、标签栏、会话管理器、状态栏、快速命令栏、TabView、分隔条）、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
 | `src/ui/render.c` | Direct2D/DirectWrite 渲染器 | `renderer_create`、`renderer_paint`、`renderer_set_font` |
 | `src/ui/dialogs.c` | 资源对话框逻辑 | `dialogs_show_session`、`dialogs_show_quick`、`dialogs_ask_prompt`、`dialogs_ask_confirm`（主机密钥确认：隐藏输入框并收缩对话框） |
 | `src/ui/resources.rc` / `resource.h` / `resources.manifest` / `plexshell.ico` | 对话框资源、命令与控件 ID、应用图标（`IDI_APPICON`，16–256 px 多尺寸 ICO，窗口使用 `LoadImageW` 加载大/小图标）、清单（Common Controls v6、PerMonitorV2、longPathAware） | `IDD_*`、`IDC_*`、`IDM_*`、`IDI_APPICON` |
@@ -125,8 +125,8 @@ g_app (App)
  │             ├─ leaf=true  → pane(Pane*)
  │             └─ leaf=false → dir(0=左右,1=上下), ratio(0.5), a, b, splitter(HWND), rect(RECT)
  │                  └─ Pane { hwnd(HWND), session, profile, has_profile, local_term, local_line/history, frame, cols/rows, 选区, 状态, 日志, renderer ... }
- ├─ toolbar / linkbar / tabbar / panel / status (HWND)
- └─ cfg (Config*), show_panel/toolbar/tabbar/statusbar, dpi, menu/menu_view/menu_tools ...
+ ├─ toolbar / linkbar / tabbar / panel / status / quickbar (HWND)
+ └─ cfg (Config*), show_panel/toolbar/tabbar/statusbar/quickcmd, dpi, menu/menu_view/menu_tools ...
 ```
 
 - 每个 `Tab` 拥有一个 `PlexTabView` 子窗口（`tab->view`），其子窗口为所有 `PlexPane` 与 `PlexSplitter`。
@@ -158,7 +158,10 @@ Config
  ├─ color_scheme            默认 "classic"（可选 campbell/solarized-dark/one-dark/dracula/solarized-light/light）
  ├─ cursor_style            0=块状 / 1=下划线 / 2=竖线
  ├─ log_dir                 旧字段，默认 [程序目录]\logs（保留兼容）
- └─ last_profile
+ ├─ last_profile
+ ├─ show_quick_cmd          默认 true（快速命令栏显示，可在查看菜单切换）
+ ├─ quick_cmds[12]          QuickCmd { name[64], text[512], enter } 快速命令
+ └─ quick_cmd_count
 
 Profile
  ├─ id（GUID 字符串） name folder description
@@ -394,11 +397,12 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `PlexTabBar` | `chrome_create` | 标签栏：标签显示为“序号 标题”（序号为标签在 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），编号左侧绘制连接状态圆点（绿=已连接、橙=连接中、蓝=认证/打开中、红=未连接/失败）；宽度随显示文本自适应（最小 122 px、最大 224 px，含圆点预留，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建标签页并直接进入本地 Shell（不弹出快速连接；`+` 按钮宽 28 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白同样新建本地 Shell 标签 |
 | `PlexPanel` | `chrome_create` | 会话管理器面板：标题“会话管理器”；按文件夹分组显示会话（头部行 + 会话行）；底部“新建/编辑/复制/删除”按钮；右键菜单“连接/编辑/复制/删除”；双击会话连接；选中项高亮；滚轮滚动 |
 | `PlexStatusBar` | `chrome_create` | 状态栏：连接状态圆点与 `SSH2 user@host:port 状态`（Telnet 会话为 `TELNET host:port 状态`；失败时显示错误摘要）、当前窗格尺寸 `尺寸: 列x行`、日志状态 `日志: 记录中/关闭`、`PlexShell 版本` |
+| `PlexQuickBar` | `chrome_create` | 快速命令栏（状态栏上方，高 28px 按 DPI 缩放）：按 `quick_cmds` 顺序绘制命令按钮（名称优先，否则命令文本，自适应宽度并省略过长文本），悬停高亮；左键单击按钮调用 `App_TriggerQuickCommand` 向活动窗格发送命令；双击空白处弹出“添加快速命令”对话框；右键按钮弹出“编辑/删除”菜单；空栏显示提示“双击空白处添加快速命令（快捷键 Ctrl+F1 起）” |
 | `PlexTabView` | `tabview_create` | 每个标签页的容器窗口，负责布局子窗格与分隔条（`WM_SIZE` → `tabview_layout`）；隐藏非活动标签视图 |
 | `PlexSplitter` | `app.c`（`node_new_split`） | 6px（DPI 缩放）分隔条，悬停/拖动调整 `ratio`，双击恢复 50/50 |
 | `PlexPane` | `pane_create` | 终端窗格：绘制终端（远端会话或本地 Shell）、所有键盘/IME/鼠标交互、右键菜单、会话事件处理 |
 
-`chrome_layout(app)`（`WM_SIZE` 与显示/隐藏切换时调用）自顶向下计算：工具栏高度 `chrome_toolbar_height()`、标签栏 `chrome_tabbar_height()`、状态栏 `chrome_status_height()`、会话管理器宽度 `chrome_panel_width()`，然后放置各控件窗口、活动标签视图（其余标签视图隐藏并保持尺寸）、以及各标签的 `tabview_layout`。主窗口设置最小尺寸 640×420（按 DPI 缩放）。
+`chrome_layout(app)`（`WM_SIZE` 与显示/隐藏切换时调用）自顶向下计算：工具栏高度 `chrome_toolbar_height()`、标签栏 `chrome_tabbar_height()`、会话管理器宽度 `chrome_panel_width()`；底部自下而上放置状态栏（`chrome_status_height()`）与快速命令栏（`chrome_quickbar_height()`，位于状态栏上方），然后放置各控件窗口、活动标签视图（其余标签视图隐藏并保持尺寸）、以及各标签的 `tabview_layout`。主窗口设置最小尺寸 640×420（按 DPI 缩放）。
 
 ### 9.2 菜单与命令
 
@@ -411,7 +415,9 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 编辑 | 粘贴 | `IDM_EDIT_PASTE` (1011) | 已连接时可用 |
 | 编辑 | 全选 | `IDM_EDIT_SELECT_ALL` (1012) | 选中当前屏幕可见区域 |
 | 查看 | 会话管理器/工具栏/标签栏/状态栏 | 1020–1023 | 切换显示，菜单勾选与工具栏状态同步 |
+| 查看 | 快速命令栏 | 1027 (`IDM_VIEW_QUICKCMD`) | 切换 `g_app.show_quickcmd`（同步 `settings.json` 的 `show_quick_cmd`）并重新布局 |
 | 查看 | 左右分屏/上下分屏/关闭窗格 | 1024–1026 | `App_SplitActive(0/1)` / `App_ClosePane` |
+| 快速命令 | 触发第 1…12 条命令 | 1100–1111 (`IDM_QUICKCMD_BASE + index`) | 由 `Ctrl+F1`…`Ctrl+F12` 或快捷命令栏按钮触发，调用 `App_TriggerQuickCommand(index)` |
 | 工具 | 日志记录/断开连接/重新连接 | 1030–1032 | `App_ToggleLog` / `App_DisconnectPane` / `App_ReconnectPane`（`Ctrl+Shift+R` 触发重新连接） |
 | 工具 | 外观... | 1033 (`IDM_TOOLS_APPEARANCE`) | `dialogs_show_appearance`：配色方案/字体/字号/光标形状 |
 | 标签页 | 新建/关闭/下一个/上一个 | 1040–1043 | Ctrl+T / Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab 对应 |
@@ -455,6 +461,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `Ctrl+A` | 全选当前屏幕 |
 | `Ctrl+T` / `Ctrl+W` | 新建标签页 / 关闭标签页 |
 | `Ctrl+Shift+R` | 重新连接当前终端（通过 `IDM_TOOLS_RECONNECT` 调用 `App_ReconnectPane`，无关联会话时忽略） |
+| `Ctrl+F1`…`Ctrl+F12` | 触发快速命令栏第 1…12 条命令（`PostMessage(WM_COMMAND, IDM_QUICKCMD_BASE + index)` → `App_TriggerQuickCommand`） |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个标签页 |
 | `Alt+1`…`Alt+9` | 切换到指定编号的标签页（`App_SetActiveTab`，编号为标签标题前的序号；超出标签数时忽略） |
 | `Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` | 放大 / 缩小 / 重置终端字号（有会话时保存到该会话的 `sessions.json` 配置，否则保存到 `settings.json`） |
@@ -547,6 +554,14 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
   - SSH：若存在名为 `default` 的会话则 `profile_copy` 继承其设置（清空 `id`/`folder`），否则默认档案 + 全局外观 + `USERNAME` 环境变量（回退 `root`）作为用户名，密码认证；随后覆盖 `host`/`port`/`protocol`，URL 中带有 `user@` 时覆盖 `username`。
   - `name` 取 `-newtab` 标题，否则 `host:port`；调用 `App_ConnectPane(p, prof)` 连接并释放临时档案。临时会话不加入 `cfg->profiles`，不会写入 `sessions.json`。
 
+### 9.12 快速命令栏（Quick Command）
+
+- 数据与持久化：`settings.json` 中的 `show_quick_cmd`（默认 `true`，控制快速命令栏显示）与 `quick_cmds` 数组（每项 `{ "name": "…", "text": "…", "enter": true }`，最多 12 条，对应 `Config.quick_cmds` / `quick_cmd_count` / `show_quick_cmd` 与 `QuickCmd`）。
+- 显示位置：状态栏上方的主窗口子窗口 `PlexQuickBar`；`chrome_layout` 按 `chrome_quickbar_height()`（隐藏时为 0）决定显示/隐藏，并把标签视图底部延伸到状态栏与快速命令栏之上。`查看 → 快速命令栏`（`IDM_VIEW_QUICKCMD`）切换 `g_app.show_quickcmd`、同步配置并立即保存。
+- 添加/编辑：双击空白处弹出“添加快速命令”对话框；右键已有按钮弹出“编辑/删除”菜单。对话框 `IDD_QUICKCMD` 由 `dialogs_show_quickcmd(parent, edit, &QuickCmd)` 调起，包含名称 `IDC_QC_NAME`（可选）、命令 `IDC_QC_TEXT`（必填）、`IDC_QC_ENTER`“发送时追加回车（Enter）”（默认勾选）；命令为空时提示并保持对话框。确定后写入 `cfg->quick_cmds` 并调用 `App_SaveConfig()`。
+- 触发：单击按钮或按 `Ctrl+F1`…`Ctrl+F12`（`Index = vk - VK_F1`）调用 `App_TriggerQuickCommand(index)`：聚焦活动窗格并调用 `pane_send_quick_cmd(p, text, enter)`。已连接会话逐码点经 `term_encode_unichar` 编码（`\r\n`/`\n` 归一为 `\r`，不包裹 bracketed paste、不做多行确认），`enter` 为真且文本未以换行结尾时追加 `\r`；本地 Shell 模式逐码点插入/逐行执行本地命令（`enter` 为真时最后再执行一次）。
+- 按钮绘制：优先显示 `name`，为空时显示 `text`（控制字符替换为空格），文本宽限制在 12–220 px（另加内边距），过长省略；悬停高亮并弹出 tooltip 显示命令内容与快捷键（如 `ifconfig(Ctrl+F1)`，由 `quickbar_sync_tips` 按按钮矩形维护 `TTM_ADDTOOLW` 工具），无命令时显示灰色提示“双击空白处添加快速命令（快捷键 Ctrl+F1 起）”。
+
 ---
 
 ## 10. 配置、数据文件与安全
@@ -556,7 +571,7 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 | 文件 | 路径 | 内容 |
 | --- | --- | --- |
 | `sessions.json` | `%APPDATA%\PlexShell\`（可用 `PLEXSHELL_DATA_DIR` 覆盖整个目录） | `version` + `profiles[]`（含 `password_enc`/`passphrase_enc`，仅在对应 `remember_*` 为真时写入非空值；以及每个会话的外观 `color_scheme`/`font_family`/`font_size`/`cursor_style`） |
-| `settings.json` | 同上 | `version`、`last_profile`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select`、默认外观 `font_size`/`font_family`/`color_scheme`/`cursor_style`、`log_dir`（旧字段，保留兼容） |
+| `settings.json` | 同上 | `version`、`last_profile`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select`、默认外观 `font_size`/`font_family`/`color_scheme`/`cursor_style`、`log_dir`（旧字段，保留兼容）、`show_quick_cmd`、`quick_cmds`（快速命令数组） |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts`（可用 `PLEXSHELL_KNOWN_HOSTS` 覆盖） | 每行 `host algo base64key`，非 22 端口 `[host]:port` |
 | 日志文件 | 默认 `[程序目录]\logs\` | 文件名默认模板 `%n_%Y-%m-%d_%t.log`（`%n` 会话名称、`%Y` 年、`%m` 月、`%d` 日、`%t` 时间 `HHMMSS`）；模板含路径分隔符/盘符时视为完整路径；扩展名 `.html`/`.htm` 决定 HTML 格式，否则 TXT；`log_overwrite` 为真时覆盖，否则同名自动追加 `_1`、`_2`… |
 
@@ -666,6 +681,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 - 发送中断：无选区时 `Ctrl+C`
 - 标签页：`Ctrl+T` 新建、`Ctrl+W` 关闭、`Ctrl+Tab` / `Ctrl+Shift+Tab` 切换、`Alt+1`…`Alt+9` 按编号切换
 - 重新连接：`Ctrl+Shift+R`
+- 快速命令：`Ctrl+F1`…`Ctrl+F12` 触发快速命令栏第 1…12 条命令（双击快速命令栏空白处添加）
 - 字号：`Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` / `Ctrl+滚轮`
 - 回滚：滚轮、`Shift+PageUp` / `Shift+PageDown`、滚动条点击上下翻页
 - 选择：拖动、双击选词、三击选行；右键菜单

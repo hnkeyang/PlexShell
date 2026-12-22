@@ -27,6 +27,7 @@ static const wchar_t *LINKBAR_CLASS = L"PlexLinkBar";
 static const wchar_t *TABBAR_CLASS = L"PlexTabBar";
 static const wchar_t *PANEL_CLASS = L"PlexPanel";
 static const wchar_t *STATUS_CLASS = L"PlexStatusBar";
+static const wchar_t *QUICKBAR_CLASS = L"PlexQuickBar";
 static const wchar_t *TABVIEW_CLASS = L"PlexTabView";
 static const wchar_t *SPLITTER_CLASS = L"PlexSplitter";
 
@@ -1514,6 +1515,329 @@ static LRESULT CALLBACK status_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 }
 
+/* ---------------- Quick command bar ---------------- */
+
+typedef struct {
+    int count;
+    int index[PLEX_MAX_QUICK_CMDS];
+    RECT rc[PLEX_MAX_QUICK_CMDS];
+} QuickBarGeom;
+
+static QuickBarGeom g_qbgeom;
+static int g_qb_hover = -1;
+static bool g_qb_tracking = false;
+static HWND g_qb_tip = NULL;
+static bool g_qb_tips_dirty = false;
+static int g_qb_tip_count = 0;
+static wchar_t g_qb_tip_texts[PLEX_MAX_QUICK_CMDS][640];
+
+int chrome_quickbar_height(void) {
+    return g_app.show_quickcmd ? MulDiv(28, g_app.dpi, 96) : 0;
+}
+
+static void quickbar_label(const QuickCmd *qc, wchar_t *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    if (!qc) return;
+    const char *src = qc->name[0] ? qc->name : qc->text;
+    wchar_t *w = utf8_to_wide(src ? src : "");
+    if (!w) return;
+    size_t n = 0;
+    for (const wchar_t *q = w; *q && n + 1 < cap; q++) {
+        wchar_t ch = *q;
+        if (ch == L'\r' || ch == L'\n' || ch == L'\t') ch = L' ';
+        out[n++] = ch;
+    }
+    out[n] = 0;
+    free(w);
+}
+
+static void quickbar_calc(HWND hwnd) {
+    memset(&g_qbgeom, 0, sizeof g_qbgeom);
+    if (!g_app.cfg) return;
+    RECT crc;
+    GetClientRect(hwnd, &crc);
+    int ch = crc.bottom - crc.top;
+    int dpi = g_app.dpi;
+    int x = MulDiv(4, dpi, 96);
+    HDC dc = GetDC(hwnd);
+    HFONT old;
+    select_ui_font(dc, false, &old);
+    for (int i = 0; i < g_app.cfg->quick_cmd_count && i < PLEX_MAX_QUICK_CMDS && g_qbgeom.count < PLEX_MAX_QUICK_CMDS; i++) {
+        const QuickCmd *qc = &g_app.cfg->quick_cmds[i];
+        if (!qc->text[0]) continue;
+        wchar_t label[576];
+        quickbar_label(qc, label, sizeof label / sizeof label[0]);
+        SIZE sz;
+        sz.cx = 0;
+        sz.cy = 0;
+        GetTextExtentPoint32W(dc, label, (int)wcslen(label), &sz);
+        int tw = sz.cx;
+        if (tw < MulDiv(12, dpi, 96)) tw = MulDiv(12, dpi, 96);
+        if (tw > MulDiv(220, dpi, 96)) tw = MulDiv(220, dpi, 96);
+        int iw = tw + MulDiv(11, dpi, 96);
+        int pos = g_qbgeom.count++;
+        g_qbgeom.index[pos] = i;
+        SetRect(&g_qbgeom.rc[pos], x, MulDiv(4, dpi, 96), x + iw, ch - MulDiv(4, dpi, 96));
+        x += iw + MulDiv(4, dpi, 96);
+    }
+    SelectObject(dc, old);
+    ReleaseDC(hwnd, dc);
+}
+
+static void quickbar_tip_text(const QuickCmd *qc, int index, wchar_t *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    if (!qc) return;
+    wchar_t *w = utf8_to_wide(qc->text);
+    size_t n = 0;
+    if (w) {
+        for (const wchar_t *q = w; *q && n + 16 < cap; q++) {
+            wchar_t ch = *q;
+            if (ch == L'\r' || ch == L'\n' || ch == L'\t') ch = L' ';
+            out[n++] = ch;
+        }
+        free(w);
+    }
+    out[n] = 0;
+    if (index >= 0 && index < PLEX_MAX_QUICK_CMDS) {
+        _snwprintf(out + n, cap - n, L"(Ctrl+F%d)", index + 1);
+        out[cap - 1] = 0;
+    }
+}
+
+static void quickbar_sync_tips(HWND hwnd) {
+    if (!g_qb_tip || !g_app.cfg) return;
+    for (int i = 1; i <= g_qb_tip_count; i++) {
+        TOOLINFOW ti;
+        memset(&ti, 0, sizeof ti);
+        ti.cbSize = sizeof ti;
+        ti.hwnd = hwnd;
+        ti.uId = (UINT_PTR)i;
+        SendMessageW(g_qb_tip, TTM_DELTOOLW, 0, (LPARAM)&ti);
+    }
+    g_qb_tip_count = 0;
+    for (int i = 0; i < g_qbgeom.count && g_qb_tip_count < PLEX_MAX_QUICK_CMDS; i++) {
+        int qi = g_qbgeom.index[i];
+        if (qi < 0 || qi >= g_app.cfg->quick_cmd_count) continue;
+        wchar_t *tip = g_qb_tip_texts[g_qb_tip_count];
+        quickbar_tip_text(&g_app.cfg->quick_cmds[qi], qi, tip, 640);
+        TOOLINFOW ti;
+        memset(&ti, 0, sizeof ti);
+        ti.cbSize = sizeof ti;
+        ti.uFlags = TTF_SUBCLASS;
+        ti.hwnd = hwnd;
+        ti.uId = (UINT_PTR)(g_qb_tip_count + 1);
+        ti.rect = g_qbgeom.rc[i];
+        ti.lpszText = tip;
+        SendMessageW(g_qb_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+        g_qb_tip_count++;
+    }
+}
+
+static int quickbar_hit(int x, int y) {
+    POINT pt = {x, y};
+    for (int i = 0; i < g_qbgeom.count; i++) {
+        if (PtInRect(&g_qbgeom.rc[i], pt)) return i;
+    }
+    return -1;
+}
+
+static void quickbar_focus_pane(void) {
+    Pane *ap = App_ActivePane();
+    if (ap && ap->hwnd) SetFocus(ap->hwnd);
+}
+
+static void quickbar_add(HWND hwnd) {
+    if (!g_app.cfg) return;
+    if (g_app.cfg->quick_cmd_count >= PLEX_MAX_QUICK_CMDS) {
+        MessageBoxW(g_app.main, L"快速命令数量已达上限（12 条）。", L"快速命令", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    QuickCmd qc;
+    memset(&qc, 0, sizeof qc);
+    qc.enter = true;
+    if (dialogs_show_quickcmd(g_app.main, false, &qc)) {
+        if (g_app.cfg->quick_cmd_count < PLEX_MAX_QUICK_CMDS) {
+            g_app.cfg->quick_cmds[g_app.cfg->quick_cmd_count++] = qc;
+            g_qb_tips_dirty = true;
+            App_SaveConfig();
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+    }
+    quickbar_focus_pane();
+}
+
+static void quickbar_edit(HWND hwnd, int index) {
+    if (!g_app.cfg || index < 0 || index >= g_app.cfg->quick_cmd_count) return;
+    QuickCmd qc = g_app.cfg->quick_cmds[index];
+    if (dialogs_show_quickcmd(g_app.main, true, &qc)) {
+        g_app.cfg->quick_cmds[index] = qc;
+        g_qb_tips_dirty = true;
+        App_SaveConfig();
+        InvalidateRect(hwnd, NULL, FALSE);
+    }
+    quickbar_focus_pane();
+}
+
+static void quickbar_delete(HWND hwnd, int index) {
+    if (!g_app.cfg || index < 0 || index >= g_app.cfg->quick_cmd_count) return;
+    const QuickCmd *qc = &g_app.cfg->quick_cmds[index];
+    const char *label = qc->name[0] ? qc->name : qc->text;
+    wchar_t *wl = utf8_to_wide(label ? label : "");
+    wchar_t msg[512];
+    _snwprintf(msg, 512, L"确定要删除快速命令 \"%ls\" 吗？", wl ? wl : L"");
+    msg[511] = 0;
+    free(wl);
+    if (MessageBoxW(g_app.main, msg, L"删除快速命令", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    for (int i = index; i < g_app.cfg->quick_cmd_count - 1; i++) {
+        g_app.cfg->quick_cmds[i] = g_app.cfg->quick_cmds[i + 1];
+    }
+    g_app.cfg->quick_cmd_count--;
+    g_qb_tips_dirty = true;
+    App_SaveConfig();
+    InvalidateRect(hwnd, NULL, FALSE);
+    quickbar_focus_pane();
+}
+
+static LRESULT CALLBACK quickbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_CREATE:
+            g_qb_tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+                                       WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                                       CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                                       hwnd, NULL, g_app.inst, NULL);
+            if (g_qb_tip) {
+                SendMessageW(g_qb_tip, TTM_SETDELAYTIME, TTDT_INITIAL, MAKELPARAM(350, 0));
+            }
+            g_qb_tips_dirty = true;
+            return 0;
+        case WM_DESTROY:
+            if (g_qb_tip) {
+                if (IsWindow(g_qb_tip)) DestroyWindow(g_qb_tip);
+                g_qb_tip = NULL;
+            }
+            g_qb_tip_count = 0;
+            return 0;
+        case WM_SIZE:
+            g_qb_tips_dirty = true;
+            quickbar_calc(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HBITMAP bmp;
+            HGDIOBJ old;
+            int w, h;
+            HDC dc = begin_buffer(hwnd, &ps, &bmp, &old, &w, &h);
+            quickbar_calc(hwnd);
+            if (g_qb_tips_dirty) {
+                quickbar_sync_tips(hwnd);
+                g_qb_tips_dirty = false;
+            }
+            fill_col(dc, 0, 0, w, h, CLR_TOOLBAR_BG);
+            fill_col(dc, 0, 0, w, 1, CLR_BORDER);
+            int dpi = g_app.dpi;
+            HFONT f_old;
+            select_ui_font(dc, false, &f_old);
+            SetBkMode(dc, TRANSPARENT);
+            if (g_qbgeom.count == 0) {
+                RECT hr = {MulDiv(8, dpi, 96), 0, w - MulDiv(8, dpi, 96), h};
+                draw_text_rect(dc, L"双击空白处添加快速命令（快捷键 Ctrl+F1 起）", hr, RGB(145, 145, 145),
+                               DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX, false);
+            }
+            Config *cfg = g_app.cfg;
+            for (int i = 0; i < g_qbgeom.count; i++) {
+                RECT rc = g_qbgeom.rc[i];
+                bool hov = g_qb_hover == i;
+                if (hov) {
+                    fill_col(dc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, CLR_HOVER_BG);
+                    frame_col(dc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, CLR_HOVER_BORDER, 1);
+                } else {
+                    fill_col(dc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, RGB(250, 250, 250));
+                    frame_col(dc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, RGB(190, 190, 190), 1);
+                }
+                int qi = g_qbgeom.index[i];
+                if (cfg && qi >= 0 && qi < cfg->quick_cmd_count) {
+                    wchar_t label[576];
+                    quickbar_label(&cfg->quick_cmds[qi], label, sizeof label / sizeof label[0]);
+                    RECT tr = rc;
+                    tr.left += MulDiv(4, dpi, 96);
+                    tr.right -= MulDiv(4, dpi, 96);
+                    SetTextColor(dc, CLR_TEXT);
+                    DrawTextW(dc, label, -1, &tr,
+                              DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+                }
+            }
+            SelectObject(dc, f_old);
+            end_buffer(hwnd, &ps, dc, bmp, old, w, h);
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (!g_qb_tracking) {
+                TRACKMOUSEEVENT tme = {sizeof tme, TME_LEAVE, hwnd, 0};
+                TrackMouseEvent(&tme);
+                g_qb_tracking = true;
+            }
+            int nh = quickbar_hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (nh != g_qb_hover) {
+                g_qb_hover = nh;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            g_qb_tracking = false;
+            if (g_qb_hover != -1) {
+                g_qb_hover = -1;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        case WM_LBUTTONDOWN: {
+            quickbar_calc(hwnd);
+            int hit = quickbar_hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit >= 0 && g_qbgeom.index[hit] >= 0) {
+                int qi = g_qbgeom.index[hit];
+                if (g_app.cfg && qi < g_app.cfg->quick_cmd_count) {
+                    if (g_app.cfg->quick_cmds[qi].text[0]) App_TriggerQuickCommand(qi);
+                }
+            }
+            return 0;
+        }
+        case WM_LBUTTONDBLCLK: {
+            quickbar_calc(hwnd);
+            int hit = quickbar_hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit < 0) quickbar_add(hwnd);
+            return 0;
+        }
+        case WM_RBUTTONUP: {
+            quickbar_calc(hwnd);
+            int hit = quickbar_hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit >= 0 && g_app.cfg) {
+                int qi = g_qbgeom.index[hit];
+                if (qi < 0 || qi >= g_app.cfg->quick_cmd_count) return 0;
+                HMENU m = CreatePopupMenu();
+                AppendMenuW(m, MF_STRING, 1, L"编辑(&E)...");
+                AppendMenuW(m, MF_STRING, 2, L"删除(&D)");
+                POINT pt;
+                GetCursorPos(&pt);
+                SetForegroundWindow(g_app.main);
+                int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y,
+                                         0, hwnd, NULL);
+                DestroyMenu(m);
+                PostMessageW(hwnd, WM_NULL, 0, 0);
+                if (cmd == 1) quickbar_edit(hwnd, qi);
+                else if (cmd == 2) quickbar_delete(hwnd, qi);
+            }
+            return 0;
+        }
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
 /* ---------------- Tab view and splitter ---------------- */
 
 static void node_layout(SplitNode *n, int x, int y, int w, int h) {
@@ -1703,6 +2027,7 @@ bool chrome_register_classes(HINSTANCE inst) {
     ok &= register_one(TABBAR_CLASS, tabbar_proc, CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS, IDC_ARROW, NULL);
     ok &= register_one(PANEL_CLASS, panel_proc, CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS, IDC_ARROW, NULL);
     ok &= register_one(STATUS_CLASS, status_proc, CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS, IDC_ARROW, NULL);
+    ok &= register_one(QUICKBAR_CLASS, quickbar_proc, CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS, IDC_ARROW, NULL);
     ok &= register_one(TABVIEW_CLASS, tabview_proc, CS_HREDRAW | CS_VREDRAW, IDC_ARROW, NULL);
     ok &= register_one(SPLITTER_CLASS, splitter_proc, CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS, IDC_ARROW, NULL);
     return ok;
@@ -1719,6 +2044,8 @@ void chrome_create(App *app) {
                                  NULL, app->inst, NULL);
     app->status = CreateWindowExW(0, STATUS_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 100, 24, app->main,
                                   NULL, app->inst, NULL);
+    app->quickbar = CreateWindowExW(0, QUICKBAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 100, 28,
+                                    app->main, NULL, app->inst, NULL);
 }
 
 void chrome_refresh(App *app) {
@@ -1727,6 +2054,7 @@ void chrome_refresh(App *app) {
     if (app->tabbar) InvalidateRect(app->tabbar, NULL, FALSE);
     if (app->panel) InvalidateRect(app->panel, NULL, FALSE);
     if (app->status) InvalidateRect(app->status, NULL, FALSE);
+    if (app->quickbar) InvalidateRect(app->quickbar, NULL, FALSE);
     if (app->main) DrawMenuBar(app->main);
 }
 
@@ -1738,6 +2066,7 @@ void chrome_apply_fonts(App *app) {
     if (app->tabbar) InvalidateRect(app->tabbar, NULL, FALSE);
     if (app->panel) InvalidateRect(app->panel, NULL, FALSE);
     if (app->status) InvalidateRect(app->status, NULL, FALSE);
+    if (app->quickbar) InvalidateRect(app->quickbar, NULL, FALSE);
 }
 
 void chrome_layout(App *app) {
@@ -1771,13 +2100,20 @@ void chrome_layout(App *app) {
         ShowWindow(app->tabbar, SW_HIDE);
     }
     int sh = chrome_status_height();
-    int bottom = h - sh;
+    int qh = chrome_quickbar_height();
     if (sh) {
-        MoveWindow(app->status, 0, bottom, w, sh, TRUE);
+        MoveWindow(app->status, 0, h - sh, w, sh, TRUE);
         ShowWindow(app->status, SW_SHOW);
     } else {
         ShowWindow(app->status, SW_HIDE);
     }
+    if (qh) {
+        MoveWindow(app->quickbar, 0, h - sh - qh, w, qh, TRUE);
+        ShowWindow(app->quickbar, SW_SHOW);
+    } else {
+        ShowWindow(app->quickbar, SW_HIDE);
+    }
+    int bottom = h - sh - qh;
     int pw = chrome_panel_width();
     if (pw) {
         MoveWindow(app->panel, 0, y, pw, bottom - y, TRUE);
@@ -1803,6 +2139,7 @@ void chrome_update_menu_checks(App *app) {
         CheckMenuItem(app->menu_view, IDM_VIEW_TOOLBAR, MF_BYCOMMAND | (app->show_toolbar ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(app->menu_view, IDM_VIEW_TABBAR, MF_BYCOMMAND | (app->show_tabbar ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(app->menu_view, IDM_VIEW_STATUSBAR, MF_BYCOMMAND | (app->show_statusbar ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(app->menu_view, IDM_VIEW_QUICKCMD, MF_BYCOMMAND | (app->show_quickcmd ? MF_CHECKED : MF_UNCHECKED));
     }
     if (app->menu_tools) {
         Pane *p = App_ActivePane();

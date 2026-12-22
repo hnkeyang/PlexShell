@@ -338,6 +338,7 @@ static HMENU build_menu(void) {
     AppendMenuW(view, MF_STRING, IDM_VIEW_TOOLBAR, L"工具栏(&T)");
     AppendMenuW(view, MF_STRING, IDM_VIEW_TABBAR, L"标签栏(&B)");
     AppendMenuW(view, MF_STRING, IDM_VIEW_STATUSBAR, L"状态栏(&U)");
+    AppendMenuW(view, MF_STRING, IDM_VIEW_QUICKCMD, L"快速命令栏(&Q)");
     AppendMenuW(view, MF_SEPARATOR, 0, NULL);
     AppendMenuW(view, MF_STRING, IDM_VIEW_SPLIT_H, L"左右分屏(&H)");
     AppendMenuW(view, MF_STRING, IDM_VIEW_SPLIT_V, L"上下分屏(&V)");
@@ -534,6 +535,15 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     App_RefreshChrome();
                     focus_active_pane();
                     break;
+                case IDM_VIEW_QUICKCMD:
+                    g_app.show_quickcmd = !g_app.show_quickcmd;
+                    if (g_app.cfg) g_app.cfg->show_quick_cmd = g_app.show_quickcmd;
+                    App_SaveConfig();
+                    App_Layout();
+                    App_UpdateMenuChecks();
+                    App_RefreshChrome();
+                    focus_active_pane();
+                    break;
                 case IDM_VIEW_SPLIT_H:
                     App_SplitActive(0);
                     break;
@@ -585,6 +595,9 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     panel_delete_selected();
                     break;
                 default:
+                    if (id >= IDM_QUICKCMD_BASE && id < IDM_QUICKCMD_BASE + PLEX_MAX_QUICK_CMDS) {
+                        App_TriggerQuickCommand(id - IDM_QUICKCMD_BASE);
+                    }
                     break;
             }
             return 0;
@@ -695,6 +708,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     g_app.show_toolbar = true;
     g_app.show_tabbar = true;
     g_app.show_statusbar = true;
+    g_app.show_quickcmd = g_app.cfg->show_quick_cmd;
     g_app.panel_selected = g_app.cfg->profile_count > 0 ? 0 : -1;
     g_app.active_tab = -1;
     g_app.dpi = 96;

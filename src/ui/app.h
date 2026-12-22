@@ -117,6 +117,7 @@ struct App {
     HWND tabbar;
     HWND panel;
     HWND status;
+    HWND quickbar;
 
     Config *cfg;
     Tab *tabs[PLEX_MAX_TABS];
@@ -129,6 +130,7 @@ struct App {
     bool show_toolbar;
     bool show_tabbar;
     bool show_statusbar;
+    bool show_quickcmd;
     bool closing;
 
     HMENU menu;
@@ -196,6 +198,7 @@ const PlexTheme *pane_theme(Pane *p);
 int pane_cursor_style(Pane *p);
 void App_ApplyPaneAppearance(Pane *p);
 void App_OnProfileUpdated(const Profile *np);
+void App_TriggerQuickCommand(int index);
 
 /* pane.c */
 bool pane_register_class(HINSTANCE inst);
@@ -209,6 +212,7 @@ void pane_scroll_by(Pane *p, int delta);
 void pane_copy(Pane *p);
 void pane_paste(Pane *p);
 void pane_select_all(Pane *p);
+void pane_send_quick_cmd(Pane *p, const char *text, bool append_enter);
 void pane_clear_selection(Pane *p);
 void pane_invalidate(Pane *p);
 void pane_open_context_menu(Pane *p, int screen_x, int screen_y, HWND from_hwnd);
@@ -230,6 +234,7 @@ int chrome_toolbar_height(void);
 int chrome_linkbar_height(void);
 int chrome_tabbar_height(void);
 int chrome_status_height(void);
+int chrome_quickbar_height(void);
 int chrome_panel_width(void);
 void chrome_scroll_panel(App *app, int delta);
 
@@ -244,6 +249,7 @@ void renderer_paint(Pane *p);
 void dialogs_show_session(HWND parent, int profile_index);
 void dialogs_show_quick(HWND parent);
 void dialogs_show_appearance(HWND parent);
+bool dialogs_show_quickcmd(HWND parent, bool edit, QuickCmd *cmd);
 bool dialogs_ask_prompt(HWND parent, const wchar_t *title, const wchar_t *text, bool echo, wchar_t *out, size_t cap);
 bool dialogs_ask_confirm(HWND parent, const wchar_t *title, const wchar_t *text);
 bool dialogs_browse_key(HWND parent, wchar_t *path, size_t cap);

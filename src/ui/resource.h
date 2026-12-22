@@ -17,6 +17,7 @@
 #define IDM_VIEW_SPLIT_H          1024
 #define IDM_VIEW_SPLIT_V          1025
 #define IDM_VIEW_CLOSE_PANE       1026
+#define IDM_VIEW_QUICKCMD         1027
 
 #define IDM_TOOLS_LOG             1030
 #define IDM_TOOLS_DISCONNECT      1031
@@ -29,6 +30,9 @@
 #define IDM_TAB_PREV              1043
 
 #define IDM_HELP_ABOUT            1050
+
+/* Quick command triggers: IDM_QUICKCMD_BASE + index (Ctrl+F1..Ctrl+F12). */
+#define IDM_QUICKCMD_BASE         1100
 
 /* Icons */
 #define IDI_APPICON               101
@@ -43,6 +47,7 @@
 #define IDD_PAGE_LOG              206
 #define IDD_APPEARANCE            207
 #define IDD_PAGE_APPEAR           208
+#define IDD_QUICKCMD              209
 
 /* Session dialog controls */
 #define IDC_NAME                  300
@@ -97,6 +102,11 @@
 #define IDC_APP_SIZE              382
 #define IDC_APP_CURSOR            383
 #define IDC_APP_PREVIEW           384
+
+/* Quick command dialog controls */
+#define IDC_QC_NAME               400
+#define IDC_QC_TEXT               401
+#define IDC_QC_ENTER              402
 
 /* Internal commands posted by the session manager panel */
 #define IDC_PANEL_DUPLICATE_INTERNAL 2000

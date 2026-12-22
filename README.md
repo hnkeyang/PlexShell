@@ -22,6 +22,7 @@
   - 密码与私钥口令使用 Windows DPAPI 加密保存，不落明文
 - **多标签页**：标签栏切换、关闭、`+` 新建本地 Shell 终端、溢出滚动、双击空白新建；每个标签编号前显示连接状态圆点（绿色已连接、橙色连接中、蓝色认证/打开中、红色未连接或失败）；标签标题始终按“序号 会话名”显示（不随远端 shell 标题变化）
 - **链接栏（Links）**：工具栏下方的链接栏显示 `folder` 为 `Links` 的会话（Xshell 的 Links 目录）；最左侧 Xshell 风格“小窗口+右箭头”按钮把当前会话加入链接栏（鼠标悬停显示“添加到链接栏”），链接项带书签图标，单击链接项连接会话，拖动链接项可调整顺序并保存到 `sessions.json`，下次启动保持新位置
+- **快速命令栏**：状态栏上方显示快速命令栏，可在 `查看 → 快速命令栏` 勾选显示或隐藏（默认显示）；双击空白处弹出“添加快速命令”对话框（名称可选、命令文本、发送时是否追加回车），单击按钮或按 `Ctrl+F1`、`Ctrl+F2`… 依次触发第 1、2… 条命令并发送到当前活动终端（已连接会话或本地 Shell）；鼠标悬停按钮时提示命令内容与快捷键（如 `ifconfig(Ctrl+F1)`）；右键按钮可编辑/删除，命令与显示状态保存到 `settings.json`（最多 12 条）
 - **本地 Shell**：新建的空标签、断开连接或远端退出后自动进入本地命令行（提示符 `[c:\~]$`），支持 `list` 查看保存的会话、`ssh <host> [port]` / `telnet <host> [port]` 直接连接（如 `ssh 192.168.23.6 61555`、`telnet 192.168.1.1 2323`，此时标签标题为 `IP:port`）、`open`、`clear`、`help`、`exit` 等命令（`Ctrl+D` 也可退出本地 Shell）；命令行支持行内编辑、历史记录与粘贴
 - **命令行启动（Xshell 5 兼容）**：支持 `-url telnet://host:port` / `-url ssh://[user@]host:port` 与 `-newtab <标题>`，可直接作为 **GNS3** 设备 Console 命令使用（如 `"D:\apps\PlexShell\PlexShell.exe" -url telnet://%h:%p -newtab %d`）；若已有 PlexShell 窗口在运行，会在该窗口中新开一个标签页连接并激活窗口，而不是再开一个新窗口
 - **外观配置**：配色方案（默认深色、Campbell、Solarized Dark/Light、One Dark、Dracula、亮色）、终端字体、字体大小与光标形状按**每个会话**独立配置，保存在 `sessions.json` 的会话属性中（会话属性对话框 → `外观` 页）；同一窗口内的不同会话/分屏窗格可各自使用不同配色、字体与字号。`工具 → 外观...` 用于调整全局默认外观（新建会话沿用、本地 Shell 使用），保存到 `settings.json`
@@ -46,6 +47,7 @@
 │ [新建][编辑] │  ← PlexSplitter 拖动调整  → │                           │
 │ [复制][删除] │                          │                           │
 ├──────────────┴──────────────────────────┴───────────────────────────┤
+│ [快速命令 1][快速命令 2] ...（双击空白处添加，Ctrl+F1 起触发）          │ 快速命令栏
 │ ● SSH2 user@host:port 状态   尺寸: 列x行   日志: 关闭   PlexShell 0.1  │ 状态栏
 └──────────────────────────────────────────────────────────────────────┘
 ```
@@ -146,6 +148,7 @@ cmake --build build
 | `Ctrl+A` | 全选当前屏幕 |
 | `Ctrl+T` / `Ctrl+W` | 新建 / 关闭标签页 |
 | `Ctrl+Shift+R` | 重新连接当前终端 |
+| `Ctrl+F1`…`Ctrl+F12` | 触发快速命令栏第 1…12 条命令 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个标签页 |
 | `Alt+1`…`Alt+9` | 切换到指定编号的标签页（编号见标签标题前的数字） |
 | `Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` / `Ctrl+滚轮` | 放大 / 缩小 / 重置终端字号 |
@@ -173,7 +176,7 @@ cmake --build build
 | 文件 | 路径 | 说明 |
 | --- | --- | --- |
 | `sessions.json` | `%APPDATA%\PlexShell\` | 会话列表（含每个会话的外观：`color_scheme`、`font_family`、`font_size`、`cursor_style`），密码/口令字段为 DPAPI 加密后的 Base64 |
-| `settings.json` | `%APPDATA%\PlexShell\` | 全局设置（滚动缓冲行数、多行粘贴确认、选中即复制，以及新建会话/本地 Shell 使用的默认外观） |
+| `settings.json` | `%APPDATA%\PlexShell\` | 全局设置（滚动缓冲行数、多行粘贴确认、选中即复制、快速命令及其显示状态，以及新建会话/本地 Shell 使用的默认外观） |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts` | 主机密钥记录，格式 `host[:port] algo base64key` |
 
 `settings.json` 常用字段（其中外观四项为默认外观，新会话创建时复制到会话配置；各会话自身的值存于 `sessions.json`）：
@@ -187,7 +190,11 @@ cmake --build build
   "font_family": "Consolas",
   "color_scheme": "classic",
   "cursor_style": 0,
-  "log_dir": "C:\\Users\\<user>\\Documents\\PlexShell\\Logs"
+  "log_dir": "C:\\Users\\<user>\\Documents\\PlexShell\\Logs",
+  "show_quick_cmd": true,
+  "quick_cmds": [
+    { "name": "列出目录", "text": "ls -l", "enter": true }
+  ]
 }
 ```
 
@@ -209,9 +216,9 @@ src/
   ui/
     app.h/.c        App 全局状态、标签页与分屏树、焦点与标题、DPI 与缩放
     pane.c          终端窗格：本地 Shell 与行编辑、键盘/IME/鼠标/剪贴板/右键菜单/会话事件
-    chrome.c        工具栏、链接栏、标签栏、会话管理器、状态栏、TabView、分隔条
+    chrome.c        工具栏、链接栏、标签栏、会话管理器、状态栏、快速命令栏、TabView、分隔条
     render.c        Direct2D/DirectWrite 终端渲染
-    dialogs.c       会话属性/快速连接/外观/提示框/文件选择对话框
+    dialogs.c       会话属性/快速连接/外观/快速命令/提示框/文件选择对话框
     resources.rc    对话框资源、应用图标与清单
     plexshell.ico   应用图标（资源内嵌副本，16–256 px 多尺寸 ICO）
 assets/icons/       图标资源集：plexshell.ico（多尺寸）、plexshell.svg（矢量源）、

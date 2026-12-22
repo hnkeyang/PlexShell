@@ -46,6 +46,14 @@ typedef struct {
     int cursor_style; /* 0 = block, 1 = underline, 2 = bar */
 } Profile;
 
+#define PLEX_MAX_QUICK_CMDS 12
+
+typedef struct {
+    char name[64];
+    char text[512];
+    bool enter;
+} QuickCmd;
+
 typedef struct {
     Profile profiles[PLEX_MAX_PROFILES];
     int profile_count;
@@ -58,6 +66,9 @@ typedef struct {
     int cursor_style; /* 0 = block, 1 = underline, 2 = bar */
     char log_dir[512];
     char last_profile[PLEX_PROFILE_ID_LEN];
+    bool show_quick_cmd;
+    QuickCmd quick_cmds[PLEX_MAX_QUICK_CMDS];
+    int quick_cmd_count;
 } Config;
 
 wchar_t *plex_local_dir(void);
