@@ -462,7 +462,8 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `Ctrl+Insert` / `Ctrl+Shift+C` / 有选区时 `Ctrl+C` | 复制选区到剪贴板（UTF-16 文本） |
 | 有选区时 `Ctrl+C` 以外的 `Ctrl+C`（无选区） | 发送 `^C`（0x03）给远端 |
 | `Shift+Insert` / `Ctrl+V` / `Ctrl+Shift+V` | 粘贴剪贴板文本（多行时按设置确认；bracketed paste；LF/CRLF → CR） |
-| `Ctrl+A` | 全选当前屏幕 |
+| `Ctrl+A` | 发送 `^A`（0x01）给远端；本地 Shell 中把光标移到行首 |
+| `Ctrl+Shift+A` | 全选当前屏幕 |
 | `Ctrl+T` / `Ctrl+W` | 新建标签页 / 关闭标签页 |
 | `Ctrl+Shift+R` | 重新连接当前终端（通过 `IDM_TOOLS_RECONNECT` 调用 `App_ReconnectPane`，无关联会话时忽略） |
 | `Ctrl+F1`…`Ctrl+F12` | 触发快速命令栏第 1…12 条命令（`PostMessage(WM_COMMAND, IDM_QUICKCMD_BASE + index)` → `App_TriggerQuickCommand`） |
@@ -489,8 +490,8 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
   - 左键抬起：若未移动视为单击（ clearing selection）；若移动且有选区且 `copy_on_select` 开启则自动复制；
   - 双击：选词（`term_select_word`）；600ms 内三击：选中整行；
   - 右键抬起：弹出上下文菜单（复制/粘贴/全选/新建标签页/左右分屏/上下分屏/关闭窗格/日志记录/断开连接/重新连接/关闭标签页）；若远端开启鼠标上报则转发右键；
-  - 滚轮：普通模式滚动 3 行/格；鼠标上报模式下转发按钮 4/5；
-  - 点击右侧滚动条区域：上半页向上翻页、下半页向下翻页；
+  - 滚轮：普通模式滚动 3 行/格；鼠标上报模式下转发按钮 4/5；备用屏且未开启鼠标上报时按 3 行/格发送上下方向键（类似 xterm alternateScroll，让 less/vim 等全屏程序可用滚轮翻动）；滚轮事件即使焦点不在窗格上（如焦点在主窗口、会话管理器或快速命令栏），`main.c` 的 `route_wheel_to_pane` 也会按光标位置转发给对应 `PlexPane`；
+  - 点击右侧滚动条区域：按住滑块拖动可按位置定位回滚偏移；点击轨道上半页向上翻页、下半页向下翻页；
   - 中键：鼠标上报模式下转发按钮 2。
 - 鼠标上报模式（远端开启 xterm 鼠标协议，`term_mouse_mode != 0`）：左/中/右按下与释放、移动、滚轮均通过 `term_mouse_move/button` 交给 libvterm 编码并发送；按住 `Shift` 仍可进行本地选择。
 - 窗口光标：`WM_SETCURSOR` 在客户区显示工字光标。
@@ -688,14 +689,14 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 
 - 复制：`Ctrl+Insert`、`Ctrl+Shift+C`、有选区时 `Ctrl+C`
 - 粘贴：`Shift+Insert`、`Ctrl+V`、`Ctrl+Shift+V`
-- 全选：`Ctrl+A`
+- 全选：`Ctrl+Shift+A`（`Ctrl+A` 发送 `^A` 到远端/本地 Shell）
 - 发送中断：无选区时 `Ctrl+C`
 - 标签页：`Ctrl+T` 新建、`Ctrl+W` 关闭、`Ctrl+Tab` / `Ctrl+Shift+Tab` 切换、`Alt+1`…`Alt+9` 按编号切换
 - 菜单快捷键：`Alt+N` 新建、`Alt+Q` 快速连接、`Alt+P` 当前会话属性、`Alt+O` 会话管理器、`Alt+T/B/U/K` 工具栏/标签栏/状态栏/快速命令栏、`Alt+H/V/W` 分屏/关闭窗格、`Alt+L/D/R` 日志/断开/重连、`Alt+X` 退出、`Alt+A` 关于
 - 重新连接：`Ctrl+Shift+R`
 - 快速命令：`Ctrl+F1`…`Ctrl+F12` 触发快速命令栏第 1…12 条命令（双击快速命令栏空白处添加）
 - 字号：`Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` / `Ctrl+滚轮`
-- 回滚：滚轮、`Shift+PageUp` / `Shift+PageDown`、滚动条点击上下翻页
+- 回滚：滚轮（备用屏下转为上下方向键）、`Shift+PageUp` / `Shift+PageDown`、滚动条滑块拖动/点击上下翻页
 - 选择：拖动、双击选词、三击选行；右键菜单
 - 鼠标上报模式下按住 `Shift` 可强制本地选择/滚轮滚动
 

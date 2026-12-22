@@ -41,6 +41,8 @@ struct Pane {
     int anchor_line, anchor_col;
     bool dragging;
     bool drag_moved;
+    bool sb_dragging;
+    int sb_drag_dy;
 
     int state;
     char state_text[1024];
@@ -210,6 +212,7 @@ void pane_disconnect(Pane *p, bool user);
 void pane_set_active_visual(Pane *p, bool active);
 void pane_resize_now(Pane *p);
 void pane_scroll_by(Pane *p, int delta);
+void pane_handle_wheel(Pane *p, WPARAM wp, LPARAM lp);
 void pane_copy(Pane *p);
 void pane_paste(Pane *p);
 void pane_select_all(Pane *p);

@@ -5,6 +5,7 @@
 #include <commctrl.h>
 #include <objbase.h>
 #include <shellapi.h>
+#include <windowsx.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -380,7 +381,7 @@ static HMENU build_menu(void) {
 
     AppendMenuW(edit, MF_STRING, IDM_EDIT_COPY, L"复制(&C)\tCtrl+Insert / Ctrl+C");
     AppendMenuW(edit, MF_STRING, IDM_EDIT_PASTE, L"粘贴(&P)\tShift+Insert / Ctrl+V");
-    AppendMenuW(edit, MF_STRING, IDM_EDIT_SELECT_ALL, L"全选(&A)\tCtrl+A");
+    AppendMenuW(edit, MF_STRING, IDM_EDIT_SELECT_ALL, L"全选(&A)\tCtrl+Shift+A");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)edit, L"编辑(&E)");
 
     AppendMenuW(view, MF_STRING, IDM_VIEW_PANEL, L"会话管理器(&O)\tAlt+O");
@@ -454,6 +455,28 @@ static void focus_active_pane(void) {
     if (p && p->hwnd) SetFocus(p->hwnd);
 }
 
+/* Windows delivers WM_MOUSEWHEEL to the focus window. When the focus is not a
+   Pane (main window, panel, quick command bar, etc.), forward the wheel to the
+   Pane under the cursor so scrolling history works wherever the mouse points. */
+static void route_wheel_to_pane(WPARAM wp, LPARAM lp) {
+    if (!g_app.main) return;
+    POINT pt;
+    pt.x = GET_X_LPARAM(lp);
+    pt.y = GET_Y_LPARAM(lp);
+    HWND h = WindowFromPoint(pt);
+    if (!h) return;
+    if (h != g_app.main && !IsChild(g_app.main, h)) return;
+    while (h && h != g_app.main) {
+        wchar_t cls[64];
+        if (GetClassNameW(h, cls, 64) > 0 && wcscmp(cls, L"PlexPane") == 0) {
+            Pane *p = (Pane *)GetWindowLongPtrW(h, GWLP_USERDATA);
+            if (p) pane_handle_wheel(p, wp, lp);
+            return;
+        }
+        h = GetParent(h);
+    }
+}
+
 static void show_about(void) {
     MessageBoxW(g_app.main,
                 L"PlexShell 0.1\n"
@@ -494,6 +517,9 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_SIZE:
             if (wp != SIZE_MINIMIZED && g_app.main) App_Layout();
+            return 0;
+        case WM_MOUSEWHEEL:
+            route_wheel_to_pane(wp, lp);
             return 0;
         case WM_ERASEBKGND:
             return 1;

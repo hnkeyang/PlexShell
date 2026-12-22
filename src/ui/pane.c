@@ -742,6 +742,10 @@ static void local_on_char(Pane *p, wchar_t ch) {
     }
     if (ch >= 1 && ch < 0x20) {
         switch (ch) {
+            case 0x01: /* Ctrl+A: move to line start */
+                p->local_pos = 0;
+                local_redraw(p);
+                break;
             case 0x03: /* Ctrl+C */
                 local_puts(p, "^C\r\n");
                 local_reset_line(p);
@@ -1217,6 +1221,7 @@ void pane_connect(Pane *p, const Profile *profile) {
     p->scroll_offset = 0;
     p->sel_active = false;
     p->dragging = false;
+    p->sb_dragging = false;
     p->sel_anchor_set = false;
     p->mouse_report_down = false;
     p->mouse_report_right = false;
@@ -1382,6 +1387,10 @@ static bool pane_on_keydown(Pane *p, WPARAM vk, LPARAM lp) {
                 PostMessageW(g_app.main, WM_COMMAND, IDM_TOOLS_RECONNECT, 0);
                 return true;
             }
+            if (vk == 'A') {
+                pane_select_all(p);
+                return true;
+            }
         } else {
             switch (vk) {
                 case 'C':
@@ -1394,8 +1403,7 @@ static bool pane_on_keydown(Pane *p, WPARAM vk, LPARAM lp) {
                     pane_paste(p);
                     return true;
                 case 'A':
-                    pane_select_all(p);
-                    return true;
+                    break; /* deliver ^A to the shell via WM_CHAR (select all is Ctrl+Shift+A) */
                 case 'T':
                     PostMessageW(g_app.main, WM_COMMAND, IDM_TAB_NEW, 0);
                     return true;
@@ -1630,7 +1638,7 @@ void pane_open_context_menu(Pane *p, int screen_x, int screen_y, HWND from_hwnd)
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING | (has_sel ? 0 : MF_GRAYED), IDM_EDIT_COPY, L"复制(&C)\tCtrl+Insert");
     AppendMenuW(m, MF_STRING | (conn || local_active ? 0 : MF_GRAYED), IDM_EDIT_PASTE, L"粘贴(&P)\tShift+Insert");
-    AppendMenuW(m, MF_STRING | (has_sel ? 0 : MF_GRAYED), IDM_EDIT_SELECT_ALL, L"全选(&A)");
+    AppendMenuW(m, MF_STRING | (has_sel ? 0 : MF_GRAYED), IDM_EDIT_SELECT_ALL, L"全选(&A)\tCtrl+Shift+A");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, IDM_TAB_NEW, L"新建标签页(&N)");
     AppendMenuW(m, MF_STRING | (ap ? 0 : MF_GRAYED), IDM_VIEW_SPLIT_H, L"左右分屏(&H)");
@@ -1806,6 +1814,23 @@ static void mouse_select_drag(Pane *p, int x, int y, WPARAM wp) {
     }
 }
 
+static void pane_scroll_metrics(Pane *p, int client_h, int *thumb_h_out, float *travel_out, int *ty_out) {
+    int rows = p->frame.rows > 0 ? p->frame.rows : 1;
+    int sb = p->frame.sb_count;
+    int total = sb + rows;
+    float track_h = (float)(client_h > 0 ? client_h : 1);
+    float th = track_h * (float)rows / (float)total;
+    if (th < 28.0f) th = 28.0f;
+    if (th > track_h) th = track_h;
+    th = (float)(int)(th + 0.5f);
+    float travel = track_h - th;
+    if (travel < 0.0f) travel = 0.0f;
+    float pos = sb > 0 ? (float)p->scroll_offset / (float)sb : 0.0f;
+    if (thumb_h_out) *thumb_h_out = (int)th;
+    if (travel_out) *travel_out = travel;
+    if (ty_out) *ty_out = (int)(travel * (1.0f - pos) + 0.5f);
+}
+
 static void pane_on_lbutton_down(Pane *p, WPARAM wp, LPARAM lp) {
     int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
     if (!pane_display_term(p)) {
@@ -1826,6 +1851,17 @@ static void pane_on_lbutton_down(Pane *p, WPARAM wp, LPARAM lp) {
         return;
     }
     if (!p->frame.alt_screen && x >= crc.right - p->sb_width) {
+        if (p->frame.sb_count > 0) {
+            int th = 0, ty = 0;
+            float travel = 0.0f;
+            pane_scroll_metrics(p, crc.bottom, &th, &travel, &ty);
+            if (y >= ty && y < ty + th) {
+                p->sb_dragging = true;
+                p->sb_drag_dy = y - ty;
+                SetCapture(p->hwnd);
+                return;
+            }
+        }
         int page = p->rows > 1 ? p->rows - 1 : 1;
         pane_scroll_by(p, y < crc.bottom / 2 ? page : -page);
         return;
@@ -1917,6 +1953,10 @@ static void pane_on_lbutton_up(Pane *p, WPARAM wp, LPARAM lp) {
         p->mouse_report_down = false;
         return;
     }
+    if (p->sb_dragging) {
+        p->sb_dragging = false;
+        return;
+    }
     if (!p->dragging) return;
     p->dragging = false;
     if (p->sel_active && p->drag_moved) {
@@ -1972,6 +2012,26 @@ static void pane_on_mousemove(Pane *p, WPARAM wp, LPARAM lp) {
     int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
     if (!pane_display_term(p)) return;
     pane_refresh_frame(p);
+    if (p->sb_dragging) {
+        if (p->frame.alt_screen || p->frame.sb_count <= 0) return;
+        RECT crc;
+        GetClientRect(p->hwnd, &crc);
+        int th = 0, ty0 = 0;
+        float travel = 0.0f;
+        pane_scroll_metrics(p, crc.bottom, &th, &travel, &ty0);
+        float ty = (float)(y - p->sb_drag_dy);
+        if (ty < 0.0f) ty = 0.0f;
+        if (ty > travel) ty = travel;
+        float pos = travel > 0.0f ? 1.0f - ty / travel : 0.0f;
+        int n = (int)(pos * (float)p->frame.sb_count + 0.5f);
+        if (n < 0) n = 0;
+        if (n > p->frame.sb_count) n = p->frame.sb_count;
+        if (n != p->scroll_offset) {
+            p->scroll_offset = n;
+            pane_invalidate(p);
+        }
+        return;
+    }
     int mm = p->frame.mouse_mode;
     bool shift = (wp & MK_SHIFT) != 0;
     if (mm && !shift && p->frame.rows > 0 && p->frame.cols > 0) {
@@ -2010,7 +2070,8 @@ static void pane_on_wheel(Pane *p, WPARAM wp, LPARAM lp) {
         App_ZoomFont(delta > 0 ? 1 : -1);
         return;
     }
-    if (!pane_display_term(p)) return;
+    Term *t = pane_display_term(p);
+    if (!t) return;
     pane_refresh_frame(p);
     int mm = p->frame.mouse_mode;
     int notches = delta / WHEEL_DELTA;
@@ -2026,7 +2087,25 @@ static void pane_on_wheel(Pane *p, WPARAM wp, LPARAM lp) {
         }
         return;
     }
+    if (p->frame.alt_screen) {
+        /* Alternate screen has no local scrollback: scroll the remote pager/editor
+           with cursor keys, like xterm's alternateScroll. */
+        if (p->session && (state & MK_SHIFT) == 0 && session_connected(p->session)) {
+            int key = notches > 0 ? VTERM_KEY_UP : VTERM_KEY_DOWN;
+            int n = (notches > 0 ? notches : -notches) * 3;
+            StrBuf out;
+            sb_init(&out);
+            for (int i = 0; i < n; i++) term_encode_key(t, key, VTERM_MOD_NONE, &out);
+            pane_send_strbuf(p, &out);
+            sb_free(&out);
+        }
+        return;
+    }
     pane_scroll_by(p, notches * 3);
+}
+
+void pane_handle_wheel(Pane *p, WPARAM wp, LPARAM lp) {
+    if (p && p->hwnd) pane_on_wheel(p, wp, lp);
 }
 
 /* ---------------- window procedure ---------------- */
@@ -2169,7 +2248,10 @@ static LRESULT CALLBACK pane_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_CAPTURECHANGED:
-            if (p) p->dragging = false;
+            if (p) {
+                p->dragging = false;
+                p->sb_dragging = false;
+            }
             return 0;
         case WM_DESTROY:
             if (p) SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
