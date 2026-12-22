@@ -122,25 +122,29 @@ static void end_buffer(HWND hwnd, PAINTSTRUCT *ps, HDC mem, HBITMAP bmp, HGDIOBJ
 typedef struct {
     int id;
     const wchar_t *label;
+    const wchar_t *tip;
     bool sep_before;
 } ToolbarItem;
 
 static const ToolbarItem g_tb_items[] = {
-    {IDM_FILE_NEW_SESSION, L"新建", false},
-    {IDM_FILE_QUICK_CONNECT, L"快速连接", false},
-    {IDM_VIEW_PANEL, L"会话管理器", true},
-    {IDM_VIEW_SPLIT_H, L"左右分屏", true},
-    {IDM_VIEW_SPLIT_V, L"上下分屏", false},
-    {IDM_EDIT_COPY, L"复制", true},
-    {IDM_EDIT_PASTE, L"粘贴", false},
-    {IDM_TOOLS_LOG, L"日志", true},
-    {IDM_TOOLS_DISCONNECT, L"断开", false},
+    {IDM_FILE_NEW_SESSION, L"新建", L"新建会话 (Alt+N)", false},
+    {IDM_FILE_QUICK_CONNECT, L"快速连接", L"快速连接 (Alt+Q)", false},
+    {IDM_VIEW_PANEL, L"会话管理器", L"会话管理器 (Alt+O)", true},
+    {IDM_VIEW_SPLIT_H, L"左右分屏", L"左右分屏 (Alt+H)", true},
+    {IDM_VIEW_SPLIT_V, L"上下分屏", L"上下分屏 (Alt+V)", false},
+    {IDM_EDIT_COPY, L"复制", L"复制选区 (Ctrl+Insert / Ctrl+C)", true},
+    {IDM_EDIT_PASTE, L"粘贴", L"粘贴 (Shift+Insert / Ctrl+V)", false},
+    {IDM_TOOLS_LOG, L"日志", L"日志记录 (Alt+L)", true},
+    {IDM_TOOLS_DISCONNECT, L"断开", L"断开连接 (Alt+D)", false},
 };
 #define TB_COUNT ((int)(sizeof(g_tb_items) / sizeof(g_tb_items[0])))
 
 static RECT g_tb_rc[TB_COUNT];
+static RECT g_tb_tip_rc[TB_COUNT];
 static int g_tb_hover = -1;
 static bool g_tb_tracking = false;
+static HWND g_tb_tip = NULL;
+static int g_tb_tip_count = 0;
 
 int chrome_toolbar_height(void) {
     return g_app.show_toolbar ? MulDiv(20, g_app.dpi, 96) : 0;
@@ -185,6 +189,43 @@ static void toolbar_calc(HWND hwnd) {
     }
     SelectObject(dc, old);
     ReleaseDC(hwnd, dc);
+}
+
+static void toolbar_sync_tips(HWND hwnd) {
+    if (!g_tb_tip) return;
+    bool same = g_tb_tip_count == TB_COUNT;
+    if (same) {
+        for (int i = 0; i < TB_COUNT; i++) {
+            if (!EqualRect(&g_tb_tip_rc[i], &g_tb_rc[i])) {
+                same = false;
+                break;
+            }
+        }
+    }
+    if (same) return;
+    for (int i = 1; i <= g_tb_tip_count; i++) {
+        TOOLINFOW ti;
+        memset(&ti, 0, sizeof ti);
+        ti.cbSize = sizeof ti;
+        ti.hwnd = hwnd;
+        ti.uId = (UINT_PTR)i;
+        SendMessageW(g_tb_tip, TTM_DELTOOLW, 0, (LPARAM)&ti);
+    }
+    g_tb_tip_count = 0;
+    for (int i = 0; i < TB_COUNT; i++) {
+        TOOLINFOW ti;
+        memset(&ti, 0, sizeof ti);
+        ti.cbSize = sizeof ti;
+        ti.uFlags = TTF_SUBCLASS;
+        ti.hwnd = hwnd;
+        ti.uId = (UINT_PTR)(i + 1);
+        ti.rect = g_tb_rc[i];
+        ti.lpszText = (LPWSTR)g_tb_items[i].tip;
+        if (SendMessageW(g_tb_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti)) {
+            g_tb_tip_rc[i] = g_tb_rc[i];
+            g_tb_tip_count++;
+        }
+    }
 }
 
 static void tb_fill(HDC dc, int x, int y, int w, int h, COLORREF c) {
@@ -379,8 +420,23 @@ static void draw_tool_icon_scaled(HDC dc, int id, int x, int y, int size, bool d
 
 static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+        case WM_CREATE:
+            g_tb_tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                                       CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, hwnd, NULL,
+                                       g_app.inst, NULL);
+            if (g_tb_tip) SendMessageW(g_tb_tip, TTM_SETDELAYTIME, TTDT_INITIAL, MAKELPARAM(350, 0));
+            g_tb_tip_count = 0;
+            return 0;
+        case WM_DESTROY:
+            if (g_tb_tip) {
+                if (IsWindow(g_tb_tip)) DestroyWindow(g_tb_tip);
+                g_tb_tip = NULL;
+            }
+            g_tb_tip_count = 0;
+            return 0;
         case WM_SIZE:
             toolbar_calc(hwnd);
+            toolbar_sync_tips(hwnd);
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         case WM_ERASEBKGND:
@@ -392,6 +448,7 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             int w, h;
             HDC dc = begin_buffer(hwnd, &ps, &bmp, &old, &w, &h);
             toolbar_calc(hwnd);
+            toolbar_sync_tips(hwnd);
             HBRUSH bg = CreateSolidBrush(CLR_TOOLBAR_BG);
             FillRect(dc, &ps.rcPaint, bg);
             RECT all = {0, 0, w, h};
@@ -912,6 +969,56 @@ static int linkbar_drop_at(int x) {
     return g_linkgeom.count;
 }
 
+#define LB_MENU_OPEN_TAB 1
+#define LB_MENU_OPEN_WIN 2
+#define LB_MENU_DELETE   3
+#define LB_MENU_PROPS    4
+
+static void linkbar_open_new_window(int pi) {
+    if (!g_app.cfg || pi < 0 || pi >= g_app.cfg->profile_count) return;
+    const Profile *pr = &g_app.cfg->profiles[pi];
+    wchar_t exe[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return;
+    wchar_t *wid = utf8_to_wide(pr->id[0] ? pr->id : pr->name);
+    if (!wid) return;
+    wchar_t args[192];
+    _snwprintf(args, 192, L"-profile \"%ls\"", wid);
+    args[191] = 0;
+    ShellExecuteW(NULL, L"open", exe, args, NULL, SW_SHOWNORMAL);
+    free(wid);
+}
+
+static void linkbar_profile_menu(HWND hwnd, int pi, int x, int y) {
+    if (!g_app.cfg || pi < 0 || pi >= g_app.cfg->profile_count) return;
+    HMENU m = CreatePopupMenu();
+    if (!m) return;
+    AppendMenuW(m, MF_STRING, LB_MENU_OPEN_TAB, L"在新选项卡中打开(&T)");
+    AppendMenuW(m, MF_STRING, LB_MENU_OPEN_WIN, L"在新窗口中打开(&W)");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, LB_MENU_DELETE, L"删除(&D)");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, LB_MENU_PROPS, L"属性(&P)...");
+    POINT pt = {x, y};
+    ClientToScreen(hwnd, &pt);
+    SetForegroundWindow(g_app.main);
+    int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0,
+                                  hwnd, NULL);
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(m);
+    if (!g_app.cfg || pi < 0 || pi >= g_app.cfg->profile_count) return;
+    if (cmd == LB_MENU_OPEN_TAB) {
+        App_NewTabWithProfile(&g_app.cfg->profiles[pi], true);
+    } else if (cmd == LB_MENU_OPEN_WIN) {
+        linkbar_open_new_window(pi);
+    } else if (cmd == LB_MENU_DELETE) {
+        App_DeleteProfile(pi);
+    } else if (cmd == LB_MENU_PROPS) {
+        App_ShowSessionDialog(pi);
+    }
+    if (IsWindow(hwnd)) InvalidateRect(hwnd, NULL, FALSE);
+}
+
 static void linkbar_draw_bookmark(HDC dc, int x, int y, int dpi, COLORREF col) {
     int w = MulDiv(11, dpi, 96);
     int h = MulDiv(14, dpi, 96);
@@ -1160,6 +1267,17 @@ static LRESULT CALLBACK linkbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                     }
                 }
                 InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        case WM_RBUTTONUP: {
+            linkbar_calc(hwnd);
+            int hit = linkbar_hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+            if (hit >= 0 && hit < g_linkgeom.count) {
+                int pi = g_linkgeom.profile[hit];
+                if (g_app.cfg && pi >= 0 && pi < g_app.cfg->profile_count) {
+                    linkbar_profile_menu(hwnd, pi, GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
+                }
             }
             return 0;
         }

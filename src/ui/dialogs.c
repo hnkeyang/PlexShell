@@ -227,6 +227,39 @@ static void session_update_auth_controls(HWND dlg, int method) {
     EnableWindow(session_ctl(dlg, IDC_REMEMBER_PASS), key);
 }
 
+static void session_read_appearance(HWND dlg, Profile *np) {
+    int scount = 0;
+    const PlexTheme *presets = plex_theme_presets(&scount);
+    int si = (int)SendMessageW(session_ctl(dlg, IDC_SESS_SCHEME), CB_GETCURSEL, 0, 0);
+    if (si < 0 || si >= scount) si = 0;
+    str_copy(np->color_scheme, sizeof np->color_scheme, presets[si].id);
+    HWND fh = session_ctl(dlg, IDC_SESS_FONT);
+    wchar_t fam[64] = L"";
+    int fi = (int)SendMessageW(fh, CB_GETCURSEL, 0, 0);
+    if (fi >= 0) SendMessageW(fh, CB_GETLBTEXT, (WPARAM)fi, (LPARAM)fam);
+    fam[63] = 0;
+    char *fu = wide_to_utf8(fam);
+    str_copy(np->font_family, sizeof np->font_family, fu && fu[0] ? fu : "Consolas");
+    free(fu);
+    np->font_size = read_size_combo(session_ctl(dlg, IDC_SESS_SIZE));
+    int ci = (int)SendMessageW(session_ctl(dlg, IDC_SESS_CURSOR), CB_GETCURSEL, 0, 0);
+    np->cursor_style = (ci < 0 || ci > 2) ? 0 : ci;
+}
+
+static void session_preview_appearance(HWND dlg) {
+    SessionDlg *d = (SessionDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    if (!d || d->index < 0 || !d->p.id[0]) return;
+    Profile pv = d->p;
+    session_read_appearance(dlg, &pv);
+    App_PreviewProfileAppearance(&pv);
+}
+
+static void session_restore_appearance(HWND dlg) {
+    SessionDlg *d = (SessionDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    if (!d || d->index < 0 || !d->p.id[0]) return;
+    App_PreviewProfileAppearance(&d->p);
+}
+
 static void session_show_page(HWND dlg, int page) {
     SessionDlg *d = (SessionDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
     if (!d || page < 0 || page >= SESSION_PAGE_COUNT) return;
@@ -362,6 +395,11 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_COMMAND: {
             int id = LOWORD(wp);
             int code = HIWORD(wp);
+            if ((id == IDC_SESS_SCHEME || id == IDC_SESS_FONT || id == IDC_SESS_SIZE ||
+                 id == IDC_SESS_CURSOR) && code == CBN_SELCHANGE) {
+                session_preview_appearance(dlg);
+                return TRUE;
+            }
             if (id == IDC_AUTH && code == CBN_SELCHANGE) {
                 int sel = (int)SendMessageW(session_ctl(dlg, IDC_AUTH), CB_GETCURSEL, 0, 0);
                 session_update_auth_controls(dlg, sel);
@@ -432,24 +470,7 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 np.log_format = logger_format_from_path(np.log_template);
                 np.log_dir[0] = 0;
 
-                {
-                    int scount = 0;
-                    const PlexTheme *presets = plex_theme_presets(&scount);
-                    int si = (int)SendMessageW(session_ctl(dlg, IDC_SESS_SCHEME), CB_GETCURSEL, 0, 0);
-                    if (si < 0 || si >= scount) si = 0;
-                    str_copy(np.color_scheme, sizeof np.color_scheme, presets[si].id);
-                    HWND fh = session_ctl(dlg, IDC_SESS_FONT);
-                    wchar_t fam[64] = L"";
-                    int fi = (int)SendMessageW(fh, CB_GETCURSEL, 0, 0);
-                    if (fi >= 0) SendMessageW(fh, CB_GETLBTEXT, (WPARAM)fi, (LPARAM)fam);
-                    fam[63] = 0;
-                    char *fu = wide_to_utf8(fam);
-                    str_copy(np.font_family, sizeof np.font_family, fu && fu[0] ? fu : "Consolas");
-                    free(fu);
-                    np.font_size = read_size_combo(session_ctl(dlg, IDC_SESS_SIZE));
-                    int ci = (int)SendMessageW(session_ctl(dlg, IDC_SESS_CURSOR), CB_GETCURSEL, 0, 0);
-                    np.cursor_style = (ci < 0 || ci > 2) ? 0 : ci;
-                }
+                session_read_appearance(dlg, &np);
 
                 StrBuf err;
                 sb_init(&err);
@@ -502,11 +523,16 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 return TRUE;
             }
             if (id == IDCANCEL) {
+                session_restore_appearance(dlg);
                 EndDialog(dlg, 0);
                 return TRUE;
             }
             break;
         }
+        case WM_CLOSE:
+            session_restore_appearance(dlg);
+            EndDialog(dlg, 0);
+            return TRUE;
         default:
             break;
     }

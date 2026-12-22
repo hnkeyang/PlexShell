@@ -444,6 +444,23 @@ static void pane_profile_updated(Pane *p, void *ctx) {
     App_ApplyPaneAppearance(p);
 }
 
+static void pane_profile_preview(Pane *p, void *ctx) {
+    const Profile *np = (const Profile *)ctx;
+    if (!p->has_profile || strcmp(p->profile.id, np->id) != 0) return;
+    str_copy(p->profile.color_scheme, sizeof p->profile.color_scheme, np->color_scheme);
+    str_copy(p->profile.font_family, sizeof p->profile.font_family, np->font_family);
+    p->profile.font_size = np->font_size;
+    p->profile.cursor_style = np->cursor_style;
+    App_ApplyPaneAppearance(p);
+}
+
+void App_PreviewProfileAppearance(const Profile *np) {
+    if (!np || !np->id[0]) return;
+    for (int i = 0; i < g_app.tab_count; i++) {
+        if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], pane_profile_preview, (void *)np);
+    }
+}
+
 void App_OnProfileUpdated(const Profile *np) {
     if (!np) return;
     for (int i = 0; i < g_app.tab_count; i++) {
@@ -453,6 +470,22 @@ void App_OnProfileUpdated(const Profile *np) {
 }
 
 /* ---------------- links bar ---------------- */
+
+void App_DeleteProfile(int index) {
+    Config *cfg = g_app.cfg;
+    if (!cfg || index < 0 || index >= cfg->profile_count) return;
+    wchar_t *wn = utf8_to_wide(cfg->profiles[index].name);
+    wchar_t msg[512];
+    _snwprintf(msg, 512, L"确定要删除会话 \"%ls\" 吗？", wn ? wn : L"");
+    msg[511] = 0;
+    free(wn);
+    if (MessageBoxW(g_app.main, msg, L"删除会话", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    profile_delete(cfg, index);
+    if (g_app.panel_selected >= cfg->profile_count) g_app.panel_selected = cfg->profile_count - 1;
+    App_SaveConfig();
+    App_PanelRebuild();
+    App_RefreshChrome();
+}
 
 static bool link_folder_is_links(const char *folder) {
     return folder && str_ieq(folder, "Links");

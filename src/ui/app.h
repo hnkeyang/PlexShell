@@ -193,10 +193,12 @@ void App_ApplyDpi(int dpi);
 void App_ZoomFont(int delta);
 void App_AddActiveSessionToLinks(void);
 void App_MoveLinkSession(int from_pos, int to_pos);
+void App_DeleteProfile(int index);
 const PlexTheme *pane_theme(Pane *p);
 int pane_cursor_style(Pane *p);
 void App_ApplyPaneAppearance(Pane *p);
 void App_OnProfileUpdated(const Profile *np);
+void App_PreviewProfileAppearance(const Profile *np);
 void App_TriggerQuickCommand(int index);
 
 /* pane.c */

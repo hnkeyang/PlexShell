@@ -5,6 +5,7 @@
 #define IDM_FILE_NEW_SESSION      1001
 #define IDM_FILE_QUICK_CONNECT    1002
 #define IDM_FILE_EXIT             1003
+#define IDM_FILE_PROPERTIES       1004
 
 #define IDM_EDIT_COPY             1010
 #define IDM_EDIT_PASTE            1011

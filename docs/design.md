@@ -92,9 +92,9 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 
 | 文件 | 职责 | 关键接口 / 符号 |
 | --- | --- | --- |
-| `src/main.c` | 入口 `wWinMain`、命令行参数解析（`-url`/`-newtab`）、DPI 感知、菜单构建、主窗口过程、`WM_COMMAND` 分发、删除/复制会话、退出清理 | `main_proc`、`build_menu`、`cli_parse_args`、`cli_connect_target` |
+| `src/main.c` | 入口 `wWinMain`、命令行参数解析（`-url`/`-newtab`/`-profile`）、DPI 感知、菜单构建、菜单 `Alt` 快捷键拦截、主窗口过程、`WM_COMMAND` 分发、删除/复制会话、退出清理 | `main_proc`、`build_menu`、`menu_alt_command`、`cli_parse_args`、`cli_connect_target`、`cli_connect_saved_profile` |
 | `src/ui/app.h` | UI 公共数据结构与函数声明 | `App`、`Tab`、`SplitNode`、`Pane`、`App_*` |
-| `src/ui/app.c` | 全局 `g_app`、标签/分屏树操作、焦点与标题、面板分组重建、字体/DPI/缩放、日志与重连命令 | `App_NewEmptyTab`、`App_SplitActive`、`App_CloseTab`、`App_ConnectPane`、`App_ApplyDpi` |
+| `src/ui/app.c` | 全局 `g_app`、标签/分屏树操作、焦点与标题、面板分组重建、字体/DPI/缩放、会话外观即时预览、删除会话、日志与重连命令 | `App_NewEmptyTab`、`App_SplitActive`、`App_CloseTab`、`App_ConnectPane`、`App_ApplyDpi`、`App_PreviewProfileAppearance`、`App_DeleteProfile` |
 | `src/ui/pane.c` | 终端窗格窗口类 `PlexPane`、本地 Shell 与行编辑、输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_display_term`、`pane_proc` |
 | `src/ui/chrome.c` | 八个自绘控件窗口类（工具栏、链接栏、标签栏、会话管理器、状态栏、快速命令栏、TabView、分隔条）、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
 | `src/ui/render.c` | Direct2D/DirectWrite 渲染器 | `renderer_create`、`renderer_paint`、`renderer_set_font` |
@@ -394,7 +394,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 窗口类 | 创建者 | 说明 |
 | --- | --- | --- |
 | `PlexShellMainWindow` | `main.c` | 顶层窗口：系统标题栏与菜单栏；客户区放工具栏、标签栏、会话管理器、标签视图区、状态栏；无边框拖拽逻辑交给系统 |
-| `PlexToolbar` | `chrome_create` | 经典工具栏：9 个带自绘图标的按钮（新建、快速连接、会话管理器、左右分屏、上下分屏、复制、粘贴、日志、断开）；悬停高亮、按下效果、禁用变灰、`会话管理器` 复选状态；不可用时按钮点击无效并提示 |
+| `PlexToolbar` | `chrome_create` | 经典工具栏：9 个带自绘图标的按钮（新建、快速连接、会话管理器、左右分屏、上下分屏、复制、粘贴、日志、断开）；悬停高亮、按下效果、禁用变灰、`会话管理器` 复选状态；不可用时按钮点击无效并提示；每个按钮通过 `ToolbarItem.tip` 与子窗口 tooltip（`TTF_SUBCLASS`，`toolbar_sync_tips` 在按钮矩形/DPI 变化时重建 9 个工具）悬停显示功能名称与快捷键（如 `新建会话 (Alt+N)`、`复制选区 (Ctrl+Insert / Ctrl+C)`） |
 | `PlexLinkBar` | `chrome_create` | 链接栏（工具栏与标签栏之间）：显示 `folder` 为 `Links` 的会话；最左侧为 Xshell 风格的“小窗口+右箭头”添加按钮（悬停提示“添加到链接栏”，`App_AddActiveSessionToLinks` 将当前活动窗格的会话移入 `Links` 目录并保存）；链接项带书签图标，点击通过 `App_ConnectInActivePaneOrNewTab` 打开会话（活动窗格为本地 Shell 时直接复用当前窗格，否则在新标签页连接）；按住拖动可调整链接顺序（`App_MoveLinkSession`，写回 `sessions.json` 的会话数组顺序，重启后保持） |
 | `PlexTabBar` | `chrome_create` | 标签栏：标签显示为“序号 标题”（序号为标签在 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），编号左侧绘制连接状态圆点（绿=已连接、橙=连接中、蓝=认证/打开中、红=未连接/失败；非当前标签收到远端输出时改为蓝底白色叹号徽标，切回后恢复为状态圆点）；宽度随显示文本自适应（最小 122 px、最大 224 px，含圆点预留，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建标签页并直接进入本地 Shell（不弹出快速连接；`+` 按钮宽 28 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白同样新建本地 Shell 标签 |
 | `PlexPanel` | `chrome_create` | 会话管理器面板：标题“会话管理器”；按文件夹分组显示会话（头部行 + 会话行）；底部“新建/编辑/复制/删除”按钮；右键菜单“连接/编辑/复制/删除”；双击会话连接；选中项高亮；滚轮滚动 |
@@ -410,21 +410,24 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 | 菜单 | 命令 | ID | 说明 |
 | --- | --- | --- | --- |
-| 文件 | 新建会话... | `IDM_FILE_NEW_SESSION` (1001) | 打开会话属性对话框（新建） |
-| 文件 | 快速连接... | `IDM_FILE_QUICK_CONNECT` (1002) | 快速连接对话框 |
-| 文件 | 退出 | `IDM_FILE_EXIT` (1003) | 转发 `WM_CLOSE`，有连接时确认 |
+| 文件 | 新建会话... | `IDM_FILE_NEW_SESSION` (1001) | 打开会话属性对话框（新建），`Alt+N` |
+| 文件 | 快速连接... | `IDM_FILE_QUICK_CONNECT` (1002) | 快速连接对话框，`Alt+Q` |
+| 文件 | 会话属性... | `IDM_FILE_PROPERTIES` (1004) | 打开当前活动窗格所关联会话的属性对话框；无关联已保存会话时忽略并提示音，`Alt+P` |
+| 文件 | 退出 | `IDM_FILE_EXIT` (1003) | 转发 `WM_CLOSE`，有连接时确认，`Alt+X` |
 | 编辑 | 复制 | `IDM_EDIT_COPY` (1010) | 当前活动窗格有选区时可用 |
 | 编辑 | 粘贴 | `IDM_EDIT_PASTE` (1011) | 已连接时可用 |
 | 编辑 | 全选 | `IDM_EDIT_SELECT_ALL` (1012) | 选中当前屏幕可见区域 |
-| 查看 | 会话管理器/工具栏/标签栏 | 1020–1022 | 切换显示，菜单勾选与工具栏状态同步 |
-| 查看 | 状态栏 | 1023 (`IDM_VIEW_STATUSBAR`) | 切换 `g_app.show_statusbar`（同步 `settings.json` 的 `show_statusbar`）并重新布局 |
-| 查看 | 快速命令栏 | 1027 (`IDM_VIEW_QUICKCMD`) | 切换 `g_app.show_quickcmd`（同步 `settings.json` 的 `show_quick_cmd`）并重新布局 |
-| 查看 | 左右分屏/上下分屏/关闭窗格 | 1024–1026 | `App_SplitActive(0/1)` / `App_ClosePane` |
+| 查看 | 会话管理器/工具栏/标签栏 | 1020–1022 | 切换显示，菜单勾选与工具栏状态同步；快捷键 `Alt+O` / `Alt+T` / `Alt+B` |
+| 查看 | 状态栏 | 1023 (`IDM_VIEW_STATUSBAR`) | 切换 `g_app.show_statusbar`（同步 `settings.json` 的 `show_statusbar`）并重新布局，`Alt+U` |
+| 查看 | 快速命令栏 | 1027 (`IDM_VIEW_QUICKCMD`) | 切换 `g_app.show_quickcmd`（同步 `settings.json` 的 `show_quick_cmd`）并重新布局，`Alt+K` |
+| 查看 | 左右分屏/上下分屏/关闭窗格 | 1024–1026 | `App_SplitActive(0/1)` / `App_ClosePane`，`Alt+H` / `Alt+V` / `Alt+W` |
 | 快速命令 | 触发第 1…12 条命令 | 1100–1111 (`IDM_QUICKCMD_BASE + index`) | 由 `Ctrl+F1`…`Ctrl+F12` 或快捷命令栏按钮触发，调用 `App_TriggerQuickCommand(index)` |
-| 工具 | 日志记录/断开连接/重新连接 | 1030–1032 | `App_ToggleLog` / `App_DisconnectPane` / `App_ReconnectPane`（`Ctrl+Shift+R` 触发重新连接） |
+| 工具 | 日志记录/断开连接/重新连接 | 1030–1032 | `App_ToggleLog` / `App_DisconnectPane` / `App_ReconnectPane`（`Ctrl+Shift+R` 触发重新连接）；`Alt+L` / `Alt+D` / `Alt+R` |
 | 标签页 | 新建/关闭/下一个/上一个 | 1040–1043 | Ctrl+T / Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab 对应 |
-| 帮助 | 关于 PlexShell | 1050 | 版本与功能简介 |
+| 帮助 | 关于 PlexShell | 1050 | 版本与功能简介，`Alt+A` |
 | 内部 | 面板复制/删除会话 | 2000/2001（`IDC_PANEL_*_INTERNAL`） | 面板右键菜单 `PostMessage(WM_COMMAND)` 内部端口 |
+
+菜单项文本以 `\tAlt+<键>` 显示对应快捷键，由系统在展开菜单时右对齐显示。`main.c` 的消息循环在 `GetMessageW` 之后、`TranslateMessage`/`DispatchMessage` 之前拦截主窗口及其子窗口收到的 `WM_SYSKEYDOWN`/`WM_KEYDOWN`：当 `Alt` 按下且 `Ctrl` 未按下时，`menu_alt_command(vk)` 将键映射为上述命令 ID 并投递 `WM_COMMAND`，因此焦点位于终端窗格、会话管理器、工具栏或链接栏时均可触发；未映射的 `Alt+键` 仍按原逻辑发送 `ESC` + 字符（`Alt+1`…`Alt+9` 仍用于切换标签页，系统快捷键 `Alt+F4`/`Alt+Space`/`Alt+Tab` 不受影响）。
 
 会话管理器面板右键菜单项在 `pane_open_context_menu` / `chrome.c` 中直接复用上述命令 ID，通过 `PostMessage(g_app.main, WM_COMMAND, ...)` 统一由主窗口分发。
 
@@ -441,13 +444,14 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
   - `IDD_PAGE_LOG`（日志记录）：标题“日志记录”，仿 Xshell 分为“日志文件”分组（文件路径模板 `IDC_LOG_TEMPLATE`、浏览 `IDC_BROWSE_LOG`、文件已存在时覆盖 `IDC_LOG_OVERWRITE`、占位符说明 `%n/%Y/%m/%d/%t`）与“日志选项”分组（连接时开始日志记录 `IDC_LOG_AUTO`、开始记录时选择一个文件路径 `IDC_LOG_PROMPT`（仅勾选自动记录时可用）、添加时间戳 `IDC_LOG_TS`、包括终端代码 `IDC_LOG_RAW`）；对应 Profile 的 `log_template`/`log_overwrite`/`log_auto`/`log_prompt_path`/`log_timestamps`/`log_raw`。
 - **文件夹与说明**：新建会话对话框不提供“文件夹”输入框，新建会话的 `folder` 保持为空（由会话管理器按空串分组）；编辑既有会话时保留原 `folder`。`description` 字段随 `sessions.json` 持久化（键 `description`）。
 - 页面内的控件事件（认证方式切换、浏览按钮等）由 `session_page_proc` 转发到主对话框过程处理；主对话框通过 `session_ctl` 跨子页面查找控件 ID。
+- 外观页的四个下拉框（`IDC_SESS_SCHEME`/`IDC_SESS_FONT`/`IDC_SESS_SIZE`/`IDC_SESS_CURSOR`）在 `CBN_SELCHANGE` 时由 `session_preview_appearance` 读取当前外观并调用 `App_PreviewProfileAppearance(&pv)`：遍历所有已打开窗格，把 `profile.id` 相同窗格的外观字段（配色/字体/字号/光标形状）更新为预览值并立即 `App_ApplyPaneAppearance`（重建字体、按新单元格尺寸重排与重绘），但暂不改写 `sessions.json` 与 `g_app.cfg`；点击“取消”或关闭对话框时 `session_restore_appearance` 调用同一接口恢复为打开前的 `d->p` 外观，点击“确定”则由 `App_OnProfileUpdated(&np)` 写入配置并应用完整新配置。新建会话对话框（`index < 0`）没有已打开窗格，不触发预览。
 - 新建会话时默认名称自动生成为“新建会话”，若已存在则追加序号（“新建会话 2”……），并按名称唯一性校验；新会话的配色方案、字体族与光标形状从 `g_app.cfg` 的全局默认外观复制，字号固定为 `profile_init_defaults` 的默认值 9pt（不受 `settings.json` 中 `font_size` 影响）。
 - 保存会话后调用 `App_OnProfileUpdated(&np)`，把已打开的同 id 窗格的 `profile` 副本同步为最新配置并重新应用外观（立即切换配色/字体/光标形状）。
 - 主对话框设置 `WS_EX_CONTROLPARENT`，子页面使用 `DS_CONTROL`，以支持 Tab 键在页面控件间切换。
 
 ### 9.2.2 外观配置
 
-- **每会话外观**：会话属性对话框的 `外观` 页（`IDD_PAGE_APPEAR`）提供配色方案、字体名、字体大小（8–28，Item Data 存数值）与光标形状；字体下拉通过 `EnumFontFamiliesExW` 枚举等宽字体并保证当前字体、Consolas、Cascadia Mono 存在。点击“确定”随会话一起保存到 `sessions.json`（`color_scheme`/`font_family`/`font_size`/`cursor_style`），运行中同一会话的窗格即时刷新。
+- **每会话外观**：会话属性对话框的 `外观` 页（`IDD_PAGE_APPEAR`）提供配色方案、字体名、字体大小（8–28，Item Data 存数值）与光标形状；字体下拉通过 `EnumFontFamiliesExW` 枚举等宽字体并保证当前字体、Consolas、Cascadia Mono 存在。修改任一项即通过 `App_PreviewProfileAppearance` 立即预览到已打开的同 id 窗格（不改写配置文件）；点击“确定”随会话一起保存到 `sessions.json`（`color_scheme`/`font_family`/`font_size`/`cursor_style`），点击“取消”/关闭对话框恢复打开前的外观。
 - **全局默认外观**：`settings.json` 中的 `color_scheme`/`font_family`/`cursor_style` 继续作为新建会话的初始值，`font_size`（默认 9）与其余三项一起作为没有会话档案的本地 Shell 外观；新建会话字号固定默认 9pt，不从该字段复制。不再提供全局外观对话框（“工具”菜单已移除“外观”项），默认值需要通过编辑 `settings.json` 或在会话属性中调整字号。
 - **字号缩放**：`App_ZoomFont` 对当前活动窗格调整字号——有会话时修改该会话的 `font_size`（同步到 `sessions.json` 并刷新同会话窗格），否则修改全局默认 `font_size`；`Ctrl+0` 重置为默认字号 9。
 
@@ -464,14 +468,19 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `Ctrl+F1`…`Ctrl+F12` | 触发快速命令栏第 1…12 条命令（`PostMessage(WM_COMMAND, IDM_QUICKCMD_BASE + index)` → `App_TriggerQuickCommand`） |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个标签页 |
 | `Alt+1`…`Alt+9` | 切换到指定编号的标签页（`App_SetActiveTab`，编号为标签标题前的序号；超出标签数时忽略） |
+| `Alt+N` / `Alt+Q` / `Alt+P` | 新建会话 / 快速连接 / 当前会话属性（`IDM_FILE_PROPERTIES` 打开当前活动窗格所关联已保存会话的属性） |
+| `Alt+O` / `Alt+T` / `Alt+B` / `Alt+U` / `Alt+K` | 切换会话管理器 / 工具栏 / 标签栏 / 状态栏 / 快速命令栏 |
+| `Alt+H` / `Alt+V` / `Alt+W` | 左右分屏 / 上下分屏 / 关闭窗格 |
+| `Alt+L` / `Alt+D` / `Alt+R` | 日志记录 / 断开连接 / 重新连接 |
+| `Alt+X` / `Alt+A` | 退出 / 关于 PlexShell |
 | `Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` | 放大 / 缩小 / 重置终端字号（重置为默认 9；有会话时保存到该会话的 `sessions.json` 配置，否则保存到 `settings.json`） |
 | `Ctrl+滚轮` | 字号缩放 |
 | `Shift+PageUp` / `Shift+PageDown` | 回滚缓冲上/下翻一页 |
-| `Alt+键` | 发送 `ESC` + 字符（`Alt+1`…`Alt+9` 用于切换标签页；不拦截 `Alt+F4`、`Alt+Space`、`Alt+Tab` 等系统快捷键） |
+| `Alt+键` | 未映射为菜单快捷键时发送 `ESC` + 字符；菜单快捷键（上表）优先于发送，`Alt+1`…`Alt+9` 用于切换标签页；不拦截 `Alt+F4`、`Alt+Space`、`Alt+Tab` 等系统快捷键 |
 | 其他 `Ctrl+字母` | 生成对应控制字符（`^A`…`^Z`）发送；未处理的字符交由 `WM_CHAR` |
 | `F1`–`F12`、方向键、Home/End/Ins/Del/PgUp/PgDn、Enter/Tab/Backspace/Esc | 经 libvterm `term_encode_key` 编码，遵循远端应用光标/键盘模式 |
 
-实现说明：`pane_on_keydown` 仅对会被 `TranslateMessage` 再生成 `WM_CHAR` 的按键设置 `swallow_char`（由 `key_produces_char` 判断），避免方向键/Insert 等无字符按键误吞下一次正常输入。
+实现说明：`pane_on_keydown` 仅对会被 `TranslateMessage` 再生成 `WM_CHAR` 的按键设置 `swallow_char`（由 `key_produces_char` 判断），避免方向键/Insert 等无字符按键误吞下一次正常输入。菜单 `Alt` 快捷键在 `main.c` 的消息循环中先于 `TranslateMessage`/`DispatchMessage` 拦截，因此不会进入 `pane_on_keydown`/`pane_on_syskeydown`。
 
 ### 9.4 鼠标与选区
 
@@ -533,7 +542,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 - 约定：`Profile.folder` 等于 `Links`（不区分大小写）的会话即 Xshell 的 Links 目录会话，会显示在主窗口工具栏下方、标签栏上方的链接栏（`PlexLinkBar`，高 28px 按 DPI 缩放）。会话管理器中仍按 `Links` 文件夹分组显示。
 - 添加：链接栏最左侧的按钮为 Xshell 风格图标（线框小窗口 + 右下实心右箭头），鼠标悬停时高亮并弹出 tooltip“添加到链接栏”；点击调用 `App_AddActiveSessionToLinks()`，把当前活动窗格的会话移入 `Links` 目录（临时会话如 `ssh host port` 会先作为新会话档案加入 `profiles`，重名时追加序号）；保存 `sessions.json` 并刷新会话管理器与链接栏。无活动会话时按钮置灰，点击发出提示音。
-- 交互：链接项以书签轮廓图标加会话名显示；单击链接项在新标签页中连接该会话；按住并左右拖动超过 4px 进入拖动排序，显示插入位置竖线，松开后由 `App_MoveLinkSession(from, to)` 在 `profiles` 数组中重排 `Links` 会话的槽位并保存配置，使新顺序在下次启动时保持；悬停高亮、`WM_MOUSELEAVE` 清除悬停。无链接时显示提示“点击左侧按钮将当前会话添加到链接栏”。
+- 交互：链接项以书签轮廓图标加会话名显示；单击链接项在新标签页中连接该会话；右键单击链接项弹出上下文菜单（`WM_RBUTTONUP` → `linkbar_hit` → `linkbar_profile_menu` → `TrackPopupMenu(TPM_RETURNCMD)`）：`在新选项卡中打开(&T)`（`App_NewTabWithProfile(..., true)`）、`在新窗口中打开(&W)`（`ShellExecuteW` 以 `-profile <id>` 启动新进程）、`删除(&D)`（`App_DeleteProfile`，带确认并保存 `sessions.json`）、`属性(&P)...`（`App_ShowSessionDialog`）；按住并左右拖动超过 4px 进入拖动排序，显示插入位置竖线，松开后由 `App_MoveLinkSession(from, to)` 在 `profiles` 数组中重排 `Links` 会话的槽位并保存配置，使新顺序在下次启动时保持；悬停高亮、`WM_MOUSELEAVE` 清除悬停。无链接时显示提示“点击左侧按钮将当前会话添加到链接栏”。
 
 ### 9.11 命令行启动（Xshell 5 兼容）
 
@@ -545,6 +554,7 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 
 - `-url <地址>`（也接受 `-url=<地址>`、`/url`，或直接传入 `telnet://...` / `ssh://...` 参数）：解析 `telnet://[user@]host[:port]` 与 `ssh://[user@]host[:port]`，协议名不区分大小写；未指定端口时 Telnet 默认 23、SSH 默认 22；支持 `[IPv6]:port` 形式；忽略地址中的 `/路径`、`?查询`、`#片段` 部分。解析失败时把错误文本写入 `g_cli.error`（地址格式、协议或端口无效等）。
 - `-newtab <标题>`（也接受 `-newtab=<标题>`、`-new-tab`）：UTF-8 保存到 `g_cli.title`，用作临时会话的 `Profile.name`，因此标签栏显示 `序号 标题`、窗口标题显示 `标题 - PlexShell`。参数顺序任意，未知参数忽略。
+- `-profile <会话ID>`（也接受 `-profile=<ID>`）：保存到 `g_cli.profile_id` 并置 `have_profile`；窗口创建后由 `cli_connect_saved_profile` 按 `id`（回退按名称）查找 `g_app.cfg->profiles` 并调用 `App_ConnectPane` 连接。由于不带 `-url` 目标，不会被单实例转发，用于链接栏“在新窗口中打开”启动新窗口。`cli_parse_line` 在 `WM_COPYDATA` 中复用时仍按原规则只转发带 `-url` 的目标。
 - **复用已有窗口（单实例转发）**：`wWinMain` 启动时用命名互斥量 `Local\PlexShell.Instance` 判断是否已有实例在运行；若已完成启动且本次命令行带有有效的 `-url` 目标（`cli_forward_existing`），则轮询 `FindWindowW(L"PlexShellMainWindow")` 找到已有主窗口（最多约 4 秒，覆盖另一实例正在启动的竞态），用 `SendMessageTimeoutW(WM_COPYDATA, dwData=0x504C5843)` 把 `GetCommandLineW()` 字符串发给已有窗口并退出：
   - 已有窗口的 `main_proc` 在 `WM_COPYDATA` 中调用 `cli_parse_line` 重新解析参数，成功则通过 `cli_open_new_tab` → `App_NewTabWithProfile(prof, true)` 在现有窗口中新建标签页并连接（临时档案，不写入 `sessions.json`），必要时 `ShowWindow(SW_RESTORE)` 还原最小化窗口并 `SetForegroundWindow`，返回 `PLEX_CLI_FORWARD_OK`（1）。
   - 若标签页已达上限、发送超时/失败或目标无效，则返回 0/失败，当前进程回退为正常新建窗口流程。无参数启动不转发，仍打开新窗口。
@@ -649,7 +659,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 - 仅支持 `password` / `publickey`（libssh2 内存私钥，支持 `.pub` 可选） / `keyboard-interactive` 三种认证；不支持 PuTTY `.ppk` 专用格式转换、智能卡、Kerberos/GSSAPI。
 - 终端画布未做光标闪烁、未支持用户自定义配色（内置预设之外）与选中文本后按键自动清除选区等细节。
 - 键盘映射为内置固定规则，尚不支持自定义键映射或 Xshell 的 `.key` 映射文件。
-- 无窗口位置/大小记忆、无自动更新；无参数启动不限制单实例（仍可打开多个窗口），仅带 `-url` 的命令行启动会复用已有窗口新建标签；命令行仅支持 Xshell 风格的 `-url` / `-newtab`（GNS3 Console 等场景），不支持其余 Xshell 命令行选项（如 `-login`/`-pass`/`-ssh` 等）。
+- 无窗口位置/大小记忆、无自动更新；无参数启动不限制单实例（仍可打开多个窗口），仅带 `-url` 的命令行启动会复用已有窗口新建标签；命令行仅支持 Xshell 风格的 `-url` / `-newtab` 与内部 `-profile`（GNS3 Console、链接栏新窗口等场景），不支持其余 Xshell 命令行选项（如 `-login`/`-pass`/`-ssh` 等）。
 - 本地 Shell 仅支持内置命令（`list`/`ssh`/`telnet`/`open`/`new`/`reconnect`/`clear`/`quit`/`exit`/`help`），不是完整的本地命令解释器；`ssh` 直连不解析 `~/.ssh/config`、`-p` 等选项与 IPv6 字面量端口写法；Telnet 仅实现基础选项协商（NAWS/TTYPE/SGA/ECHO/BINARY），不支持 LINEMODE 等高级选项。
 - 标签页关闭后不保留“最近关闭”恢复；启动时总是创建一个空标签页，不自动恢复上次会话。
 
@@ -681,6 +691,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 - 全选：`Ctrl+A`
 - 发送中断：无选区时 `Ctrl+C`
 - 标签页：`Ctrl+T` 新建、`Ctrl+W` 关闭、`Ctrl+Tab` / `Ctrl+Shift+Tab` 切换、`Alt+1`…`Alt+9` 按编号切换
+- 菜单快捷键：`Alt+N` 新建、`Alt+Q` 快速连接、`Alt+P` 当前会话属性、`Alt+O` 会话管理器、`Alt+T/B/U/K` 工具栏/标签栏/状态栏/快速命令栏、`Alt+H/V/W` 分屏/关闭窗格、`Alt+L/D/R` 日志/断开/重连、`Alt+X` 退出、`Alt+A` 关于
 - 重新连接：`Ctrl+Shift+R`
 - 快速命令：`Ctrl+F1`…`Ctrl+F12` 触发快速命令栏第 1…12 条命令（双击快速命令栏空白处添加）
 - 字号：`Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` / `Ctrl+滚轮`

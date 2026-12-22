@@ -23,6 +23,8 @@ typedef struct {
     char user[128];
     bool has_user;
     char title[128];
+    bool have_profile;
+    char profile_id[64];
     wchar_t error[512];
 } CliOptions;
 
@@ -203,6 +205,17 @@ static void cli_parse_line(const wchar_t *cmdline, CliOptions *o) {
                 str_copy(o->title, sizeof o->title, t);
                 free(t);
             }
+        } else if (cli_flag_match(arg, L"profile", &val)) {
+            if (!val) {
+                if (i + 1 >= argc) continue;
+                val = argv[++i];
+            }
+            char *p = wide_to_utf8(val);
+            if (p) {
+                str_copy(o->profile_id, sizeof o->profile_id, p);
+                free(p);
+            }
+            if (o->profile_id[0]) o->have_profile = true;
         } else if (_wcsnicmp(arg, L"telnet://", 9) == 0 || _wcsnicmp(arg, L"ssh://", 6) == 0) {
             cli_parse_url(o, arg);
         }
@@ -278,6 +291,20 @@ static void cli_connect_initial(const CliOptions *o) {
     free(prof);
 }
 
+static void cli_connect_saved_profile(const CliOptions *o) {
+    if (!o->have_profile || o->error[0] || !g_app.cfg) return;
+    int idx = config_find_profile_by_id(g_app.cfg, o->profile_id);
+    if (idx < 0) idx = config_find_profile_by_name(g_app.cfg, o->profile_id);
+    if (idx < 0) return;
+    Pane *p = App_ActivePane();
+    if (!p) {
+        Tab *t = App_NewEmptyTab();
+        if (t) p = t->active;
+    }
+    if (!p) return;
+    App_ConnectPane(p, &g_app.cfg->profiles[idx]);
+}
+
 static bool cli_open_new_tab(const CliOptions *o) {
     if (!o->have_target || o->error[0]) return false;
     Profile *prof = xcalloc(1, sizeof *prof);
@@ -313,6 +340,28 @@ static bool cli_forward_existing(const CliOptions *o) {
 
 /* ---------------- menus ---------------- */
 
+static int menu_alt_command(WPARAM vk) {
+    switch (vk) {
+        case 'N': return IDM_FILE_NEW_SESSION;
+        case 'Q': return IDM_FILE_QUICK_CONNECT;
+        case 'P': return IDM_FILE_PROPERTIES;
+        case 'X': return IDM_FILE_EXIT;
+        case 'O': return IDM_VIEW_PANEL;
+        case 'T': return IDM_VIEW_TOOLBAR;
+        case 'B': return IDM_VIEW_TABBAR;
+        case 'U': return IDM_VIEW_STATUSBAR;
+        case 'K': return IDM_VIEW_QUICKCMD;
+        case 'H': return IDM_VIEW_SPLIT_H;
+        case 'V': return IDM_VIEW_SPLIT_V;
+        case 'W': return IDM_VIEW_CLOSE_PANE;
+        case 'L': return IDM_TOOLS_LOG;
+        case 'D': return IDM_TOOLS_DISCONNECT;
+        case 'R': return IDM_TOOLS_RECONNECT;
+        case 'A': return IDM_HELP_ABOUT;
+        default: return 0;
+    }
+}
+
 static HMENU build_menu(void) {
     HMENU bar = CreateMenu();
     HMENU file = CreatePopupMenu();
@@ -322,10 +371,11 @@ static HMENU build_menu(void) {
     HMENU tabs = CreatePopupMenu();
     HMENU help = CreatePopupMenu();
 
-    AppendMenuW(file, MF_STRING, IDM_FILE_NEW_SESSION, L"新建会话(&N)...");
-    AppendMenuW(file, MF_STRING, IDM_FILE_QUICK_CONNECT, L"快速连接(&Q)...");
+    AppendMenuW(file, MF_STRING, IDM_FILE_NEW_SESSION, L"新建会话(&N)...\tAlt+N");
+    AppendMenuW(file, MF_STRING, IDM_FILE_QUICK_CONNECT, L"快速连接(&Q)...\tAlt+Q");
+    AppendMenuW(file, MF_STRING, IDM_FILE_PROPERTIES, L"会话属性(&P)...\tAlt+P");
     AppendMenuW(file, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(file, MF_STRING, IDM_FILE_EXIT, L"退出(&X)");
+    AppendMenuW(file, MF_STRING, IDM_FILE_EXIT, L"退出(&X)\tAlt+X");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)file, L"文件(&F)");
 
     AppendMenuW(edit, MF_STRING, IDM_EDIT_COPY, L"复制(&C)\tCtrl+Insert / Ctrl+C");
@@ -333,20 +383,20 @@ static HMENU build_menu(void) {
     AppendMenuW(edit, MF_STRING, IDM_EDIT_SELECT_ALL, L"全选(&A)\tCtrl+A");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)edit, L"编辑(&E)");
 
-    AppendMenuW(view, MF_STRING, IDM_VIEW_PANEL, L"会话管理器(&S)");
-    AppendMenuW(view, MF_STRING, IDM_VIEW_TOOLBAR, L"工具栏(&T)");
-    AppendMenuW(view, MF_STRING, IDM_VIEW_TABBAR, L"标签栏(&B)");
-    AppendMenuW(view, MF_STRING, IDM_VIEW_STATUSBAR, L"状态栏(&U)");
-    AppendMenuW(view, MF_STRING, IDM_VIEW_QUICKCMD, L"快速命令栏(&Q)");
+    AppendMenuW(view, MF_STRING, IDM_VIEW_PANEL, L"会话管理器(&O)\tAlt+O");
+    AppendMenuW(view, MF_STRING, IDM_VIEW_TOOLBAR, L"工具栏(&T)\tAlt+T");
+    AppendMenuW(view, MF_STRING, IDM_VIEW_TABBAR, L"标签栏(&B)\tAlt+B");
+    AppendMenuW(view, MF_STRING, IDM_VIEW_STATUSBAR, L"状态栏(&U)\tAlt+U");
+    AppendMenuW(view, MF_STRING, IDM_VIEW_QUICKCMD, L"快速命令栏(&K)\tAlt+K");
     AppendMenuW(view, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(view, MF_STRING, IDM_VIEW_SPLIT_H, L"左右分屏(&H)");
-    AppendMenuW(view, MF_STRING, IDM_VIEW_SPLIT_V, L"上下分屏(&V)");
-    AppendMenuW(view, MF_STRING, IDM_VIEW_CLOSE_PANE, L"关闭窗格(&W)");
+    AppendMenuW(view, MF_STRING, IDM_VIEW_SPLIT_H, L"左右分屏(&H)\tAlt+H");
+    AppendMenuW(view, MF_STRING, IDM_VIEW_SPLIT_V, L"上下分屏(&V)\tAlt+V");
+    AppendMenuW(view, MF_STRING, IDM_VIEW_CLOSE_PANE, L"关闭窗格(&W)\tAlt+W");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)view, L"查看(&V)");
 
-    AppendMenuW(tools, MF_STRING, IDM_TOOLS_LOG, L"日志记录(&L)");
-    AppendMenuW(tools, MF_STRING, IDM_TOOLS_DISCONNECT, L"断开连接(&D)");
-    AppendMenuW(tools, MF_STRING, IDM_TOOLS_RECONNECT, L"重新连接(&R)");
+    AppendMenuW(tools, MF_STRING, IDM_TOOLS_LOG, L"日志记录(&L)\tAlt+L");
+    AppendMenuW(tools, MF_STRING, IDM_TOOLS_DISCONNECT, L"断开连接(&D)\tAlt+D");
+    AppendMenuW(tools, MF_STRING, IDM_TOOLS_RECONNECT, L"重新连接(&R)\tAlt+R");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)tools, L"工具(&T)");
 
     AppendMenuW(tabs, MF_STRING, IDM_TAB_NEW, L"新建标签页(&N)\tCtrl+T");
@@ -356,7 +406,7 @@ static HMENU build_menu(void) {
     AppendMenuW(tabs, MF_STRING, IDM_TAB_PREV, L"上一个标签页\tCtrl+Shift+Tab");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)tabs, L"标签页(&W)");
 
-    AppendMenuW(help, MF_STRING, IDM_HELP_ABOUT, L"关于 PlexShell(&A)");
+    AppendMenuW(help, MF_STRING, IDM_HELP_ABOUT, L"关于 PlexShell(&A)\tAlt+A");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)help, L"帮助(&H)");
 
     g_app.menu_view = view;
@@ -396,19 +446,7 @@ static void panel_duplicate_selected(void) {
 }
 
 static void panel_delete_selected(void) {
-    int idx = g_app.panel_selected;
-    if (!g_app.cfg || idx < 0 || idx >= g_app.cfg->profile_count) return;
-    wchar_t *wn = utf8_to_wide(g_app.cfg->profiles[idx].name);
-    wchar_t msg[512];
-    _snwprintf(msg, 512, L"确定要删除会话 \"%ls\" 吗？", wn);
-    msg[511] = 0;
-    free(wn);
-    if (MessageBoxW(g_app.main, msg, L"删除会话", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
-    profile_delete(g_app.cfg, idx);
-    if (g_app.panel_selected >= g_app.cfg->profile_count) g_app.panel_selected = g_app.cfg->profile_count - 1;
-    App_SaveConfig();
-    App_PanelRebuild();
-    App_RefreshChrome();
+    App_DeleteProfile(g_app.panel_selected);
 }
 
 static void focus_active_pane(void) {
@@ -492,6 +530,16 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case IDM_FILE_QUICK_CONNECT:
                     App_ShowQuickConnectDialog();
                     break;
+                case IDM_FILE_PROPERTIES: {
+                    int idx = -1;
+                    if (p && p->has_profile && g_app.cfg) {
+                        if (p->profile.id[0]) idx = config_find_profile_by_id(g_app.cfg, p->profile.id);
+                        if (idx < 0) idx = config_find_profile_by_name(g_app.cfg, p->profile.name);
+                    }
+                    if (idx >= 0) App_ShowSessionDialog(idx);
+                    else MessageBeep(MB_ICONWARNING);
+                    break;
+                }
                 case IDM_FILE_EXIT:
                     PostMessageW(hwnd, WM_CLOSE, 0, 0);
                     break;
@@ -752,6 +800,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     UpdateWindow(hwnd);
     if (g_cli.error[0]) {
         MessageBoxW(hwnd, g_cli.error, L"PlexShell 命令行", MB_OK | MB_ICONWARNING);
+    } else if (g_cli.have_profile) {
+        cli_connect_saved_profile(&g_cli);
     } else {
         cli_connect_initial(&g_cli);
     }
@@ -759,6 +809,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if ((msg.message == WM_SYSKEYDOWN || msg.message == WM_KEYDOWN) && g_app.main &&
+            IsWindow(g_app.main) && (msg.hwnd == g_app.main || IsChild(g_app.main, msg.hwnd))) {
+            bool alt = (msg.lParam & (1 << 29)) != 0 || (GetKeyState(VK_MENU) & 0x8000) != 0;
+            bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            int cmd = (!ctrl && alt) ? menu_alt_command(msg.wParam) : 0;
+            if (cmd) {
+                PostMessageW(g_app.main, WM_COMMAND, (WPARAM)cmd, 0);
+                continue;
+            }
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
