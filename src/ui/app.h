@@ -59,6 +59,13 @@ struct Pane {
     char local_hist_saved[512];
     bool local_need_greet;
 
+    /* Password retry prompt shown in the local shell after a failed password auth. */
+    bool pw_retry;
+    char pw_retry_buf[512];
+    int pw_retry_len;
+    bool pw_override_pending;
+    char pw_override[512];
+
     Renderer *renderer;
     int dpi;
     bool is_active;

@@ -56,6 +56,11 @@ struct Session {
     bool prompt_ok;
     bool prompt_trust;
     char prompt_answer[512];
+
+    /* One-shot password supplied by the UI (local shell retry prompt). */
+    char pw_override[512];
+    bool has_pw_override;
+    volatile LONG pw_auth_failed;
 };
 
 static INIT_ONCE g_net_once = INIT_ONCE_STATIC_INIT;
@@ -158,6 +163,17 @@ bool session_prompt_get(Session *s, SessionPrompt *out) {
     return ok;
 }
 
+void session_set_password_override(Session *s, const char *pw) {
+    if (!s) return;
+    SecureZeroMemory(s->pw_override, sizeof s->pw_override);
+    if (pw) str_copy(s->pw_override, sizeof s->pw_override, pw);
+    s->has_pw_override = true;
+}
+
+bool session_password_auth_failed(Session *s) {
+    return s != NULL && InterlockedCompareExchange(&s->pw_auth_failed, 0, 0) != 0;
+}
+
 void session_prompt_answer(Session *s, bool ok, bool trust, const char *answer) {
     if (!s) return;
     EnterCriticalSection(&s->prompt_cs);
@@ -240,6 +256,7 @@ void session_disconnect(Session *s) {
 void session_destroy(Session *s) {
     if (!s) return;
     session_disconnect(s);
+    SecureZeroMemory(s->pw_override, sizeof s->pw_override);
     term_destroy(s->term);
     logger_destroy(s->logger);
     free(s->input);
@@ -587,7 +604,14 @@ static bool do_authenticate(Session *s, LIBSSH2_SESSION *ssh, char *err, size_t 
     int rc = -1;
     if (s->profile.auth_method == PLEX_AUTH_PASSWORD) {
         char pw[512] = "";
-        bool have = profile_get_password(&s->profile, pw, sizeof pw);
+        bool have = false;
+        if (s->has_pw_override) {
+            str_copy(pw, sizeof pw, s->pw_override);
+            SecureZeroMemory(s->pw_override, sizeof s->pw_override);
+            s->has_pw_override = false;
+            have = true;
+        }
+        if (!have) have = profile_get_password(&s->profile, pw, sizeof pw);
         if (!have) {
             char title[128], text[512];
             snprintf(title, sizeof title, "SSH 密码认证 - %s", s->profile.host);
@@ -611,6 +635,7 @@ static bool do_authenticate(Session *s, LIBSSH2_SESSION *ssh, char *err, size_t 
 
     if (rc == 0 && libssh2_userauth_authenticated(ssh)) return true;
     if (is_cancelled(s)) return false;
+    if (s->profile.auth_method == PLEX_AUTH_PASSWORD) InterlockedExchange(&s->pw_auth_failed, 1);
     if (rc == 0) {
         char *em = ssh_errmsg(ssh);
         snprintf(err, err_cap, "认证失败: %s（服务器支持: %s）", em ? em : "未知错误", methods);

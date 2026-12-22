@@ -102,6 +102,87 @@ static void local_reset_line(Pane *p) {
     p->local_line[0] = 0;
 }
 
+static void local_password_append_cp(Pane *p, uint32_t cp) {
+    if (!p || !p->pw_retry) return;
+    char tmp[4];
+    int n = utf8_encode(cp, tmp);
+    if (n <= 0) return;
+    if (p->pw_retry_len + n >= (int)sizeof p->pw_retry_buf) return;
+    memcpy(p->pw_retry_buf + p->pw_retry_len, tmp, (size_t)n);
+    p->pw_retry_len += n;
+    p->pw_retry_buf[p->pw_retry_len] = 0;
+}
+
+static void local_password_backspace(Pane *p) {
+    if (!p || !p->pw_retry || p->pw_retry_len <= 0) return;
+    int prev = utf8_prev_pos(p->pw_retry_buf, p->pw_retry_len);
+    SecureZeroMemory(p->pw_retry_buf + prev, (size_t)(p->pw_retry_len - prev));
+    p->pw_retry_len = prev;
+    p->pw_retry_buf[prev] = 0;
+}
+
+static void local_password_begin(Pane *p) {
+    if (!p || !p->local_term) return;
+    p->pw_retry = true;
+    p->pw_retry_len = 0;
+    p->pw_retry_buf[0] = 0;
+    p->high_surrogate = 0;
+    local_reset_line(p);
+    p->local_hist_pos = -1;
+    p->scroll_offset = 0;
+    p->sel_active = false;
+    p->dragging = false;
+    p->sel_anchor_set = false;
+    local_puts(p, "\r\nPermission denied, please try again.\r\n");
+    char prompt[320];
+    const char *u = p->profile.username[0] ? p->profile.username : "user";
+    const char *h = p->profile.host[0] ? p->profile.host : "";
+    _snprintf(prompt, sizeof prompt, "%s@%s's password: ", u, h);
+    prompt[sizeof prompt - 1] = 0;
+    local_puts(p, prompt);
+    pane_invalidate(p);
+}
+
+static void local_password_cancel(Pane *p) {
+    if (!p || !p->pw_retry) return;
+    p->pw_retry = false;
+    SecureZeroMemory(p->pw_retry_buf, sizeof p->pw_retry_buf);
+    p->pw_retry_len = 0;
+    p->high_surrogate = 0;
+    local_puts(p, "^C\r\n");
+    local_reset_line(p);
+    p->local_hist_pos = -1;
+    local_print_prompt(p);
+    pane_invalidate(p);
+}
+
+static void local_password_submit(Pane *p) {
+    if (!p || !p->pw_retry) return;
+    p->pw_retry = false;
+    local_puts(p, "\r\n");
+    SecureZeroMemory(p->pw_override, sizeof p->pw_override);
+    int n = p->pw_retry_len;
+    if (n > (int)sizeof p->pw_override - 1) n = (int)sizeof p->pw_override - 1;
+    memcpy(p->pw_override, p->pw_retry_buf, (size_t)n);
+    p->pw_override[n] = 0;
+    p->pw_override_pending = true;
+    SecureZeroMemory(p->pw_retry_buf, sizeof p->pw_retry_buf);
+    p->pw_retry_len = 0;
+    p->high_surrogate = 0;
+    Profile *prof = xcalloc(1, sizeof *prof);
+    if (!prof) {
+        p->pw_override_pending = false;
+        SecureZeroMemory(p->pw_override, sizeof p->pw_override);
+        local_print_prompt(p);
+        pane_invalidate(p);
+        return;
+    }
+    profile_copy(prof, &p->profile);
+    App_ConnectPane(p, prof);
+    free(prof);
+    pane_invalidate(p);
+}
+
 static void local_redraw(Pane *p) {
     if (!p || !p->local_term) return;
     char prompt[64];
@@ -130,6 +211,10 @@ static void local_insert_utf8(Pane *p, const char *s, int n) {
 
 static void local_insert_cp(Pane *p, uint32_t cp) {
     if (!p || !pane_showing_local(p)) return;
+    if (p->pw_retry) {
+        local_password_append_cp(p, cp);
+        return;
+    }
     char tmp[4];
     int n = utf8_encode(cp, tmp);
     if (n <= 0) return;
@@ -447,6 +532,11 @@ static void local_execute(Pane *p) {
 
 static void local_return(Pane *p, const char *msg) {
     if (!p || !p->local_term) return;
+    p->pw_retry = false;
+    SecureZeroMemory(p->pw_retry_buf, sizeof p->pw_retry_buf);
+    p->pw_retry_len = 0;
+    p->pw_override_pending = false;
+    SecureZeroMemory(p->pw_override, sizeof p->pw_override);
     local_puts(p, "\r\n");
     if (msg && msg[0]) {
         char clean[1200];
@@ -499,6 +589,31 @@ static void local_delete(Pane *p) {
 }
 
 static bool local_on_keydown(Pane *p, WPARAM vk) {
+    if (p->pw_retry) {
+        switch (vk) {
+            case VK_RETURN:
+                local_password_submit(p);
+                return true;
+            case VK_BACK:
+                local_password_backspace(p);
+                return true;
+            case VK_ESCAPE:
+                local_password_cancel(p);
+                return true;
+            case VK_DELETE:
+            case VK_LEFT:
+            case VK_RIGHT:
+            case VK_HOME:
+            case VK_END:
+            case VK_UP:
+            case VK_DOWN:
+            case VK_TAB:
+                return true;
+            default:
+                /* Printable keys must reach WM_CHAR so they are added to the password buffer. */
+                return false;
+        }
+    }
     switch (vk) {
         case VK_RETURN:
             local_execute(p);
@@ -545,6 +660,43 @@ static bool local_on_keydown(Pane *p, WPARAM vk) {
 
 static void local_on_char(Pane *p, wchar_t ch) {
     if (ch == 0) return;
+    if (p->pw_retry) {
+        if (ch >= 1 && ch < 0x20) {
+            switch (ch) {
+                case 0x03:
+                case 0x04:
+                    local_password_cancel(p);
+                    break;
+                case 0x08:
+                    local_password_backspace(p);
+                    break;
+                case 0x15:
+                    SecureZeroMemory(p->pw_retry_buf, sizeof p->pw_retry_buf);
+                    p->pw_retry_len = 0;
+                    break;
+                case 0x0D:
+                case 0x0A:
+                    local_password_submit(p);
+                    break;
+                default:
+                    break;
+            }
+            return;
+        }
+        uint32_t cp = (uint32_t)ch;
+        if (ch >= 0xD800 && ch <= 0xDBFF) {
+            p->high_surrogate = ch;
+            return;
+        }
+        if (ch >= 0xDC00 && ch <= 0xDFFF && p->high_surrogate) {
+            cp = 0x10000 + (((uint32_t)p->high_surrogate - 0xD800) << 10) + ((uint32_t)ch - 0xDC00);
+            p->high_surrogate = 0;
+        } else {
+            p->high_surrogate = 0;
+        }
+        local_password_append_cp(p, cp);
+        return;
+    }
     if (ch >= 1 && ch < 0x20) {
         switch (ch) {
             case 0x03: /* Ctrl+C */
@@ -799,6 +951,10 @@ void pane_paste(Pane *p) {
             }
             if (ch == L'\r' || ch == L'\n') {
                 if (ch == L'\r' && w[i + 1] == L'\n') i++;
+                if (p->pw_retry) {
+                    local_password_submit(p);
+                    break;
+                }
                 local_execute(p);
                 if (!pane_showing_local(p)) break; /* command started a connection */
                 continue;
@@ -922,6 +1078,11 @@ void pane_disconnect(Pane *p, bool user) {
     p->log_path[0] = 0;
     p->mouse_report_down = false;
     p->mouse_report_right = false;
+    p->pw_retry = false;
+    SecureZeroMemory(p->pw_retry_buf, sizeof p->pw_retry_buf);
+    p->pw_retry_len = 0;
+    p->pw_override_pending = false;
+    SecureZeroMemory(p->pw_override, sizeof p->pw_override);
     pane_drain_events(p);
     if (p->local_term) local_return(p, "已断开连接。");
     pane_invalidate(p);
@@ -935,6 +1096,9 @@ void pane_connect(Pane *p, const Profile *profile) {
         p->session = NULL;
     }
     pane_drain_events(p);
+    p->pw_retry = false;
+    SecureZeroMemory(p->pw_retry_buf, sizeof p->pw_retry_buf);
+    p->pw_retry_len = 0;
     local_reset_line(p);
     p->local_hist_pos = -1;
     p->profile = prof;
@@ -960,11 +1124,16 @@ void pane_connect(Pane *p, const Profile *profile) {
     if (p->tab) App_SetPaneTitle(p, "");
     p->session = session_create(&prof, g_app.cfg, p->hwnd);
     if (p->session) {
+        if (p->pw_override_pending) session_set_password_override(p->session, p->pw_override);
+        p->pw_override_pending = false;
+        SecureZeroMemory(p->pw_override, sizeof p->pw_override);
         Term *st = session_term(p->session);
         if (st) term_apply_theme_of(st, pane_theme(p));
         if (p->cols >= 2 && p->rows >= 2) session_resize(p->session, p->cols, p->rows);
         session_start(p->session);
     } else {
+        p->pw_override_pending = false;
+        SecureZeroMemory(p->pw_override, sizeof p->pw_override);
         p->state = SS_FAILED;
         str_copy(p->state_text, sizeof p->state_text, "无法创建 SSH 会话");
         if (p->local_term) local_return(p, "无法创建 SSH 会话。");
@@ -1422,14 +1591,20 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
                 p->mouse_report_down = false;
                 p->mouse_report_right = false;
                 if (p->local_term && prev != SS_DISCONNECTED && prev != SS_FAILED && prev != SS_IDLE) {
-                    char msg[1200];
-                    if (ev->state == SS_FAILED) {
-                        _snprintf(msg, sizeof msg, "连接失败: %s", ev->text[0] ? ev->text : "未知错误");
+                    bool pw_failed = ev->state == SS_FAILED && p->profile.auth_method == PLEX_AUTH_PASSWORD && p->session &&
+                                     session_password_auth_failed(p->session);
+                    if (pw_failed) {
+                        local_password_begin(p);
                     } else {
-                        _snprintf(msg, sizeof msg, "%s", ev->text[0] ? ev->text : "已断开连接");
+                        char msg[1200];
+                        if (ev->state == SS_FAILED) {
+                            _snprintf(msg, sizeof msg, "连接失败: %s", ev->text[0] ? ev->text : "未知错误");
+                        } else {
+                            _snprintf(msg, sizeof msg, "%s", ev->text[0] ? ev->text : "已断开连接");
+                        }
+                        msg[sizeof(msg) - 1] = 0;
+                        local_return(p, msg);
                     }
-                    msg[sizeof(msg) - 1] = 0;
-                    local_return(p, msg);
                 }
             }
             App_RefreshChrome();

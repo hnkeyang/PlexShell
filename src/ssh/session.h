@@ -72,5 +72,7 @@ void session_ack_update(Session *s);
 
 bool session_prompt_get(Session *s, SessionPrompt *out);
 void session_prompt_answer(Session *s, bool ok, bool trust, const char *answer);
+void session_set_password_override(Session *s, const char *pw);
+bool session_password_auth_failed(Session *s);
 
 #endif

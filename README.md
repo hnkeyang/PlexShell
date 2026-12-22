@@ -116,6 +116,8 @@ cmake --build build
 
 本地 Shell 支持 `Backspace`/`Delete`、左右方向键、`Home`/`End` 行内编辑，上下方向键浏览历史命令，`Ctrl+C` 取消当前行，`Ctrl+L` 清屏，以及标准粘贴快捷键。
 
+密码认证失败时（无论是通过 `ssh` 命令连接，还是打开已保存会话），窗格不会直接结束，而是在本地 Shell 中显示类似 Linux `ssh` 的重试提示：`Permission denied, please try again.` 与 `user@host's password:`；输入密码时不回显，回车后使用该密码重新连接，再次失败会重新提示；按 `Ctrl+C` 或 `Esc` 取消并回到普通本地 Shell 提示符。
+
 ### 快捷键
 
 | 快捷键 | 功能 |
