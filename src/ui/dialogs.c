@@ -1,5 +1,6 @@
 #include "ui/app.h"
 #include "core/config.h"
+#include "core/logger.h"
 #include "core/util.h"
 #include "ui/resource.h"
 
@@ -319,15 +320,13 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             session_set_checked(dlg, IDC_REMEMBER_PASS, d->p.remember_passphrase);
 
             session_set_checked(dlg, IDC_LOG_AUTO, d->p.log_auto);
-            HWND lf = session_ctl(dlg, IDC_LOGFMT);
-            SendMessageW(lf, CB_ADDSTRING, 0, (LPARAM)L"文本 (TXT)");
-            SendMessageW(lf, CB_ADDSTRING, 0, (LPARAM)L"网页 (HTML)");
-            SendMessageW(lf, CB_SETCURSEL, (WPARAM)(d->p.log_format == PLEX_LOG_HTML ? 1 : 0), 0);
+            session_set_text(dlg, IDC_LOG_TEMPLATE,
+                             d->p.log_template[0] ? d->p.log_template : PLEX_LOG_DEFAULT_TEMPLATE);
+            session_set_checked(dlg, IDC_LOG_OVERWRITE, d->p.log_overwrite);
+            session_set_checked(dlg, IDC_LOG_PROMPT, d->p.log_prompt_path);
             session_set_checked(dlg, IDC_LOG_TS, d->p.log_timestamps);
-            char eff[600];
-            if (d->p.log_dir[0]) str_copy(eff, sizeof eff, d->p.log_dir);
-            else config_effective_log_dir(g_app.cfg, NULL, eff, sizeof eff);
-            session_set_text(dlg, IDC_LOGDIR, eff);
+            session_set_checked(dlg, IDC_LOG_RAW, d->p.log_raw);
+            EnableWindow(session_ctl(dlg, IDC_LOG_PROMPT), d->p.log_auto ? TRUE : FALSE);
 
             session_update_auth_controls(dlg, am);
 
@@ -376,11 +375,25 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 return TRUE;
             }
             if (id == IDC_BROWSE_LOG && code == BN_CLICKED) {
-                wchar_t path[MAX_PATH];
-                HWND h = session_ctl(dlg, IDC_LOGDIR);
-                path[0] = 0;
-                GetWindowTextW(h, path, MAX_PATH);
-                if (dialogs_browse_folder(dlg, path, MAX_PATH)) SetWindowTextW(h, path);
+                Profile tmp = d->p;
+                char tmpl[256] = "";
+                session_get_text(dlg, IDC_LOG_TEMPLATE, tmpl, sizeof tmpl);
+                trim_inplace(tmpl);
+                if (tmpl[0]) str_copy(tmp.log_template, sizeof tmp.log_template, tmpl);
+                wchar_t defpath[1024];
+                App_LogDefaultPath(&tmp, d->p.name, defpath, 1024);
+                wchar_t chosen[1024];
+                wcscpy(chosen, defpath);
+                if (dialogs_browse_logfile(dlg, chosen, chosen, 1024)) {
+                    char *u = wide_to_utf8(chosen);
+                    session_set_text(dlg, IDC_LOG_TEMPLATE, u);
+                    free(u);
+                }
+                return TRUE;
+            }
+            if (id == IDC_LOG_AUTO && code == BN_CLICKED) {
+                EnableWindow(session_ctl(dlg, IDC_LOG_PROMPT),
+                             session_is_checked(dlg, IDC_LOG_AUTO) ? TRUE : FALSE);
                 return TRUE;
             }
             if (id == IDOK) {
@@ -406,11 +419,15 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 session_get_text(dlg, IDC_KEYFILE, np.key_path, sizeof np.key_path);
                 trim_inplace(np.key_path);
                 np.log_auto = session_is_checked(dlg, IDC_LOG_AUTO) != 0;
-                np.log_format = (int)SendMessageW(session_ctl(dlg, IDC_LOGFMT), CB_GETCURSEL, 0, 0) == 1
-                                    ? PLEX_LOG_HTML : PLEX_LOG_TXT;
+                np.log_overwrite = session_is_checked(dlg, IDC_LOG_OVERWRITE) != 0;
+                np.log_prompt_path = session_is_checked(dlg, IDC_LOG_PROMPT) != 0;
                 np.log_timestamps = session_is_checked(dlg, IDC_LOG_TS) != 0;
-                session_get_text(dlg, IDC_LOGDIR, np.log_dir, sizeof np.log_dir);
-                trim_inplace(np.log_dir);
+                np.log_raw = session_is_checked(dlg, IDC_LOG_RAW) != 0;
+                session_get_text(dlg, IDC_LOG_TEMPLATE, np.log_template, sizeof np.log_template);
+                trim_inplace(np.log_template);
+                if (!np.log_template[0]) str_copy(np.log_template, sizeof np.log_template, PLEX_LOG_DEFAULT_TEMPLATE);
+                np.log_format = logger_format_from_path(np.log_template);
+                np.log_dir[0] = 0;
 
                 {
                     int scount = 0;
@@ -866,6 +883,27 @@ bool dialogs_browse_key(HWND parent, wchar_t *path, size_t cap) {
     if (!GetOpenFileNameW(&ofn)) return false;
     wcsncpy(path, file, cap - 1);
     path[cap - 1] = 0;
+    return true;
+}
+
+bool dialogs_browse_logfile(HWND parent, const wchar_t *initial, wchar_t *out, size_t cap) {
+    wchar_t file[1024];
+    file[0] = 0;
+    if (initial && initial[0]) wcsncpy(file, initial, 1023);
+    file[1023] = 0;
+    OPENFILENAMEW ofn;
+    memset(&ofn, 0, sizeof ofn);
+    ofn.lStructSize = sizeof ofn;
+    ofn.hwndOwner = parent;
+    ofn.lpstrFilter = L"日志文件 (*.log;*.txt)\0*.log;*.txt\0HTML 文件 (*.html;*.htm)\0*.html;*.htm\0所有文件 (*.*)\0*.*\0\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = 1024;
+    ofn.lpstrTitle = L"选择日志文件";
+    ofn.Flags = OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    ofn.lpstrDefExt = L"log";
+    if (!GetSaveFileNameW(&ofn)) return false;
+    wcsncpy(out, file, cap - 1);
+    out[cap - 1] = 0;
     return true;
 }
 

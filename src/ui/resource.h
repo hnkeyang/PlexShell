@@ -72,6 +72,10 @@
 #define IDC_SESS_FONT             325
 #define IDC_SESS_SIZE             326
 #define IDC_SESS_CURSOR           327
+#define IDC_LOG_TEMPLATE          328
+#define IDC_LOG_OVERWRITE         329
+#define IDC_LOG_PROMPT            330
+#define IDC_LOG_RAW               331
 
 /* Quick connect dialog controls */
 #define IDC_Q_HOST                340

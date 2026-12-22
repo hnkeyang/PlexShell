@@ -1,4 +1,5 @@
 #include "ui/app.h"
+#include "core/logger.h"
 #include "core/util.h"
 
 #include <stdio.h>
@@ -788,6 +789,25 @@ void App_ShowAppearanceDialog(void) {
     dialogs_show_appearance(g_app.main);
 }
 
+void App_LogDefaultPath(const Profile *prof, const char *session_name, wchar_t *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    char dir[512];
+    config_effective_log_dir(g_app.cfg, prof, dir, sizeof dir);
+    char tmpl[256];
+    if (prof && prof->log_template[0]) str_copy(tmpl, sizeof tmpl, prof->log_template);
+    else str_copy(tmpl, sizeof tmpl, PLEX_LOG_DEFAULT_TEMPLATE);
+    char exp[300];
+    logger_expand_template(tmpl, session_name && session_name[0] ? session_name : "session", exp, sizeof exp);
+    char full[1024];
+    if (strchr(exp, '\\') || strchr(exp, '/') || strchr(exp, ':')) {
+        str_copy(full, sizeof full, exp);
+    } else {
+        snprintf(full, sizeof full, "%s\\%s", dir, exp);
+    }
+    utf8_to_wide_buf(full, out, cap);
+}
+
 void App_ToggleLog(Pane *p, bool show_errors) {
     if (!p || !p->session) {
         if (show_errors) {
@@ -796,21 +816,53 @@ void App_ToggleLog(Pane *p, bool show_errors) {
         return;
     }
     Session *s = p->session;
-    bool enable = !session_log_active(s);
-    bool now_active = false;
-    char path[1024] = "";
-    char err[512] = "";
-    bool ok = session_log_toggle(s, enable, &now_active, path, sizeof path, err, sizeof err);
-    if (!ok) {
-        if (show_errors && err[0]) {
-            wchar_t *we = utf8_to_wide(err);
-            MessageBoxW(g_app.main, we, L"日志记录", MB_OK | MB_ICONWARNING);
-            free(we);
+    if (!session_log_active(s)) {
+        const Profile *prof = p->has_profile ? &p->profile : NULL;
+        wchar_t defpath[1024];
+        App_LogDefaultPath(prof, prof ? prof->name : "", defpath, 1024);
+        /* Ensure the default logs directory exists so the dialog can start there. */
+        wchar_t dircopy[1024];
+        wcsncpy(dircopy, defpath, 1023);
+        dircopy[1023] = 0;
+        wchar_t *slash = wcsrchr(dircopy, L'\\');
+        if (slash) {
+            *slash = 0;
+            if (dircopy[0]) win_ensure_dir(dircopy);
+        }
+        wchar_t chosen[1024];
+        wcscpy(chosen, defpath);
+        if (!dialogs_browse_logfile(g_app.main, chosen, chosen, 1024)) return;
+        char *upath = wide_to_utf8(chosen);
+        bool now_active = false;
+        char path[1024] = "", err[512] = "";
+        bool ok = session_log_start_path(s, upath ? upath : "", &now_active, path, sizeof path, err, sizeof err);
+        free(upath);
+        if (!ok) {
+            if (show_errors && err[0]) {
+                wchar_t *we = utf8_to_wide(err);
+                MessageBoxW(g_app.main, we, L"日志记录", MB_OK | MB_ICONWARNING);
+                free(we);
+            }
+        } else {
+            p->logging = now_active;
+            if (now_active && path[0]) str_copy(p->log_path, sizeof p->log_path, path);
+            if (!now_active) p->log_path[0] = 0;
         }
     } else {
-        p->logging = now_active;
-        if (now_active && path[0]) str_copy(p->log_path, sizeof p->log_path, path);
-        if (!now_active) p->log_path[0] = 0;
+        bool now_active = false;
+        char path[1024] = "";
+        char err[512] = "";
+        bool ok = session_log_toggle(s, false, &now_active, path, sizeof path, err, sizeof err);
+        if (!ok) {
+            if (show_errors && err[0]) {
+                wchar_t *we = utf8_to_wide(err);
+                MessageBoxW(g_app.main, we, L"日志记录", MB_OK | MB_ICONWARNING);
+                free(we);
+            }
+        } else {
+            p->logging = now_active;
+            if (!now_active) p->log_path[0] = 0;
+        }
     }
     App_RefreshChrome();
 }

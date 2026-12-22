@@ -156,7 +156,7 @@ Config
  ├─ font_family             默认 "Consolas"（同上，全局默认）
  ├─ color_scheme            默认 "classic"（可选 campbell/solarized-dark/one-dark/dracula/solarized-light/light）
  ├─ cursor_style            0=块状 / 1=下划线 / 2=竖线
- ├─ log_dir                 默认 %USERPROFILE%\Documents\PlexShell\Logs
+ ├─ log_dir                 旧字段，默认 [程序目录]\logs（保留兼容）
  └─ last_profile
 
 Profile
@@ -165,7 +165,7 @@ Profile
  ├─ auth_method             0=password, 1=publickey, 2=keyboard-interactive
  ├─ remember_password password_enc（DPAPI+Base64）
  ├─ key_path remember_passphrase passphrase_enc
- ├─ log_auto log_format(0=txt,1=html) log_timestamps log_dir
+ ├─ log_auto log_format(0=txt,1=html) log_timestamps log_dir(旧) log_template log_overwrite log_prompt_path log_raw
  ├─ cols rows               默认 120×32（加载后 cols 限制 20..1000，rows 限制 5..300）
  └─ color_scheme font_family font_size cursor_style   每个会话独立的外观（默认 classic / Consolas / 12 / 0）
 ```
@@ -302,9 +302,9 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 ### 6.6 日志接入
 
-- 自动日志：状态进入 `SS_CONNECTED` 后若 `profile.log_auto`，在 worker 中直接调用 `logger_start`（日志目录由 `config_effective_log_dir` 决定：Profile 指定 > 全局设置 > 默认文档目录），成功投递 `SEV_LOG(1, path)`，失败投递 `SEV_LOG(0, err)` 由 UI 弹窗提示。
-- 手动日志：UI 线程调用 `session_log_toggle`（内部 `logger_start/stop`）；worker 的 `logger_feed` 在未激活时为空操作，因此无需额外同步。
-- `logger_stop` 会刷出剩余行并闭合 HTML 文档。
+- 自动日志：状态进入 `SS_CONNECTED` 后若 `profile.log_auto` 且在 worker 中直接按模板启动（`logger_start_path`，目录由 `config_effective_log_dir` 决定：Profile `log_dir` 指定 > 默认 `[程序目录]\logs`），成功投递 `SEV_LOG(1, path)`，失败投递 `SEV_LOG(0, err)` 由 UI 弹窗提示；若同时勾选“开始记录时，选择一个文件路径”（`log_prompt_path`），worker 不自动启动，UI 收到 `SS_CONNECTED` 后调用 `App_ToggleLog` 弹出保存对话框。
+- 手动日志：未记录时 `App_ToggleLog` 计算默认路径（`App_LogDefaultPath` = 有效日志目录 + 展开模板）并调用 `dialogs_browse_logfile`（`GetSaveFileNameW`）让用户确认或另选目录/文件名，随后 `session_log_start_path` 启动；记录中再次点击直接 `session_log_toggle(false)` 停止。工具栏按钮在记录中显示绿色高亮与红色记录点，菜单项加勾选，状态栏显示“日志: 记录中”。
+- `logger_stop` 会刷出剩余行并闭合 HTML 文档（raw 模式闭合 `<pre>`）。
 
 ---
 
@@ -416,7 +416,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
   - `IDD_PAGE_AUTH`（用户身份验证）：标题“用户身份验证”，分组“登录设置”，包含用户名、认证方式、密码/记住密码、用户密钥/浏览、口令/记住与底部说明文字。
   - `IDD_PAGE_TERM`（终端）：标题“终端”，分组“终端尺寸”，包含初始终端尺寸列/行（`cols` 20–1000、`rows` 5–300，默认 120×32）。
   - `IDD_PAGE_APPEAR`（外观）：标题“外观”，分组“字体和颜色”（配色方案 `IDC_SESS_SCHEME`、字体名 `IDC_SESS_FONT`、字体大小 `IDC_SESS_SIZE`）与“游标”（光标形状 `IDC_SESS_CURSOR`），对应 `Profile` 的 `color_scheme`/`font_family`/`font_size`/`cursor_style`。
-  - `IDD_PAGE_LOG`（日志记录）：标题“日志记录”，分组“日志设置”，包含自动记录、格式（TXT/HTML）、时间戳、日志目录/浏览。
+  - `IDD_PAGE_LOG`（日志记录）：标题“日志记录”，仿 Xshell 分为“日志文件”分组（文件路径模板 `IDC_LOG_TEMPLATE`、浏览 `IDC_BROWSE_LOG`、文件已存在时覆盖 `IDC_LOG_OVERWRITE`、占位符说明 `%n/%Y/%m/%d/%t`）与“日志选项”分组（连接时开始日志记录 `IDC_LOG_AUTO`、开始记录时选择一个文件路径 `IDC_LOG_PROMPT`（仅勾选自动记录时可用）、添加时间戳 `IDC_LOG_TS`、包括终端代码 `IDC_LOG_RAW`）；对应 Profile 的 `log_template`/`log_overwrite`/`log_auto`/`log_prompt_path`/`log_timestamps`/`log_raw`。
 - **文件夹与说明**：新建会话对话框不提供“文件夹”输入框，新建会话的 `folder` 保持为空（由会话管理器按空串分组）；编辑既有会话时保留原 `folder`。`description` 字段随 `sessions.json` 持久化（键 `description`）。
 - 页面内的控件事件（认证方式切换、浏览按钮等）由 `session_page_proc` 转发到主对话框过程处理；主对话框通过 `session_ctl` 跨子页面查找控件 ID。
 - 新建会话时默认名称自动生成为“新建会话”，若已存在则追加序号（“新建会话 2”……），并按名称唯一性校验；新会话的外观默认从 `g_app.cfg` 的全局默认外观复制（其余字段由 `profile_init_defaults` 给出默认值）。
@@ -520,9 +520,9 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 文件 | 路径 | 内容 |
 | --- | --- | --- |
 | `sessions.json` | `%APPDATA%\PlexShell\`（可用 `PLEXSHELL_DATA_DIR` 覆盖整个目录） | `version` + `profiles[]`（含 `password_enc`/`passphrase_enc`，仅在对应 `remember_*` 为真时写入非空值；以及每个会话的外观 `color_scheme`/`font_family`/`font_size`/`cursor_style`） |
-| `settings.json` | 同上 | `version`、`last_profile`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select`、默认外观 `font_size`/`font_family`/`color_scheme`/`cursor_style`、`log_dir` |
+| `settings.json` | 同上 | `version`、`last_profile`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select`、默认外观 `font_size`/`font_family`/`color_scheme`/`cursor_style`、`log_dir`（旧字段，保留兼容） |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts`（可用 `PLEXSHELL_KNOWN_HOSTS` 覆盖） | 每行 `host algo base64key`，非 22 端口 `[host]:port` |
-| 日志文件 | 默认 `%USERPROFILE%\Documents\PlexShell\Logs\`，可被全局 `log_dir` 或 Profile `log_dir` 覆盖 | `{安全化会话名}_{YYYYMMDD}_{HHMMSS}.{txt|html}`；同名冲突追加 `_1`、`_2`… |
+| 日志文件 | 默认 `[程序目录]\logs\` | 文件名默认模板 `%n_%Y-%m-%d_%t.log`（`%n` 会话名称、`%Y` 年、`%m` 月、`%d` 日、`%t` 时间 `HHMMSS`）；模板含路径分隔符/盘符时视为完整路径；扩展名 `.html`/`.htm` 决定 HTML 格式，否则 TXT；`log_overwrite` 为真时覆盖，否则同名自动追加 `_1`、`_2`… |
 
 JSON 读写使用 UTF-8（读取时剥离 BOM），写入采用 `win_atomic_write`（临时文件 + 替换，降低崩溃写坏配置的风险）。
 
@@ -538,6 +538,7 @@ JSON 读写使用 UTF-8（读取时剥离 BOM），写入采用 `win_atomic_writ
 - TXT：逐行刷出；`\r` 回退行缓冲光标，`\n` 输出当前行（行尾 `\n`）；可选时间戳前缀 `[HH:MM:SS]`。
 - HTML：文件头包含 `<meta charset="utf-8">` 与内联样式（黑底、`#d4d4d4`、Consolas/YaHei、`.line` 自动换行）；每行输出 `<div class="line">`，按样式分段 `<span style="color:...;background:...;font-weight:...">`，时间戳用 `<span class="ts">`；停止时刷出剩余行并写出 `</body></html>`。
 - 文件名清洗：会话名中的非法字符替换为 `_`，空名使用 `session`。
+- 模板与显式路径：`logger_expand_template` 展开 `%n/%Y/%m/%d/%t/%%`；`logger_start_path` 按显式路径创建（自动建目录，`overwrite` 决定覆盖或追加序号），`logger_format_from_path` 按扩展名决定 TXT/HTML；`include_raw` 为真时原样写入终端字节流（“包括终端代码”），HTML 包裹在 `<pre>` 中，可选时间戳仍按行首添加；旧 `logger_start` 保留供测试与兼容使用。
 
 ---
 

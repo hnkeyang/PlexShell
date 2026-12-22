@@ -30,6 +30,10 @@ struct Session {
     bool log_timestamps;
     bool log_auto;
     char log_dir[512];
+    char log_template[256];
+    bool log_overwrite;
+    bool log_prompt_path;
+    bool log_raw;
 
     volatile LONG state;
     volatile LONG connected;
@@ -196,6 +200,10 @@ Session *session_create(const Profile *profile, const Config *cfg, HWND notify) 
     s->log_format = profile->log_format;
     s->log_timestamps = profile->log_timestamps;
     s->log_auto = profile->log_auto;
+    str_copy(s->log_template, sizeof s->log_template, profile->log_template);
+    s->log_overwrite = profile->log_overwrite;
+    s->log_prompt_path = profile->log_prompt_path;
+    s->log_raw = profile->log_raw;
     if (cfg) config_effective_log_dir(cfg, profile, s->log_dir, sizeof s->log_dir);
     else config_default_log_dir(s->log_dir, sizeof s->log_dir);
 
@@ -326,6 +334,33 @@ void session_ack_update(Session *s) {
     if (s) InterlockedExchange(&s->update_pending, 0);
 }
 
+static void build_log_path(const char *dir, const char *tmpl, const char *session_name, char *out, size_t cap) {
+    char exp[300];
+    logger_expand_template(tmpl, session_name, exp, sizeof exp);
+    if (strchr(exp, '\\') || strchr(exp, '/') || strchr(exp, ':')) {
+        str_copy(out, cap, exp);
+    } else if (dir && dir[0]) {
+        snprintf(out, cap, "%s\\%s", dir, exp);
+    } else {
+        str_copy(out, cap, exp);
+    }
+}
+
+bool session_log_start_path(Session *s, const char *path, bool *now_active, char *out, size_t out_cap,
+                            char *err, size_t err_cap) {
+    if (!s) return false;
+    if (err && err_cap) err[0] = 0;
+    if (out && out_cap) out[0] = 0;
+    if (!session_connected(s)) {
+        str_copy(err, err_cap, "会话未连接，无法开始记录日志");
+        return false;
+    }
+    bool ok = logger_start_path(s->logger, path, s->profile.name, s->profile.host, s->log_overwrite,
+                                s->log_timestamps, s->log_raw, out, out_cap, err, err_cap);
+    if (now_active) *now_active = logger_active(s->logger);
+    return ok;
+}
+
 bool session_log_toggle(Session *s, bool enable, bool *now_active, char *path, size_t path_cap, char *err,
                         size_t err_cap) {
     if (!s) return false;
@@ -336,8 +371,10 @@ bool session_log_toggle(Session *s, bool enable, bool *now_active, char *path, s
             str_copy(err, err_cap, "会话未连接，无法开始记录日志");
             return false;
         }
-        bool ok = logger_start(s->logger, s->log_dir, s->profile.name, s->profile.host, s->log_format,
-                               s->log_timestamps, path, path_cap, err, err_cap);
+        char full[1024];
+        build_log_path(s->log_dir, s->log_template, s->profile.name, full, sizeof full);
+        bool ok = logger_start_path(s->logger, full, s->profile.name, s->profile.host, s->log_overwrite,
+                                    s->log_timestamps, s->log_raw, path, path_cap, err, err_cap);
         if (now_active) *now_active = logger_active(s->logger);
         return ok;
     }
@@ -820,10 +857,12 @@ static unsigned __stdcall worker_main(void *arg) {
     InterlockedExchange(&s->connected, 1);
     set_state(s, SS_CONNECTED, NULL);
 
-    if (s->log_auto) {
+    if (s->log_auto && !s->log_prompt_path) {
         char path[1024] = "", lerr[256] = "";
-        if (logger_start(s->logger, s->log_dir, s->profile.name, s->profile.host, s->log_format, s->log_timestamps,
-                         path, sizeof path, lerr, sizeof lerr)) {
+        char full[1024];
+        build_log_path(s->log_dir, s->log_template, s->profile.name, full, sizeof full);
+        if (logger_start_path(s->logger, full, s->profile.name, s->profile.host, s->log_overwrite,
+                             s->log_timestamps, s->log_raw, path, sizeof path, lerr, sizeof lerr)) {
             post_event(s, SEV_LOG, 1, 0, path);
         } else {
             post_event(s, SEV_LOG, 0, 0, lerr);

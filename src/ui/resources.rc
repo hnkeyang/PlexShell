@@ -86,14 +86,17 @@ STYLE WS_CHILD | WS_CLIPSIBLINGS | DS_CONTROL
 FONT 9, "Microsoft YaHei UI"
 BEGIN
     LTEXT           "日志记录", -1, 2, 0, 120, 10
-    GROUPBOX        "日志设置", -1, 0, 14, 202, 98
-    CONTROL         "连接后自动记录日志", IDC_LOG_AUTO, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 10, 27, 110, 10
-    LTEXT           "格式:", -1, 10, 45, 28, 9
-    COMBOBOX        IDC_LOGFMT, 64, 42, 110, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    CONTROL         "日志包含时间戳", IDC_LOG_TS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 10, 63, 110, 10
-    LTEXT           "日志目录:", -1, 10, 80, 44, 9
-    EDITTEXT        IDC_LOGDIR, 64, 77, 96, 12, ES_AUTOHSCROLL
-    PUSHBUTTON      "浏览...", IDC_BROWSE_LOG, 164, 76, 30, 14
+    GROUPBOX        "日志文件", -1, 0, 12, 202, 58
+    LTEXT           "文件路径(F):", -1, 8, 26, 46, 9
+    EDITTEXT        IDC_LOG_TEMPLATE, 56, 23, 114, 12, ES_AUTOHSCROLL
+    PUSHBUTTON      "...", IDC_BROWSE_LOG, 173, 22, 23, 14
+    CONTROL         "文件已存在时覆盖(O)", IDC_LOG_OVERWRITE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 56, 40, 110, 10
+    LTEXT           "%n: 会话名称, %Y: 年, %m: 月, %d: 日, %t: 时间", -1, 8, 55, 190, 9
+    GROUPBOX        "日志选项", -1, 0, 74, 202, 56
+    CONTROL         "连接时开始日志记录(C)", IDC_LOG_AUTO, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 86, 120, 10
+    CONTROL         "开始记录时，选择一个文件路径(P)", IDC_LOG_PROMPT, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 18, 97, 160, 10
+    CONTROL         "添加时间戳在每一行的开始(A)", IDC_LOG_TS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 108, 160, 10
+    CONTROL         "包括终端代码(I)", IDC_LOG_RAW, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 119, 120, 10
 END
 
 IDD_PAGE_APPEAR DIALOGEX 0, 0, 202, 130

@@ -10,6 +10,7 @@
 #define PLEX_AUTH_KBDINT 2
 #define PLEX_LOG_TXT 0
 #define PLEX_LOG_HTML 1
+#define PLEX_LOG_DEFAULT_TEMPLATE "%n_%Y-%m-%d_%t.log"
 
 typedef struct {
     char id[PLEX_PROFILE_ID_LEN];
@@ -29,6 +30,10 @@ typedef struct {
     int log_format;
     bool log_timestamps;
     char log_dir[512];
+    char log_template[256];
+    bool log_overwrite;
+    bool log_prompt_path;
+    bool log_raw;
     int cols;
     int rows;
     /* Per-session appearance. */

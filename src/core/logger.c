@@ -39,6 +39,8 @@ struct Logger {
     char path[1024];
     int format;
     bool timestamps;
+    bool raw;
+    bool raw_line_start;
     bool active;
 
     LogCell *cells;
@@ -77,6 +79,57 @@ static void sanitize_name(const char *in, char *out, size_t cap) {
     while (j > 0 && (out[j - 1] == ' ' || out[j - 1] == '.')) j--;
     out[j] = 0;
     if (j == 0) snprintf(out, cap, "session");
+}
+
+void logger_expand_template(const char *tmpl, const char *session_name, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    if (!tmpl || !tmpl[0]) tmpl = PLEX_LOG_DEFAULT_TEMPLATE;
+    char safe[160];
+    sanitize_name(session_name ? session_name : "", safe, sizeof safe);
+    char year[16], month[8], day[8], tim[16];
+    format_time_str(year, sizeof year, "%Y");
+    format_time_str(month, sizeof month, "%m");
+    format_time_str(day, sizeof day, "%d");
+    format_time_str(tim, sizeof tim, "%H%M%S");
+    size_t j = 0;
+    for (size_t i = 0; tmpl[i] && j + 1 < cap;) {
+        if (tmpl[i] == '%') {
+            char c = tmpl[i + 1];
+            const char *rep = NULL;
+            if (c == 'n') rep = safe;
+            else if (c == 'Y') rep = year;
+            else if (c == 'm') rep = month;
+            else if (c == 'd') rep = day;
+            else if (c == 't') rep = tim;
+            if (rep) {
+                for (size_t k = 0; rep[k] && j + 1 < cap; k++) out[j++] = rep[k];
+                i += 2;
+                continue;
+            }
+            if (c == '%') {
+                out[j++] = '%';
+                i += 2;
+                continue;
+            }
+            out[j++] = tmpl[i++];
+            continue;
+        }
+        out[j++] = tmpl[i++];
+    }
+    out[j] = 0;
+    if (j == 0) str_copy(out, cap, "session.log");
+}
+
+int logger_format_from_path(const char *path) {
+    if (!path) return PLEX_LOG_TXT;
+    const char *slash = strrchr(path, '\\');
+    const char *slash2 = strrchr(path, '/');
+    if (slash2 && (!slash || slash2 > slash)) slash = slash2;
+    const char *base = slash ? slash + 1 : path;
+    const char *dot = strrchr(base, '.');
+    if (dot && (str_ieq(dot, ".html") || str_ieq(dot, ".htm"))) return PLEX_LOG_HTML;
+    return PLEX_LOG_TXT;
 }
 
 Logger *logger_create(void) {
@@ -142,6 +195,26 @@ static bool open_unique_file(Logger *l, const char *dir, const char *session, in
     return false;
 }
 
+static void logger_begin_locked(Logger *l, int format, bool timestamps, bool raw, const char *session_name,
+                                const char *host) {
+    l->format = format;
+    l->timestamps = timestamps;
+    l->raw = raw;
+    l->raw_line_start = true;
+    l->len = 0;
+    l->cursor = 0;
+    l->state = P_NORMAL;
+    l->csi_len = 0;
+    l->u8_have = 0;
+    l->u8_need = 0;
+    sgr_reset(&l->sgr);
+    if (format == PLEX_LOG_HTML) {
+        write_html_header(l, session_name ? session_name : "", host ? host : "");
+        if (raw) fputs("<pre style=\"white-space:pre-wrap;margin:0;\">\n", l->fp);
+    }
+    l->active = true;
+}
+
 bool logger_start(Logger *l, const char *log_dir, const char *session_name, const char *host,
                   int format, bool timestamps, char *path_out, size_t path_cap, char *err, size_t err_cap) {
     EnterCriticalSection(&l->cs);
@@ -157,17 +230,109 @@ bool logger_start(Logger *l, const char *log_dir, const char *session_name, cons
         LeaveCriticalSection(&l->cs);
         return false;
     }
-    l->format = format;
-    l->timestamps = timestamps;
-    l->len = 0;
-    l->cursor = 0;
-    l->state = P_NORMAL;
-    l->csi_len = 0;
-    l->u8_have = 0;
-    l->u8_need = 0;
-    sgr_reset(&l->sgr);
-    if (format == PLEX_LOG_HTML) write_html_header(l, session_name ? session_name : "", host ? host : "");
-    l->active = true;
+    logger_begin_locked(l, format, timestamps, false, session_name, host);
+    if (path_out) str_copy(path_out, path_cap, l->path);
+    fflush(l->fp);
+    LeaveCriticalSection(&l->cs);
+    return true;
+}
+
+static bool open_explicit_file(char *path, size_t path_cap, bool overwrite, char *err, size_t err_cap) {
+    char dir[1024];
+    dir[0] = 0;
+    const char *bs = strrchr(path, '\\');
+    const char *fs = strrchr(path, '/');
+    const char *slash = bs;
+    if (fs && (!slash || fs > slash)) slash = fs;
+    if (slash && slash > path) {
+        size_t n = (size_t)(slash - path);
+        if (n >= sizeof dir) n = sizeof dir - 1;
+        memcpy(dir, path, n);
+        dir[n] = 0;
+        wchar_t wdir[MAX_PATH];
+        utf8_to_wide_buf(dir, wdir, MAX_PATH);
+        if (!win_ensure_dir(wdir)) {
+            str_copy(err, err_cap, "无法创建日志目录");
+            return false;
+        }
+    }
+    if (overwrite) {
+        wchar_t wpath[MAX_PATH];
+        utf8_to_wide_buf(path, wpath, MAX_PATH);
+        FILE *fp = _wfopen(wpath, L"wb");
+        if (!fp) {
+            str_copy(err, err_cap, "无法创建日志文件");
+            return false;
+        }
+        /* Store the resulting file handle through a static-free trick below. */
+        fclose(fp);
+        return true;
+    }
+    const char *base = slash ? slash + 1 : path;
+    const char *dot = strrchr(base, '.');
+    size_t stem_len = dot ? (size_t)(dot - path) : strlen(path);
+    for (int attempt = 0; attempt < 100; attempt++) {
+        char cand[1024];
+        if (attempt == 0) {
+            str_copy(cand, sizeof cand, path);
+        } else if (dot) {
+            snprintf(cand, sizeof cand, "%.*s_%d%s", (int)stem_len, path, attempt, dot);
+        } else {
+            snprintf(cand, sizeof cand, "%s_%d", path, attempt);
+        }
+        wchar_t wpath[MAX_PATH];
+        utf8_to_wide_buf(cand, wpath, MAX_PATH);
+        HANDLE h = CreateFileW(wpath, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+            FILE *fp = _wfopen(wpath, L"wb");
+            if (!fp) {
+                DeleteFileW(wpath);
+                str_copy(err, err_cap, "无法写入日志文件");
+                return false;
+            }
+            fclose(fp);
+            str_copy(path, path_cap, cand);
+            return true;
+        }
+        if (GetLastError() != ERROR_FILE_EXISTS) {
+            str_copy(err, err_cap, "无法创建日志文件");
+            return false;
+        }
+    }
+    str_copy(err, err_cap, "无法创建唯一的日志文件名");
+    return false;
+}
+
+bool logger_start_path(Logger *l, const char *path, const char *session_name, const char *host,
+                       bool overwrite, bool timestamps, bool include_raw, char *path_out, size_t path_cap,
+                       char *err, size_t err_cap) {
+    if (!l || !path || !path[0]) return false;
+    EnterCriticalSection(&l->cs);
+    if (l->active) {
+        if (path_out) str_copy(path_out, path_cap, l->path);
+        LeaveCriticalSection(&l->cs);
+        return true;
+    }
+    if (err && err_cap) err[0] = 0;
+    l->fp = NULL;
+    char full[1024];
+    str_copy(full, sizeof full, path);
+    if (!open_explicit_file(full, sizeof full, overwrite, err, err_cap)) {
+        LeaveCriticalSection(&l->cs);
+        return false;
+    }
+    wchar_t wpath[MAX_PATH];
+    utf8_to_wide_buf(full, wpath, MAX_PATH);
+    l->fp = _wfopen(wpath, L"wb");
+    if (!l->fp) {
+        str_copy(err, err_cap, "无法写入日志文件");
+        LeaveCriticalSection(&l->cs);
+        return false;
+    }
+    str_copy(l->path, sizeof l->path, full);
+    int format = logger_format_from_path(l->path);
+    logger_begin_locked(l, format, timestamps, include_raw, session_name, host);
     if (path_out) str_copy(path_out, path_cap, l->path);
     fflush(l->fp);
     LeaveCriticalSection(&l->cs);
@@ -283,12 +448,14 @@ void logger_stop(Logger *l) {
     }
     if (l->len > 0) flush_line(l, false);
     if (l->format == PLEX_LOG_HTML) {
+        if (l->raw) fputs("</pre>\n", l->fp);
         fputs("</body></html>\n", l->fp);
     }
     fflush(l->fp);
     fclose(l->fp);
     l->fp = NULL;
     l->active = false;
+    l->raw = false;
     l->len = 0;
     l->cursor = 0;
     LeaveCriticalSection(&l->cs);
@@ -496,10 +663,50 @@ static void put_utf8_byte(Logger *l, unsigned char b) {
     }
 }
 
+static void raw_feed_locked(Logger *l, const char *data, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        unsigned char b = (unsigned char)data[i];
+        if (b == 0) continue;
+        if (l->raw_line_start && b != '\n' && b != '\r') {
+            if (l->timestamps) {
+                char ts[32], body[48];
+                format_time_str(ts, sizeof ts, "%H:%M:%S");
+                snprintf(body, sizeof body, "[%s] ", ts);
+                if (l->format == PLEX_LOG_HTML) {
+                    fputs("<span class=\"ts\">", l->fp);
+                    html_escape(l->fp, body, strlen(body));
+                    fputs("</span>", l->fp);
+                } else {
+                    fputs(body, l->fp);
+                }
+            }
+            l->raw_line_start = false;
+        }
+        if (l->format == PLEX_LOG_HTML) {
+            if (b != '\r') {
+                char c = (char)b;
+                html_escape(l->fp, &c, 1);
+            }
+        } else {
+            fputc((int)b, l->fp);
+        }
+        if (b == '\n') {
+            l->raw_line_start = true;
+            if (l->format == PLEX_LOG_TXT) fflush(l->fp);
+        }
+    }
+    if (l->format == PLEX_LOG_HTML) fflush(l->fp);
+}
+
 void logger_feed(Logger *l, const char *data, size_t len) {
     if (!l || !data || !len) return;
     EnterCriticalSection(&l->cs);
     if (!l->fp) {
+        LeaveCriticalSection(&l->cs);
+        return;
+    }
+    if (l->raw) {
+        raw_feed_locked(l, data, len);
         LeaveCriticalSection(&l->cs);
         return;
     }

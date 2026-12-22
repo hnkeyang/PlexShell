@@ -168,7 +168,7 @@ static void tb_fill(HDC dc, int x, int y, int w, int h, COLORREF c) {
     DeleteObject(b);
 }
 
-static void draw_tool_icon(HDC dc, int id, int x, int y, bool disabled) {
+static void draw_tool_icon(HDC dc, int id, int x, int y, bool disabled, bool active) {
     COLORREF blue = disabled ? RGB(170, 170, 170) : RGB(58, 110, 165);
     COLORREF lblue = disabled ? RGB(205, 205, 205) : RGB(176, 205, 235);
     COLORREF green = disabled ? RGB(170, 170, 170) : RGB(40, 160, 80);
@@ -236,14 +236,17 @@ static void draw_tool_icon(HDC dc, int id, int x, int y, bool disabled) {
             tb_fill(dc, x + 7, y + 13, 10, 1, blue);
             tb_fill(dc, x + 7, y + 16, 7, 1, blue);
             break;
-        case IDM_TOOLS_LOG:
-            frame_col(dc, x + 4, y + 2, 15, 20, blue, 1);
-            tb_fill(dc, x + 5, y + 3, 13, 18, white);
-            tb_fill(dc, x + 7, y + 7, 9, 1, blue);
-            tb_fill(dc, x + 7, y + 10, 9, 1, blue);
-            tb_fill(dc, x + 7, y + 13, 9, 1, blue);
-            tb_fill(dc, x + 7, y + 16, 6, 1, blue);
+        case IDM_TOOLS_LOG: {
+            COLORREF lc = active ? RGB(30, 150, 70) : blue;
+            frame_col(dc, x + 4, y + 2, 15, 20, lc, 1);
+            tb_fill(dc, x + 5, y + 3, 13, 18, active ? RGB(235, 248, 238) : white);
+            tb_fill(dc, x + 7, y + 7, 9, 1, lc);
+            tb_fill(dc, x + 7, y + 10, 9, 1, lc);
+            tb_fill(dc, x + 7, y + 13, 9, 1, lc);
+            tb_fill(dc, x + 7, y + 16, 6, 1, lc);
+            if (active && !disabled) tb_fill(dc, x + 15, y + 2, 5, 5, red);
             break;
+        }
         case IDM_TOOLS_DISCONNECT:
             line_col(dc, x + 5, y + 5, x + 19, y + 19, red, 3);
             line_col(dc, x + 19, y + 5, x + 5, y + 19, red, 3);
@@ -255,9 +258,9 @@ static void draw_tool_icon(HDC dc, int id, int x, int y, bool disabled) {
     (void)id;
 }
 
-static void draw_tool_icon_scaled(HDC dc, int id, int x, int y, int size, bool disabled, COLORREF bg) {
+static void draw_tool_icon_scaled(HDC dc, int id, int x, int y, int size, bool disabled, bool active, COLORREF bg) {
     if (size >= 24) {
-        draw_tool_icon(dc, id, x, y, disabled);
+        draw_tool_icon(dc, id, x, y, disabled, active);
         return;
     }
     HDC mem = CreateCompatibleDC(dc);
@@ -267,7 +270,7 @@ static void draw_tool_icon_scaled(HDC dc, int id, int x, int y, int size, bool d
     RECT r = {0, 0, 24, 24};
     FillRect(mem, &r, br);
     DeleteObject(br);
-    draw_tool_icon(mem, id, 0, 0, disabled);
+    draw_tool_icon(mem, id, 0, 0, disabled, active);
     int oldMode = SetStretchBltMode(dc, HALFTONE);
     POINT oldOrg;
     SetBrushOrgEx(dc, 0, 0, &oldOrg);
@@ -312,19 +315,26 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 bool en = toolbar_enabled(g_tb_items[i].id);
                 bool checked = false;
                 if (g_tb_items[i].id == IDM_VIEW_PANEL) checked = g_app.show_panel;
+                Pane *ap = App_ActivePane();
+                bool log_active = g_tb_items[i].id == IDM_TOOLS_LOG && ap && ap->logging && session_log_active(ap->session);
+                if (log_active) checked = true;
                 COLORREF icon_bg = CLR_TOOLBAR_BG;
                 if (g_tb_hover == i && en) {
                     icon_bg = en ? CLR_HOVER_BG : CLR_TOOLBAR_BG;
                     fill_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, icon_bg);
-                    frame_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, CLR_HOVER_BORDER, 1);
+                    frame_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                              log_active ? RGB(90, 170, 110) : CLR_HOVER_BORDER, 1);
                 } else if (checked) {
-                    icon_bg = RGB(226, 236, 248);
+                    icon_bg = log_active ? RGB(223, 242, 228) : RGB(226, 236, 248);
                     fill_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, icon_bg);
-                    frame_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, RGB(180, 200, 225), 1);
+                    frame_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                              log_active ? RGB(110, 185, 130) : RGB(180, 200, 225), 1);
                 }
-                draw_tool_icon_scaled(dc, g_tb_items[i].id, r.left + 5, r.top + (r.bottom - r.top - isz) / 2, isz, !en, icon_bg);
+                draw_tool_icon_scaled(dc, g_tb_items[i].id, r.left + 5, r.top + (r.bottom - r.top - isz) / 2, isz,
+                                      !en, log_active, icon_bg);
                 RECT tr = {r.left + 5 + isz + 4, r.top, r.right - 5, r.bottom};
-                draw_text_rect(dc, g_tb_items[i].label, tr, en ? CLR_TEXT : CLR_TEXT_DIS,
+                draw_text_rect(dc, g_tb_items[i].label, tr,
+                               !en ? CLR_TEXT_DIS : (log_active ? RGB(25, 110, 55) : CLR_TEXT),
                                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS, false);
             }
             end_buffer(hwnd, &ps, dc, bmp, old, w, h);
@@ -1737,9 +1747,15 @@ void chrome_layout(App *app) {
 }
 
 void chrome_update_menu_checks(App *app) {
-    if (!app->menu_view) return;
-    CheckMenuItem(app->menu_view, IDM_VIEW_PANEL, MF_BYCOMMAND | (app->show_panel ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(app->menu_view, IDM_VIEW_TOOLBAR, MF_BYCOMMAND | (app->show_toolbar ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(app->menu_view, IDM_VIEW_TABBAR, MF_BYCOMMAND | (app->show_tabbar ? MF_CHECKED : MF_UNCHECKED));
-    CheckMenuItem(app->menu_view, IDM_VIEW_STATUSBAR, MF_BYCOMMAND | (app->show_statusbar ? MF_CHECKED : MF_UNCHECKED));
+    if (app->menu_view) {
+        CheckMenuItem(app->menu_view, IDM_VIEW_PANEL, MF_BYCOMMAND | (app->show_panel ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(app->menu_view, IDM_VIEW_TOOLBAR, MF_BYCOMMAND | (app->show_toolbar ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(app->menu_view, IDM_VIEW_TABBAR, MF_BYCOMMAND | (app->show_tabbar ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(app->menu_view, IDM_VIEW_STATUSBAR, MF_BYCOMMAND | (app->show_statusbar ? MF_CHECKED : MF_UNCHECKED));
+    }
+    if (app->menu_tools) {
+        Pane *p = App_ActivePane();
+        bool la = p && p->logging && session_log_active(p->session);
+        CheckMenuItem(app->menu_tools, IDM_TOOLS_LOG, MF_BYCOMMAND | (la ? MF_CHECKED : MF_UNCHECKED));
+    }
 }

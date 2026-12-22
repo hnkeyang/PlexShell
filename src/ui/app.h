@@ -169,6 +169,7 @@ void App_SetPaneTitle(Pane *p, const char *utf8);
 void App_ShowSessionDialog(int profile_index);
 void App_ShowQuickConnectDialog(void);
 void App_ToggleLog(Pane *p, bool show_errors);
+void App_LogDefaultPath(const Profile *prof, const char *session_name, wchar_t *out, size_t cap);
 void App_DisconnectPane(Pane *p);
 void App_ReconnectPane(Pane *p);
 void App_SaveConfig(void);
@@ -245,6 +246,7 @@ void dialogs_show_quick(HWND parent);
 void dialogs_show_appearance(HWND parent);
 bool dialogs_ask_prompt(HWND parent, const wchar_t *title, const wchar_t *text, bool echo, wchar_t *out, size_t cap);
 bool dialogs_browse_key(HWND parent, wchar_t *path, size_t cap);
+bool dialogs_browse_logfile(HWND parent, const wchar_t *initial, wchar_t *out, size_t cap);
 bool dialogs_browse_folder(HWND parent, wchar_t *path, size_t cap);
 
 #endif

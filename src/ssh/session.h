@@ -66,6 +66,8 @@ bool session_connected(Session *s);
 
 bool session_log_toggle(Session *s, bool enable, bool *now_active, char *path, size_t path_cap,
                         char *err, size_t err_cap);
+bool session_log_start_path(Session *s, const char *path, bool *now_active, char *out, size_t out_cap,
+                            char *err, size_t err_cap);
 bool session_log_active(Session *s);
 void session_log_path(Session *s, char *out, size_t cap);
 void session_ack_update(Session *s);

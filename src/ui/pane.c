@@ -1588,6 +1588,10 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
             if (ev->state == SS_CONNECTED && prev != SS_CONNECTED) {
                 p->scroll_offset = 0;
                 pane_invalidate(p);
+                if (p->has_profile && p->profile.log_auto && p->profile.log_prompt_path && p->session &&
+                    !session_log_active(p->session)) {
+                    App_ToggleLog(p, true);
+                }
             }
             if (ev->state == SS_DISCONNECTED || ev->state == SS_FAILED) {
                 p->logging = p->session && session_log_active(p->session);

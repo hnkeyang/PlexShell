@@ -161,10 +161,17 @@ bool profile_get_passphrase(const Profile *p, char *out, size_t cap) {
 }
 
 void config_default_log_dir(char *out, size_t cap) {
-    wchar_t *docs = win_get_documents_dir();
+    wchar_t exe[MAX_PATH];
+    DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) {
+        exe[0] = 0;
+    } else {
+        wchar_t *slash = wcsrchr(exe, L'\\');
+        if (!slash) slash = wcsrchr(exe, L'/');
+        if (slash) *slash = 0;
+    }
     wchar_t wpath[MAX_PATH];
-    _snwprintf(wpath, MAX_PATH, L"%ls\\PlexShell\\Logs", docs ? docs : L".");
-    free(docs);
+    _snwprintf(wpath, MAX_PATH, L"%ls\\logs", exe[0] ? exe : L".");
     wpath[MAX_PATH - 1] = 0;
     char *u = wide_to_utf8(wpath);
     str_copy(out, cap, u);
@@ -172,10 +179,9 @@ void config_default_log_dir(char *out, size_t cap) {
 }
 
 void config_effective_log_dir(const Config *cfg, const Profile *p, char *out, size_t cap) {
+    (void)cfg;
     if (p && p->log_dir[0]) {
         str_copy(out, cap, p->log_dir);
-    } else if (cfg && cfg->log_dir[0]) {
-        str_copy(out, cap, cfg->log_dir);
     } else {
         config_default_log_dir(out, cap);
     }
@@ -186,6 +192,10 @@ void profile_init_defaults(Profile *p) {
     p->port = 22;
     p->auth_method = PLEX_AUTH_PASSWORD;
     p->log_format = PLEX_LOG_TXT;
+    str_copy(p->log_template, sizeof p->log_template, PLEX_LOG_DEFAULT_TEMPLATE);
+    p->log_overwrite = true;
+    p->log_prompt_path = false;
+    p->log_raw = false;
     p->cols = 120;
     p->rows = 32;
     str_copy(p->color_scheme, sizeof p->color_scheme, "classic");
@@ -291,6 +301,11 @@ static void parse_profile(const cJSON *pj, Profile *p) {
     p->log_format = str_ieq(lf, "html") ? PLEX_LOG_HTML : PLEX_LOG_TXT;
     p->log_timestamps = jbool(pj, "log_timestamps", false);
     jstr(pj, "log_dir", p->log_dir, sizeof p->log_dir);
+    jstr(pj, "log_template", p->log_template, sizeof p->log_template);
+    if (!p->log_template[0]) str_copy(p->log_template, sizeof p->log_template, PLEX_LOG_DEFAULT_TEMPLATE);
+    p->log_overwrite = jbool(pj, "log_overwrite", true);
+    p->log_prompt_path = jbool(pj, "log_prompt_path", false);
+    p->log_raw = jbool(pj, "log_raw", false);
     p->cols = jint(pj, "cols", 120);
     p->rows = jint(pj, "rows", 32);
     if (p->cols < 20 || p->cols > 1000) p->cols = 120;
@@ -392,6 +407,10 @@ static cJSON *profile_to_json(const Profile *p) {
     cJSON_AddStringToObject(o, "log_format", p->log_format == PLEX_LOG_HTML ? "html" : "txt");
     cJSON_AddBoolToObject(o, "log_timestamps", p->log_timestamps);
     cJSON_AddStringToObject(o, "log_dir", p->log_dir);
+    cJSON_AddStringToObject(o, "log_template", p->log_template[0] ? p->log_template : PLEX_LOG_DEFAULT_TEMPLATE);
+    cJSON_AddBoolToObject(o, "log_overwrite", p->log_overwrite);
+    cJSON_AddBoolToObject(o, "log_prompt_path", p->log_prompt_path);
+    cJSON_AddBoolToObject(o, "log_raw", p->log_raw);
     cJSON_AddNumberToObject(o, "cols", p->cols);
     cJSON_AddNumberToObject(o, "rows", p->rows);
     cJSON_AddStringToObject(o, "color_scheme", p->color_scheme);
