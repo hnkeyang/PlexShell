@@ -25,7 +25,7 @@
 - **快速命令栏**：状态栏上方显示快速命令栏，可在 `查看 → 快速命令栏` 勾选显示或隐藏（默认显示）；双击空白处弹出“添加快速命令”对话框（名称可选、命令文本、发送时是否追加回车），单击按钮或按 `Ctrl+F1`、`Ctrl+F2`… 依次触发第 1、2… 条命令并发送到当前活动终端（已连接会话或本地 Shell）；鼠标悬停按钮时提示命令内容与快捷键（如 `ifconfig(Ctrl+F1)`）；右键按钮可编辑/删除，命令与显示状态保存到 `settings.json`（最多 12 条）
 - **本地 Shell**：新建的空标签、断开连接或远端退出后自动进入本地命令行（提示符 `[c:\~]$`），支持 `list` 查看保存的会话、`ssh <host> [port]` / `telnet <host> [port]` 直接连接（如 `ssh 192.168.23.6 61555`、`telnet 192.168.1.1 2323`，此时标签标题为 `IP:port`）、`open`、`clear`、`help`、`exit` 等命令（`Ctrl+D` 也可退出本地 Shell）；命令行支持行内编辑、历史记录与粘贴
 - **命令行启动（Xshell 5 兼容）**：支持 `-url telnet://host:port` / `-url ssh://[user@]host:port` 与 `-newtab <标题>`，可直接作为 **GNS3** 设备 Console 命令使用（如 `"D:\apps\PlexShell\PlexShell.exe" -url telnet://%h:%p -newtab %d`）；若已有 PlexShell 窗口在运行，会在该窗口中新开一个标签页连接并激活窗口，而不是再开一个新窗口
-- **外观配置**：配色方案（默认深色、Campbell、Solarized Dark/Light、One Dark、Dracula、亮色）、终端字体、字体大小与光标形状按**每个会话**独立配置，保存在 `sessions.json` 的会话属性中（会话属性对话框 → `外观` 页）；同一窗口内的不同会话/分屏窗格可各自使用不同配色、字体与字号。`工具 → 外观...` 用于调整全局默认外观（新建会话沿用、本地 Shell 使用），保存到 `settings.json`
+- **外观配置**：配色方案（默认深色、Campbell、Solarized Dark/Light、One Dark、Dracula、亮色）、终端字体、字体大小与光标形状按**每个会话**独立配置，保存在 `sessions.json` 的会话属性中（会话属性对话框 → `外观` 页）；同一窗口内的不同会话/分屏窗格可各自使用不同配色、字体与字号。新建会话的默认字号固定为 9；`settings.json` 中的配色/字体/光标作为新建会话的初始值、`font_size` 供本地 Shell 使用（不再提供“工具 → 外观”菜单）
 - **分屏**：左右/上下分屏（二叉树嵌套，最多 16 个窗格），拖动分隔条调整比例、双击居中，关闭窗格
 - **复制粘贴**：鼠标选区（单击清除、拖动、双击选词、三击选行、边缘自动滚动）、`Ctrl+Insert` / `Shift+Insert` / `Ctrl+C` / `Ctrl+V` / `Ctrl+A`、多行粘贴确认、bracketed paste、右键菜单
 - **日志记录**：TXT 与 HTML（带 SGR 颜色、时间戳）两种格式；点击工具栏/菜单 **日志** 按钮弹出保存对话框（默认路径为程序目录下的 `logs`，默认文件名按会话中配置的模板展开，如 `%n_%Y-%m-%d_%t.log`），可直接确定或改选目录/文件名；会话属性中可设置自动记录、文件模板、覆盖、时间戳、终端代码与启动时选择路径；日志按钮在记录中会高亮为绿色并带红色记录点
@@ -179,14 +179,14 @@ cmake --build build
 | `settings.json` | `%APPDATA%\PlexShell\` | 全局设置（滚动缓冲行数、多行粘贴确认、选中即复制、状态栏与快速命令栏显示状态、快速命令，以及新建会话/本地 Shell 使用的默认外观） |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts` | 主机密钥记录，格式 `host[:port] algo base64key` |
 
-`settings.json` 常用字段（其中外观四项为默认外观，新会话创建时复制到会话配置；各会话自身的值存于 `sessions.json`）：
+`settings.json` 常用字段（其中 `color_scheme`/`font_family`/`cursor_style` 作为新会话的初始外观，`font_size` 供无会话的本地 Shell 使用；新建会话字号固定默认 9，各会话自身的值存于 `sessions.json`）：
 
 ```json
 {
   "scrollback_lines": 2000,
   "confirm_multiline_paste": true,
   "copy_on_select": false,
-  "font_size": 12,
+  "font_size": 9,
   "font_family": "Consolas",
   "color_scheme": "classic",
   "cursor_style": 0,
@@ -219,7 +219,7 @@ src/
     pane.c          终端窗格：本地 Shell 与行编辑、键盘/IME/鼠标/剪贴板/右键菜单/会话事件
     chrome.c        工具栏、链接栏、标签栏、会话管理器、状态栏、快速命令栏、TabView、分隔条
     render.c        Direct2D/DirectWrite 终端渲染
-    dialogs.c       会话属性/快速连接/外观/快速命令/提示框/文件选择对话框
+    dialogs.c       会话属性/快速连接/快速命令/提示框/文件选择对话框
     resources.rc    对话框资源、应用图标与清单
     plexshell.ico   应用图标（资源内嵌副本，16–256 px 多尺寸 ICO）
 assets/icons/       图标资源集：plexshell.ico（多尺寸）、plexshell.svg（矢量源）、
@@ -234,7 +234,7 @@ docs/design.md      详细设计文档
 
 后续阶段候选：
 
-- 完整设置界面（滚动缓冲、粘贴行为、日志默认目录等；外观已可视化配置）
+- 完整设置界面（滚动缓冲、粘贴行为、日志默认目录等；会话外观在会话属性中配置）
 - SFTP 文件传输、Zmodem、SSH 隧道/端口转发、代理支持
 - 自定义键盘映射、Xshell 会话导入
 - 标签拖拽重排/分离、查找、自动重连、同步输入

@@ -191,8 +191,6 @@ void App_PanesChanged(void);
 void App_OnSessionLog(Pane *p, bool active, const char *path, const char *err);
 void App_ApplyDpi(int dpi);
 void App_ZoomFont(int delta);
-void App_ApplyAppearance(void);
-void App_ShowAppearanceDialog(void);
 void App_AddActiveSessionToLinks(void);
 void App_MoveLinkSession(int from_pos, int to_pos);
 const PlexTheme *pane_theme(Pane *p);
@@ -249,7 +247,6 @@ void renderer_paint(Pane *p);
 /* dialogs.c */
 void dialogs_show_session(HWND parent, int profile_index);
 void dialogs_show_quick(HWND parent);
-void dialogs_show_appearance(HWND parent);
 bool dialogs_show_quickcmd(HWND parent, bool edit, QuickCmd *cmd);
 bool dialogs_ask_prompt(HWND parent, const wchar_t *title, const wchar_t *text, bool echo, wchar_t *out, size_t cap);
 bool dialogs_ask_confirm(HWND parent, const wchar_t *title, const wchar_t *text);

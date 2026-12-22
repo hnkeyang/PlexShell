@@ -347,7 +347,7 @@ static const char *pane_font_family(Pane *p) {
 }
 
 static int pane_font_size(Pane *p) {
-    int fs = (p && p->has_profile) ? p->profile.font_size : (g_app.cfg ? g_app.cfg->font_size : 12);
+    int fs = (p && p->has_profile) ? p->profile.font_size : (g_app.cfg ? g_app.cfg->font_size : 9);
     if (fs < 6) fs = 6;
     if (fs > 32) fs = 32;
     return fs;
@@ -377,18 +377,6 @@ void App_ApplyPaneAppearance(Pane *p) {
     if (!p) return;
     int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
     pane_apply_metrics(p, &dpi);
-}
-
-void App_ApplyAppearance(void) {
-    if (!g_app.cfg) return;
-    plex_theme_set(g_app.cfg->color_scheme);
-    int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
-    for (int i = 0; i < g_app.tab_count; i++) {
-        if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], pane_apply_metrics, &dpi);
-    }
-    chrome_apply_fonts(&g_app);
-    App_Layout();
-    App_RefreshChrome();
 }
 
 void App_ApplyDpi(int dpi) {
@@ -422,7 +410,7 @@ void App_ZoomFont(int delta) {
     if (!g_app.cfg) return;
     Pane *ap = App_ActivePane();
     if (ap && ap->has_profile) {
-        int fs = delta == 0 ? 12 : pane_font_size(ap) + delta;
+        int fs = delta == 0 ? 9 : pane_font_size(ap) + delta;
         if (fs < 6) fs = 6;
         if (fs > 32) fs = 32;
         if (fs == ap->profile.font_size) return;
@@ -436,7 +424,7 @@ void App_ZoomFont(int delta) {
         config_save(g_app.cfg);
         return;
     }
-    int fs = delta == 0 ? 12 : g_app.cfg->font_size + delta;
+    int fs = delta == 0 ? 9 : g_app.cfg->font_size + delta;
     if (fs < 6) fs = 6;
     if (fs > 32) fs = 32;
     if (fs == g_app.cfg->font_size) return;
@@ -797,10 +785,6 @@ void App_ShowSessionDialog(int profile_index) {
 
 void App_ShowQuickConnectDialog(void) {
     dialogs_show_quick(g_app.main);
-}
-
-void App_ShowAppearanceDialog(void) {
-    dialogs_show_appearance(g_app.main);
 }
 
 void App_LogDefaultPath(const Profile *prof, const char *session_name, wchar_t *out, size_t cap) {

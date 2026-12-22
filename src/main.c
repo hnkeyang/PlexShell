@@ -218,7 +218,6 @@ static void cli_default_appearance(Profile *prof) {
     if (!g_app.cfg) return;
     str_copy(prof->color_scheme, sizeof prof->color_scheme, g_app.cfg->color_scheme);
     str_copy(prof->font_family, sizeof prof->font_family, g_app.cfg->font_family);
-    prof->font_size = g_app.cfg->font_size;
     prof->cursor_style = g_app.cfg->cursor_style;
 }
 
@@ -348,8 +347,6 @@ static HMENU build_menu(void) {
     AppendMenuW(tools, MF_STRING, IDM_TOOLS_LOG, L"日志记录(&L)");
     AppendMenuW(tools, MF_STRING, IDM_TOOLS_DISCONNECT, L"断开连接(&D)");
     AppendMenuW(tools, MF_STRING, IDM_TOOLS_RECONNECT, L"重新连接(&R)");
-    AppendMenuW(tools, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(tools, MF_STRING, IDM_TOOLS_APPEARANCE, L"外观(&A)...");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)tools, L"工具(&T)");
 
     AppendMenuW(tabs, MF_STRING, IDM_TAB_NEW, L"新建标签页(&N)\tCtrl+T");
@@ -564,10 +561,6 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     break;
                 case IDM_TOOLS_RECONNECT:
                     if (p) App_ReconnectPane(p);
-                    focus_active_pane();
-                    break;
-                case IDM_TOOLS_APPEARANCE:
-                    App_ShowAppearanceDialog();
                     focus_active_pane();
                     break;
                 case IDM_TAB_NEW:

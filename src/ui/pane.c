@@ -2217,7 +2217,7 @@ Pane *pane_create(Tab *tab, HWND parent, int pane_id) {
         free(p);
         return NULL;
     }
-    int font_pt = g_app.cfg ? g_app.cfg->font_size : 12;
+    int font_pt = g_app.cfg ? g_app.cfg->font_size : 9;
     const char *font_family = g_app.cfg ? g_app.cfg->font_family : "Consolas";
     p->renderer = renderer_create(p->hwnd, font_family, font_pt, p->dpi);
     renderer_get_cell(p->renderer, &p->cell_w, &p->cell_h);

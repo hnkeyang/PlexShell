@@ -201,7 +201,7 @@ void profile_init_defaults(Profile *p) {
     p->rows = 32;
     str_copy(p->color_scheme, sizeof p->color_scheme, "classic");
     str_copy(p->font_family, sizeof p->font_family, "Consolas");
-    p->font_size = 12;
+    p->font_size = 9;
     p->cursor_style = 0;
 }
 
@@ -214,7 +214,7 @@ void config_defaults(Config *cfg) {
     cfg->scrollback_lines = 2000;
     cfg->confirm_multiline_paste = true;
     cfg->copy_on_select = false;
-    cfg->font_size = 12;
+    cfg->font_size = 9;
     str_copy(cfg->font_family, sizeof cfg->font_family, "Consolas");
     str_copy(cfg->color_scheme, sizeof cfg->color_scheme, "classic");
     cfg->cursor_style = 0;
@@ -352,7 +352,7 @@ bool config_load(Config *cfg) {
             if (cfg->scrollback_lines > 50000) cfg->scrollback_lines = 50000;
             cfg->confirm_multiline_paste = jbool(root, "confirm_multiline_paste", true);
             cfg->copy_on_select = jbool(root, "copy_on_select", false);
-            cfg->font_size = jint(root, "font_size", 12);
+            cfg->font_size = jint(root, "font_size", 9);
             if (cfg->font_size < 8) cfg->font_size = 8;
             if (cfg->font_size > 28) cfg->font_size = 28;
             char family[64] = "";

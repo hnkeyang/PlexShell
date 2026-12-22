@@ -153,7 +153,7 @@ Config
  ├─ scrollback_lines        默认 2000（加载后限制 100..50000）
  ├─ confirm_multiline_paste 默认 true
  ├─ copy_on_select          默认 false
- ├─ font_size               默认 12（加载后限制 8..28；运行期缩放在 6..32 之间）——默认外观，新建会话沿用，其他窗格无 profile 时使用
+ ├─ font_size               默认 9（加载后限制 8..28；运行期缩放在 6..32 之间）——无 profile 的本地 Shell 默认字号（新建会话字号固定默认 9，不从该字段复制）
  ├─ font_family             默认 "Consolas"（同上，全局默认）
  ├─ color_scheme            默认 "classic"（可选 campbell/solarized-dark/one-dark/dracula/solarized-light/light）
  ├─ cursor_style            0=块状 / 1=下划线 / 2=竖线
@@ -172,7 +172,7 @@ Profile
  ├─ key_path remember_passphrase passphrase_enc
  ├─ log_auto log_format(0=txt,1=html) log_timestamps log_dir(旧) log_template log_overwrite log_prompt_path log_raw
  ├─ cols rows               默认 120×32（加载后 cols 限制 20..1000，rows 限制 5..300）
- └─ color_scheme font_family font_size cursor_style   每个会话独立的外观（默认 classic / Consolas / 12 / 0）
+ └─ color_scheme font_family font_size cursor_style   每个会话独立的外观（默认 classic / Consolas / 9 / 0）
 ```
 
 `Profile` / `Config` 体积较大（`Profile` 约 5 KB、`Config` 约 1.3 MB），因此 `g_app.cfg` 与对话框临时数据均使用堆分配（`xcalloc`），避免占用线程栈。
@@ -422,7 +422,6 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 查看 | 左右分屏/上下分屏/关闭窗格 | 1024–1026 | `App_SplitActive(0/1)` / `App_ClosePane` |
 | 快速命令 | 触发第 1…12 条命令 | 1100–1111 (`IDM_QUICKCMD_BASE + index`) | 由 `Ctrl+F1`…`Ctrl+F12` 或快捷命令栏按钮触发，调用 `App_TriggerQuickCommand(index)` |
 | 工具 | 日志记录/断开连接/重新连接 | 1030–1032 | `App_ToggleLog` / `App_DisconnectPane` / `App_ReconnectPane`（`Ctrl+Shift+R` 触发重新连接） |
-| 工具 | 外观... | 1033 (`IDM_TOOLS_APPEARANCE`) | `dialogs_show_appearance`：配色方案/字体/字号/光标形状 |
 | 标签页 | 新建/关闭/下一个/上一个 | 1040–1043 | Ctrl+T / Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab 对应 |
 | 帮助 | 关于 PlexShell | 1050 | 版本与功能简介 |
 | 内部 | 面板复制/删除会话 | 2000/2001（`IDC_PANEL_*_INTERNAL`） | 面板右键菜单 `PostMessage(WM_COMMAND)` 内部端口 |
@@ -442,17 +441,15 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
   - `IDD_PAGE_LOG`（日志记录）：标题“日志记录”，仿 Xshell 分为“日志文件”分组（文件路径模板 `IDC_LOG_TEMPLATE`、浏览 `IDC_BROWSE_LOG`、文件已存在时覆盖 `IDC_LOG_OVERWRITE`、占位符说明 `%n/%Y/%m/%d/%t`）与“日志选项”分组（连接时开始日志记录 `IDC_LOG_AUTO`、开始记录时选择一个文件路径 `IDC_LOG_PROMPT`（仅勾选自动记录时可用）、添加时间戳 `IDC_LOG_TS`、包括终端代码 `IDC_LOG_RAW`）；对应 Profile 的 `log_template`/`log_overwrite`/`log_auto`/`log_prompt_path`/`log_timestamps`/`log_raw`。
 - **文件夹与说明**：新建会话对话框不提供“文件夹”输入框，新建会话的 `folder` 保持为空（由会话管理器按空串分组）；编辑既有会话时保留原 `folder`。`description` 字段随 `sessions.json` 持久化（键 `description`）。
 - 页面内的控件事件（认证方式切换、浏览按钮等）由 `session_page_proc` 转发到主对话框过程处理；主对话框通过 `session_ctl` 跨子页面查找控件 ID。
-- 新建会话时默认名称自动生成为“新建会话”，若已存在则追加序号（“新建会话 2”……），并按名称唯一性校验；新会话的外观默认从 `g_app.cfg` 的全局默认外观复制（其余字段由 `profile_init_defaults` 给出默认值）。
+- 新建会话时默认名称自动生成为“新建会话”，若已存在则追加序号（“新建会话 2”……），并按名称唯一性校验；新会话的配色方案、字体族与光标形状从 `g_app.cfg` 的全局默认外观复制，字号固定为 `profile_init_defaults` 的默认值 9pt（不受 `settings.json` 中 `font_size` 影响）。
 - 保存会话后调用 `App_OnProfileUpdated(&np)`，把已打开的同 id 窗格的 `profile` 副本同步为最新配置并重新应用外观（立即切换配色/字体/光标形状）。
 - 主对话框设置 `WS_EX_CONTROLPARENT`，子页面使用 `DS_CONTROL`，以支持 Tab 键在页面控件间切换。
 
-### 9.2.2 外观配置对话框
-
-外观配置分为**每会话外观**与**全局默认外观**两层：
+### 9.2.2 外观配置
 
 - **每会话外观**：会话属性对话框的 `外观` 页（`IDD_PAGE_APPEAR`）提供配色方案、字体名、字体大小（8–28，Item Data 存数值）与光标形状；字体下拉通过 `EnumFontFamiliesExW` 枚举等宽字体并保证当前字体、Consolas、Cascadia Mono 存在。点击“确定”随会话一起保存到 `sessions.json`（`color_scheme`/`font_family`/`font_size`/`cursor_style`），运行中同一会话的窗格即时刷新。
-- **全局默认外观**：`IDD_APPEARANCE`（`工具 → 外观...`）提供相同的四项（`IDC_APP_SCHEME/FONT/SIZE/CURSOR`），用于新建会话的初始值以及没有会话档案的本地 Shell 窗格。任一选项变更即调用 `App_ApplyAppearance()` 实时预览：更新 `g_theme`、遍历窗格按各自配置调用 `term_apply_theme_of` 与 `renderer_set_font` 并重排重绘。点击“确定”写入 `settings.json`；点击“取消”或关闭对话框恢复打开前的配置并重新应用。
-- **字号缩放**：`App_ZoomFont` 对当前活动窗格调整字号——有会话时修改该会话的 `font_size`（同步到 `sessions.json` 并刷新同会话窗格），否则修改全局默认 `font_size`。
+- **全局默认外观**：`settings.json` 中的 `color_scheme`/`font_family`/`cursor_style` 继续作为新建会话的初始值，`font_size`（默认 9）与其余三项一起作为没有会话档案的本地 Shell 外观；新建会话字号固定默认 9pt，不从该字段复制。不再提供全局外观对话框（“工具”菜单已移除“外观”项），默认值需要通过编辑 `settings.json` 或在会话属性中调整字号。
+- **字号缩放**：`App_ZoomFont` 对当前活动窗格调整字号——有会话时修改该会话的 `font_size`（同步到 `sessions.json` 并刷新同会话窗格），否则修改全局默认 `font_size`；`Ctrl+0` 重置为默认字号 9。
 
 ### 9.3 快捷键
 
@@ -467,7 +464,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `Ctrl+F1`…`Ctrl+F12` | 触发快速命令栏第 1…12 条命令（`PostMessage(WM_COMMAND, IDM_QUICKCMD_BASE + index)` → `App_TriggerQuickCommand`） |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个标签页 |
 | `Alt+1`…`Alt+9` | 切换到指定编号的标签页（`App_SetActiveTab`，编号为标签标题前的序号；超出标签数时忽略） |
-| `Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` | 放大 / 缩小 / 重置终端字号（有会话时保存到该会话的 `sessions.json` 配置，否则保存到 `settings.json`） |
+| `Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` | 放大 / 缩小 / 重置终端字号（重置为默认 9；有会话时保存到该会话的 `sessions.json` 配置，否则保存到 `settings.json`） |
 | `Ctrl+滚轮` | 字号缩放 |
 | `Shift+PageUp` / `Shift+PageDown` | 回滚缓冲上/下翻一页 |
 | `Alt+键` | 发送 `ESC` + 字符（`Alt+1`…`Alt+9` 用于切换标签页；不拦截 `Alt+F4`、`Alt+Space`、`Alt+Tab` 等系统快捷键） |
@@ -554,7 +551,7 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
   - 所有实例都会创建/打开该互斥量句柄并在退出时关闭（进程退出时系统自动释放）。
 - 窗口显示后（`ShowWindow`/`UpdateWindow` 之后）：若 `g_cli.error` 非空则弹出“PlexShell 命令行”提示框并正常进入本地 Shell；否则调用 `cli_connect_initial(&g_cli)`（初始标签页尚未连接时）：
   - 取首个标签页的窗格（`App_ActivePane()`），用 `xcalloc` 创建临时 `Profile`。
-  - Telnet：`profile_init_defaults` + 复制全局默认外观（`color_scheme`/`font_family`/`font_size`/`cursor_style`），设置 `protocol = PLEX_PROTO_TELNET`、`host`、`port`。
+  - Telnet：`profile_init_defaults` + 复制全局默认外观（`color_scheme`/`font_family`/`cursor_style`，字号保持默认 9），设置 `protocol = PLEX_PROTO_TELNET`、`host`、`port`。
   - SSH：若存在名为 `default` 的会话则 `profile_copy` 继承其设置（清空 `id`/`folder`），否则默认档案 + 全局外观 + `USERNAME` 环境变量（回退 `root`）作为用户名，密码认证；随后覆盖 `host`/`port`/`protocol`，URL 中带有 `user@` 时覆盖 `username`。
   - `name` 取 `-newtab` 标题，否则 `host:port`；调用 `App_ConnectPane(p, prof)` 连接并释放临时档案。临时会话不加入 `cfg->profiles`，不会写入 `sessions.json`。
 
@@ -648,7 +645,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 
 - 分屏仅支持二叉树嵌套，每个标签页叶子数上限 16，标签页总数上限 32，会话档案上限 256。
 - 不支持分离窗格拖动到新标签页、标签拖拽重排、窗口外拖拽。
-- 外观（配色/字体/字号/光标形状）按会话保存，全局 `工具 → 外观...` 仅作为新建会话默认值与本地 Shell 外观；`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select` 仍通过 `settings.json` 修改；字号也可用缩放快捷键调整。
+- 外观（配色/字体/字号/光标形状）按会话保存（会话属性 → 外观页）；`settings.json` 中的全局默认外观用于新建会话的配色/字体/光标与本地 Shell 外观，新建会话字号固定默认 9，不再提供全局外观菜单；`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select` 仍通过 `settings.json` 修改；字号也可用缩放快捷键调整。
 - 仅支持 `password` / `publickey`（libssh2 内存私钥，支持 `.pub` 可选） / `keyboard-interactive` 三种认证；不支持 PuTTY `.ppk` 专用格式转换、智能卡、Kerberos/GSSAPI。
 - 终端画布未做光标闪烁、未支持用户自定义配色（内置预设之外）与选中文本后按键自动清除选区等细节。
 - 键盘映射为内置固定规则，尚不支持自定义键映射或 Xshell 的 `.key` 映射文件。
