@@ -415,7 +415,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `PlexTabBar` | `chrome_create` | 标签栏：标签显示为“序号 标题”（序号为标签在 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），编号左侧绘制连接状态圆点（绿=已连接、橙=连接中、蓝=认证/打开中、红=未连接/失败；非当前标签收到远端输出时改为蓝底白色叹号徽标，切回后恢复为状态圆点）；宽度随显示文本自适应（最小 122 px、最大 224 px，含圆点预留，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建标签页并直接进入本地 Shell（不弹出快速连接；`+` 按钮宽 28 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白同样新建本地 Shell 标签 |
 | `PlexPanel` | `chrome_create` | 会话管理器面板：标题“会话管理器”；按文件夹分组显示会话（头部行 + 会话行）；底部“新建/编辑/复制/删除”按钮；右键菜单“连接/编辑/复制/删除”；双击会话连接；选中项高亮；滚轮滚动 |
 | `PlexStatusBar` | `chrome_create` | 状态栏：连接状态圆点与 `SSH2 user@host:port 状态`（Telnet 会话为 `TELNET host:port 状态`；失败时显示错误摘要）、当前窗格尺寸 `尺寸: 列x行`、日志状态 `日志: 记录中/关闭`、`PlexShell 版本` |
-| `PlexQuickBar` | `chrome_create` | 快速命令栏（状态栏上方，高 28px 按 DPI 缩放）：按 `quick_cmds` 顺序绘制命令按钮（名称优先，否则命令文本，自适应宽度并省略过长文本），悬停高亮；左键单击按钮调用 `App_TriggerQuickCommand` 向活动窗格发送命令；双击空白处弹出“添加快速命令”对话框；右键按钮弹出“编辑/删除”菜单；空栏显示提示“双击空白处添加快速命令（快捷键 Ctrl+F1 起）” |
+| `PlexQuickBar` | `chrome_create` | 快速命令栏（状态栏上方，高 28px 按 DPI 缩放）：按 `quick_cmds` 顺序绘制命令按钮（名称前加序号如 `1. 名称`，对应第 1 条命令的 `Ctrl+F1`；名称优先，否则命令文本，自适应宽度并省略过长文本），悬停高亮；左键单击按钮调用 `App_TriggerQuickCommand` 向活动窗格发送命令；双击空白处弹出“添加快速命令”对话框；右键按钮弹出“编辑/删除”菜单；空栏显示提示“双击空白处添加快速命令（快捷键 Ctrl+F1 起）” |
 | `PlexTabView` | `tabview_create` | 每个标签页的容器窗口，负责布局子窗格与分隔条（`WM_SIZE` → `tabview_layout`）；隐藏非活动标签视图 |
 | `PlexSplitter` | `app.c`（`node_new_split`） | 6px（DPI 缩放）分隔条，悬停/拖动调整 `ratio`，双击恢复 50/50 |
 | `PlexPane` | `pane_create` | 终端窗格：绘制终端（远端会话或本地 Shell）、所有键盘/IME/鼠标交互、右键菜单、会话事件处理 |
@@ -589,7 +589,7 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 - 显示位置：状态栏上方的主窗口子窗口 `PlexQuickBar`；`chrome_layout` 按 `chrome_quickbar_height()`（隐藏时为 0）决定显示/隐藏，并把标签视图底部延伸到状态栏与快速命令栏之上。`查看 → 快速命令栏`（`IDM_VIEW_QUICKCMD`）切换 `g_app.show_quickcmd`、同步配置并立即保存。
 - 添加/编辑：双击空白处弹出“添加快速命令”对话框；右键已有按钮弹出“编辑/删除”菜单。对话框 `IDD_QUICKCMD` 由 `dialogs_show_quickcmd(parent, edit, &QuickCmd)` 调起，包含名称 `IDC_QC_NAME`（可选）、命令 `IDC_QC_TEXT`（必填）、`IDC_QC_ENTER`“发送时追加回车（Enter）”（默认勾选）；命令为空时提示并保持对话框。确定后写入 `cfg->quick_cmds` 并调用 `App_SaveConfig()`。
 - 触发：单击按钮或按 `Ctrl+F1`…`Ctrl+F12`（`Index = vk - VK_F1`）调用 `App_TriggerQuickCommand(index)`：聚焦活动窗格并调用 `pane_send_quick_cmd(p, text, enter)`。已连接会话逐码点经 `term_encode_unichar` 编码（`\r\n`/`\n` 归一为 `\r`，不包裹 bracketed paste、不做多行确认），`enter` 为真且文本未以换行结尾时追加 `\r`；本地 Shell 模式逐码点插入/逐行执行本地命令（`enter` 为真时最后再执行一次）。
-- 按钮绘制：优先显示 `name`，为空时显示 `text`（控制字符替换为空格），文本宽限制在 12–220 px（另加内边距），过长省略；悬停高亮并弹出 tooltip 显示命令内容与快捷键（如 `ifconfig(Ctrl+F1)`，由 `quickbar_sync_tips` 按按钮矩形维护 `TTM_ADDTOOLW` 工具），无命令时显示灰色提示“双击空白处添加快速命令（快捷键 Ctrl+F1 起）”。
+- 按钮绘制：在 `name`（为空时用 `text`，控制字符替换为空格）前加序号 `N. `（`N` 为该命令在 `quick_cmds` 中的 1 起始序号，对应快捷键 `Ctrl+FN`），文本宽限制在 12–220 px（另加内边距），过长省略；悬停高亮并弹出 tooltip 显示命令内容与快捷键（如 `ifconfig(Ctrl+F1)`，由 `quickbar_sync_tips` 按按钮矩形维护 `TTM_ADDTOOLW` 工具），无命令时显示灰色提示“双击空白处添加快速命令（快捷键 Ctrl+F1 起）”。
 
 ### 9.13 选项对话框（工具 → 选项）
 

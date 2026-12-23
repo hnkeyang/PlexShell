@@ -1763,14 +1763,19 @@ int chrome_quickbar_height(void) {
     return g_app.show_quickcmd ? MulDiv(28, g_app.dpi, 96) : 0;
 }
 
-static void quickbar_label(const QuickCmd *qc, wchar_t *out, size_t cap) {
+static void quickbar_label(const QuickCmd *qc, int index, wchar_t *out, size_t cap) {
     if (!out || cap == 0) return;
     out[0] = 0;
     if (!qc) return;
+    size_t n = 0;
+    if (index >= 0) {
+        _snwprintf(out, cap, L"%d. ", index + 1);
+        out[cap - 1] = 0;
+        n = wcslen(out);
+    }
     const char *src = qc->name[0] ? qc->name : qc->text;
     wchar_t *w = utf8_to_wide(src ? src : "");
     if (!w) return;
-    size_t n = 0;
     for (const wchar_t *q = w; *q && n + 1 < cap; q++) {
         wchar_t ch = *q;
         if (ch == L'\r' || ch == L'\n' || ch == L'\t') ch = L' ';
@@ -1795,7 +1800,7 @@ static void quickbar_calc(HWND hwnd) {
         const QuickCmd *qc = &g_app.cfg->quick_cmds[i];
         if (!qc->text[0]) continue;
         wchar_t label[576];
-        quickbar_label(qc, label, sizeof label / sizeof label[0]);
+        quickbar_label(qc, i, label, sizeof label / sizeof label[0]);
         SIZE sz;
         sz.cx = 0;
         sz.cy = 0;
@@ -1990,7 +1995,7 @@ static LRESULT CALLBACK quickbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 int qi = g_qbgeom.index[i];
                 if (cfg && qi >= 0 && qi < cfg->quick_cmd_count) {
                     wchar_t label[576];
-                    quickbar_label(&cfg->quick_cmds[qi], label, sizeof label / sizeof label[0]);
+                    quickbar_label(&cfg->quick_cmds[qi], qi, label, sizeof label / sizeof label[0]);
                     RECT tr = rc;
                     tr.left += MulDiv(4, dpi, 96);
                     tr.right -= MulDiv(4, dpi, 96);
