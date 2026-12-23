@@ -76,7 +76,7 @@ add_test(NAME plex_tests COMMAND plex_tests)
 set(PLEX_MINGW_BIN "" CACHE PATH "Directory containing MinGW runtime DLLs to copy next to built exes")
 if(PLEX_MINGW_BIN)
     set(PLEX_RUNTIME_DLLS
-        libvterm-0.dll libcjson-1.dll libssh2-1.dll libcrypto-4-x64.dll
+        libvterm-0.dll libcjson-1.dll libssh2-1.dll libcrypto-4-x64.dll libcrypto-3-x64.dll
         libgcc_s_seh-1.dll libwinpthread-1.dll libiconv-2.dll libintl-8.dll
         libunistring-6.dll libidn2-0.dll libnettle-9.dll libhogweed-7.dll libgnutls-30.dll
         libgmp-10.dll libp11-kit-0.dll libtasn1-6.dll libzstd.dll libbrotlidec.dll libunistring-5.dll

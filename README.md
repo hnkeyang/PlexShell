@@ -97,8 +97,12 @@ cmake --build build
 
 ```bash
 ./build/plex_tests.exe
-# 期望输出：plex_tests: 1720 checks, 0 failures
+# 期望输出：plex_tests: 1781 checks, 0 failures
 ```
+
+## 发布版本
+
+推送 `v*` 标签（如 `git tag v0.1.1 && git push origin v0.1.1`）后，GitHub Actions（`.github/workflows/release.yml`）会在 `windows-latest` 上通过 MSYS2 UCRT64 编译并运行单元测试，然后自动创建 GitHub Release，附带 `PlexShell-<标签>-win64.zip`（含 `PlexShell.exe`、运行期 DLL 与 `README.md`）及 SHA256 校验文件；含 `-` 的标签（如 `v0.2.0-beta1`）会标记为预发布。分支推送与 PR 只编译、测试和上传 Actions 构建产物，不会发布 Release。
 
 ## 使用说明
 
