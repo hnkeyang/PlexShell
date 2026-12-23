@@ -220,6 +220,7 @@ void config_defaults(Config *cfg) {
     cfg->cursor_style = 0;
     cfg->show_statusbar = true;
     cfg->show_quick_cmd = true;
+    cfg->window_maximized = false;
     cfg->quick_cmd_count = 0;
     config_default_log_dir(cfg->log_dir, sizeof cfg->log_dir);
 }
@@ -368,6 +369,29 @@ bool config_load(Config *cfg) {
             if (!cfg->log_dir[0]) config_default_log_dir(cfg->log_dir, sizeof cfg->log_dir);
             cfg->show_statusbar = jbool(root, "show_statusbar", cfg->show_statusbar);
             cfg->show_quick_cmd = jbool(root, "show_quick_cmd", cfg->show_quick_cmd);
+            cfg->window_maximized = jbool(root, "window_maximized", cfg->window_maximized);
+            cfg->restore_count = 0;
+            const cJSON *rarr = cJSON_GetObjectItemCaseSensitive(root, "restore_sessions");
+            if (cJSON_IsArray(rarr)) {
+                const cJSON *it = NULL;
+                cJSON_ArrayForEach(it, rarr) {
+                    if (!cJSON_IsObject(it) || cfg->restore_count >= PLEX_MAX_RESTORE_SESSIONS) continue;
+                    RestoreSession rs;
+                    memset(&rs, 0, sizeof rs);
+                    jstr(it, "id", rs.id, sizeof rs.id);
+                    jstr(it, "name", rs.name, sizeof rs.name);
+                    jstr(it, "host", rs.host, sizeof rs.host);
+                    int port = jint(it, "port", 22);
+                    if (port < 1 || port > 65535) port = 22;
+                    rs.port = port;
+                    char proto[16] = "ssh";
+                    jstr(it, "protocol", proto, sizeof proto);
+                    rs.protocol = str_ieq(proto, "telnet") ? PLEX_PROTO_TELNET : PLEX_PROTO_SSH;
+                    jstr(it, "username", rs.username, sizeof rs.username);
+                    if (!rs.host[0] && !rs.name[0]) continue;
+                    cfg->restore_sessions[cfg->restore_count++] = rs;
+                }
+            }
             cfg->quick_cmd_count = 0;
             const cJSON *qarr = cJSON_GetObjectItemCaseSensitive(root, "quick_cmds");
             if (cJSON_IsArray(qarr)) {
@@ -463,6 +487,20 @@ bool config_save(const Config *cfg) {
     cJSON_AddStringToObject(sroot, "log_dir", cfg->log_dir);
     cJSON_AddBoolToObject(sroot, "show_statusbar", cfg->show_statusbar);
     cJSON_AddBoolToObject(sroot, "show_quick_cmd", cfg->show_quick_cmd);
+    cJSON_AddBoolToObject(sroot, "window_maximized", cfg->window_maximized);
+    cJSON *rarr = cJSON_AddArrayToObject(sroot, "restore_sessions");
+    for (int i = 0; i < cfg->restore_count && i < PLEX_MAX_RESTORE_SESSIONS; i++) {
+        const RestoreSession *rs = &cfg->restore_sessions[i];
+        cJSON *ro = cJSON_CreateObject();
+        if (!ro) continue;
+        cJSON_AddStringToObject(ro, "id", rs->id);
+        cJSON_AddStringToObject(ro, "name", rs->name);
+        cJSON_AddStringToObject(ro, "host", rs->host);
+        cJSON_AddNumberToObject(ro, "port", rs->port);
+        cJSON_AddStringToObject(ro, "protocol", rs->protocol == PLEX_PROTO_TELNET ? "telnet" : "ssh");
+        cJSON_AddStringToObject(ro, "username", rs->username);
+        cJSON_AddItemToArray(rarr, ro);
+    }
     cJSON *qarr = cJSON_AddArrayToObject(sroot, "quick_cmds");
     for (int i = 0; i < cfg->quick_cmd_count && i < PLEX_MAX_QUICK_CMDS; i++) {
         cJSON *qo = cJSON_CreateObject();

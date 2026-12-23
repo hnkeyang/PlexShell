@@ -92,7 +92,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 
 | 文件 | 职责 | 关键接口 / 符号 |
 | --- | --- | --- |
-| `src/main.c` | 入口 `wWinMain`、命令行参数解析（`-url`/`-newtab`/`-profile`）、DPI 感知、菜单构建、菜单 `Alt` 快捷键拦截、主窗口过程、`WM_COMMAND` 分发、删除/复制会话、退出清理 | `main_proc`、`build_menu`、`menu_alt_command`、`cli_parse_args`、`cli_connect_target`、`cli_connect_saved_profile` |
+| `src/main.c` | 入口 `wWinMain`、命令行参数解析（`-url`/`-newtab`/`-profile`）、DPI 感知、菜单构建、菜单 `Alt` 快捷键拦截、主窗口过程、`WM_COMMAND` 分发、删除/复制会话、窗口状态与待恢复会话快照、退出清理 | `main_proc`、`build_menu`、`menu_alt_command`、`cli_parse_args`、`cli_connect_target`、`cli_connect_saved_profile`、`collect_restore_session`、`maybe_restore_sessions` |
 | `src/ui/app.h` | UI 公共数据结构与函数声明 | `App`、`Tab`、`SplitNode`、`Pane`、`App_*` |
 | `src/ui/app.c` | 全局 `g_app`、标签/分屏树操作、焦点与标题、面板分组重建、字体/DPI/缩放、会话外观即时预览、删除会话、日志与重连命令 | `App_NewEmptyTab`、`App_SplitActive`、`App_CloseTab`、`App_ConnectPane`、`App_ApplyDpi`、`App_PreviewProfileAppearance`、`App_DeleteProfile` |
 | `src/ui/pane.c` | 终端窗格窗口类 `PlexPane`、本地 Shell 与行编辑、输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_display_term`、`pane_proc` |
@@ -161,6 +161,9 @@ Config
  ├─ last_profile
  ├─ show_statusbar          默认 true（状态栏显示，可在查看菜单切换并保存）
  ├─ show_quick_cmd          默认 true（快速命令栏显示，可在查看菜单切换）
+ ├─ window_maximized        默认 false（关闭主窗口时记录是否最大化，下次启动按此状态最大化/还原）
+ ├─ restore_sessions[32]    RestoreSession { id, name, host, port, protocol, username } 上次退出时连接中的会话快照
+ ├─ restore_count
  ├─ quick_cmds[12]          QuickCmd { name[64], text[512], enter } 快速命令
  └─ quick_cmd_count
 
@@ -574,6 +577,12 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 - 触发：单击按钮或按 `Ctrl+F1`…`Ctrl+F12`（`Index = vk - VK_F1`）调用 `App_TriggerQuickCommand(index)`：聚焦活动窗格并调用 `pane_send_quick_cmd(p, text, enter)`。已连接会话逐码点经 `term_encode_unichar` 编码（`\r\n`/`\n` 归一为 `\r`，不包裹 bracketed paste、不做多行确认），`enter` 为真且文本未以换行结尾时追加 `\r`；本地 Shell 模式逐码点插入/逐行执行本地命令（`enter` 为真时最后再执行一次）。
 - 按钮绘制：优先显示 `name`，为空时显示 `text`（控制字符替换为空格），文本宽限制在 12–220 px（另加内边距），过长省略；悬停高亮并弹出 tooltip 显示命令内容与快捷键（如 `ifconfig(Ctrl+F1)`，由 `quickbar_sync_tips` 按按钮矩形维护 `TTM_ADDTOOLW` 工具），无命令时显示灰色提示“双击空白处添加快速命令（快捷键 Ctrl+F1 起）”。
 
+### 9.13 窗口状态保存与启动会话恢复
+
+- **窗口最大化状态**：`WM_DESTROY` 中通过 `GetWindowPlacement` 记录 `showCmd == SW_SHOWMAXIMIZED` 或最小化且带 `WPF_RESTORETOMAXIMIZED` 为 `window_maximized`，随后 `App_SaveConfig()` 写入 `settings.json`；`wWinMain` 在 `ShowWindow` 前根据该字段选择 `SW_SHOWMAXIMIZED` / `SW_SHOWNORMAL`（命令行显式最小化时除外）。
+- **关闭时收集快照**：`WM_CLOSE` 先对 `App_AnySessionConnected()` 为真的情况弹出退出确认；确认后置 `g_app.closing = true` 并 `DestroyWindow`。`WM_DESTROY` 在关闭标签页之前清空 `restore_count`，用 `App_ForEachPane(tab, collect_restore_session, NULL)` 遍历所有窗格，仅收集有 `session`、有 `has_profile` 且 `state` 不是 `SS_IDLE`/`SS_DISCONNECTED`/`SS_FAILED` 的窗格（即 SSH/Telnet 会话连接中或已连接），写入 `RestoreSession` 快照（最多 `PLEX_MAX_RESTORE_SESSIONS = 32` 条）；本地 Shell/空标签不收集。
+- **启动恢复**：窗口显示并完成命令行初始连接后调用 `maybe_restore_sessions()`。若 `restore_count > 0`，用 `MessageBoxW`（“恢复会话”，`MB_YESNO | MB_ICONQUESTION`，默认“是”）列出会话名与主机；在用户选择前先把 `restore_count` 清零并 `App_SaveConfig()`，避免恢复过程中崩溃导致重复提示。选择“是”时逐个恢复：优先按 `id` 查找当前 `profiles`（`config_find_profile_by_id`），找不到再按 `name` 查找（`config_find_profile_by_name`）；仍找不到则用快照字段构造临时 `Profile`（`profile_init_defaults` + 快照的 name/host/port/protocol/username），首个会话调用 `App_ConnectInActivePaneOrNewTab(prof, true)` 直接复用启动时创建的默认空标签（若该标签已被命令行连接占用则自动新开标签），其余会话调用 `App_NewTabWithProfile(prof, true)` 在新标签页连接，最后 `focus_active_pane()`；选择“否”则直接丢弃快照。
+
 ---
 
 ## 10. 配置、数据文件与安全
@@ -583,7 +592,7 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 | 文件 | 路径 | 内容 |
 | --- | --- | --- |
 | `sessions.json` | `%APPDATA%\PlexShell\`（可用 `PLEXSHELL_DATA_DIR` 覆盖整个目录） | `version` + `profiles[]`（含 `password_enc`/`passphrase_enc`，仅在对应 `remember_*` 为真时写入非空值；以及每个会话的外观 `color_scheme`/`font_family`/`font_size`/`cursor_style`） |
-| `settings.json` | 同上 | `version`、`last_profile`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select`、默认外观 `font_size`/`font_family`/`color_scheme`/`cursor_style`、`log_dir`（旧字段，保留兼容）、`show_statusbar`、`show_quick_cmd`、`quick_cmds`（快速命令数组） |
+| `settings.json` | 同上 | `version`、`last_profile`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select`、默认外观 `font_size`/`font_family`/`color_scheme`/`cursor_style`、`log_dir`（旧字段，保留兼容）、`show_statusbar`、`show_quick_cmd`、`window_maximized`、`restore_sessions`（待恢复会话快照数组）、`quick_cmds`（快速命令数组） |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts`（可用 `PLEXSHELL_KNOWN_HOSTS` 覆盖） | 每行 `host algo base64key`，非 22 端口 `[host]:port` |
 | 日志文件 | 默认 `[程序目录]\logs\` | 文件名默认模板 `%n_%Y-%m-%d_%t.log`（`%n` 会话名称、`%Y` 年、`%m` 月、`%d` 日、`%t` 时间 `HHMMSS`）；模板含路径分隔符/盘符时视为完整路径；扩展名 `.html`/`.htm` 决定 HTML 格式，否则 TXT；`log_overwrite` 为真时覆盖，否则同名自动追加 `_1`、`_2`… |
 

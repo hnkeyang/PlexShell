@@ -22,6 +22,7 @@
   - 主机密钥校验：`known_hosts`（`SHA256:<base64>` 指纹），未知主机弹窗确认，密钥不匹配直接拒绝
   - 密码与私钥口令使用 Windows DPAPI 加密保存，不落明文
 - **多标签页**：标签栏切换、关闭、`+` 新建本地 Shell 终端、溢出滚动、双击空白新建；每个标签编号前显示连接状态圆点（绿色已连接、橙色连接中、蓝色认证/打开中、红色未连接或失败）；非当前标签有远端输出时状态变为蓝底白色叹号提醒，切换到该标签后恢复为连接状态圆点；标签标题始终按“序号 会话名”显示（不随远端 shell 标题变化）
+- **窗口状态与会话恢复**：主窗口上次关闭时是否为最大化会保存到 `settings.json` 的 `window_maximized`，下次启动按该状态最大化或还原；若关闭时仍有处于连接状态的 SSH/Telnet 会话，会记录到 `restore_sessions`，下次启动弹出“恢复会话”确认框列出这些会话，选择“是”逐个重新连接（首个恢复会话直接复用启动时的默认空标签，其余新开标签页；优先按会话 ID 匹配当前配置，找不到则按名称或快照字段建立临时会话），选择“否”则清空快照不再提示
 - **链接栏（Links）**：工具栏下方的链接栏显示 `folder` 为 `Links` 的会话（Xshell 的 Links 目录）；最左侧 Xshell 风格“小窗口+右箭头”按钮把当前会话加入链接栏（鼠标悬停显示“添加到链接栏”），链接项带书签图标，单击链接项连接会话，右键链接项弹出菜单（在新选项卡中打开 / 在新窗口中打开 / 删除 / 属性...），拖动链接项可调整顺序并保存到 `sessions.json`，下次启动保持新位置
 - **快速命令栏**：状态栏上方显示快速命令栏，可在 `查看 → 快速命令栏` 勾选显示或隐藏（默认显示）；双击空白处弹出“添加快速命令”对话框（名称可选、命令文本、发送时是否追加回车），单击按钮或按 `Ctrl+F1`、`Ctrl+F2`… 依次触发第 1、2… 条命令并发送到当前活动终端（已连接会话或本地 Shell）；鼠标悬停按钮时提示命令内容与快捷键（如 `ifconfig(Ctrl+F1)`）；右键按钮可编辑/删除，命令与显示状态保存到 `settings.json`（最多 12 条）
 - **本地 Shell**：新建的空标签、断开连接或远端退出后自动进入本地命令行（提示符 `[c:\~]$`），支持 `list` 查看保存的会话、`ssh <host> [port]` / `telnet <host> [port]` 直接连接（如 `ssh 192.168.23.6 61555`、`telnet 192.168.1.1 2323`，此时标签标题为 `IP:port`）、`open`、`clear`、`help`、`exit` 等命令（`Ctrl+D` 也可退出本地 Shell）；命令行支持行内编辑、历史记录与粘贴
@@ -186,10 +187,10 @@ cmake --build build
 | 文件 | 路径 | 说明 |
 | --- | --- | --- |
 | `sessions.json` | `%APPDATA%\PlexShell\` | 会话列表（含每个会话的外观：`color_scheme`、`font_family`、`font_size`、`cursor_style`），密码/口令字段为 DPAPI 加密后的 Base64 |
-| `settings.json` | `%APPDATA%\PlexShell\` | 全局设置（滚动缓冲行数、多行粘贴确认、选中即复制、状态栏与快速命令栏显示状态、快速命令，以及新建会话/本地 Shell 使用的默认外观） |
+| `settings.json` | `%APPDATA%\PlexShell\` | 全局设置（滚动缓冲行数、多行粘贴确认、选中即复制、状态栏与快速命令栏显示状态、快速命令，以及新建会话/本地 Shell 使用的默认外观、窗口最大化状态与待恢复会话快照） |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts` | 主机密钥记录，格式 `host[:port] algo base64key` |
 
-`settings.json` 常用字段（其中 `color_scheme`/`font_family`/`cursor_style` 作为新会话的初始外观，`font_size` 供无会话的本地 Shell 使用；新建会话字号固定默认 9，各会话自身的值存于 `sessions.json`）：
+`settings.json` 常用字段（其中 `color_scheme`/`font_family`/`cursor_style` 作为新会话的初始外观，`font_size` 供无会话的本地 Shell 使用；新建会话字号固定默认 9，各会话自身的值存于 `sessions.json`；`window_maximized` 记录主窗口上次关闭时是否为最大化，下次启动按该状态最大化或还原；`restore_sessions` 记录上次关闭时仍处于连接状态的会话快照（`id`/`name`/`host`/`port`/`protocol`/`username`，最多 32 条），启动时据此询问是否恢复，确认或拒绝后即清空）：
 
 ```json
 {
@@ -203,6 +204,8 @@ cmake --build build
   "log_dir": "C:\\Users\\<user>\\Documents\\PlexShell\\Logs",
   "show_statusbar": true,
   "show_quick_cmd": true,
+  "window_maximized": false,
+  "restore_sessions": [],
   "quick_cmds": [
     { "name": "列出目录", "text": "ls -l", "enter": true }
   ]

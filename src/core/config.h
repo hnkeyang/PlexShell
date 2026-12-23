@@ -47,12 +47,23 @@ typedef struct {
 } Profile;
 
 #define PLEX_MAX_QUICK_CMDS 12
+#define PLEX_MAX_RESTORE_SESSIONS 32
 
 typedef struct {
     char name[64];
     char text[512];
     bool enter;
 } QuickCmd;
+
+/* Snapshot of a pane that was still connected when the app was closed. */
+typedef struct {
+    char id[PLEX_PROFILE_ID_LEN];
+    char name[128];
+    char host[256];
+    int port;
+    int protocol;
+    char username[128];
+} RestoreSession;
 
 typedef struct {
     Profile profiles[PLEX_MAX_PROFILES];
@@ -68,6 +79,9 @@ typedef struct {
     char last_profile[PLEX_PROFILE_ID_LEN];
     bool show_statusbar;
     bool show_quick_cmd;
+    bool window_maximized;
+    RestoreSession restore_sessions[PLEX_MAX_RESTORE_SESSIONS];
+    int restore_count;
     QuickCmd quick_cmds[PLEX_MAX_QUICK_CMDS];
     int quick_cmd_count;
 } Config;

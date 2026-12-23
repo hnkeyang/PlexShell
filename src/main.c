@@ -492,6 +492,96 @@ static void show_about(void) {
                 L"关于 PlexShell", MB_OK | MB_ICONINFORMATION);
 }
 
+static void collect_restore_session(Pane *p, void *ctx) {
+    (void)ctx;
+    if (!g_app.cfg || !p || !p->session || !p->has_profile) return;
+    if (p->state == SS_IDLE || p->state == SS_DISCONNECTED || p->state == SS_FAILED) return;
+    if (g_app.cfg->restore_count >= PLEX_MAX_RESTORE_SESSIONS) return;
+    RestoreSession *rs = &g_app.cfg->restore_sessions[g_app.cfg->restore_count++];
+    memset(rs, 0, sizeof *rs);
+    str_copy(rs->id, sizeof rs->id, p->profile.id);
+    str_copy(rs->name, sizeof rs->name, p->profile.name);
+    str_copy(rs->host, sizeof rs->host, p->profile.host);
+    rs->port = p->profile.port > 0 ? p->profile.port : (p->profile.protocol == PLEX_PROTO_TELNET ? 23 : 22);
+    rs->protocol = p->profile.protocol;
+    str_copy(rs->username, sizeof rs->username, p->profile.username);
+}
+
+static void wstr_append(wchar_t *dst, size_t cap, const wchar_t *src) {
+    size_t dl = wcslen(dst);
+    if (dl + 1 >= cap) return;
+    wcsncpy(dst + dl, src, cap - dl - 1);
+    dst[cap - 1] = 0;
+}
+
+static void maybe_restore_sessions(void) {
+    Config *cfg = g_app.cfg;
+    if (!cfg || cfg->restore_count <= 0) return;
+    int n = cfg->restore_count;
+    if (n > PLEX_MAX_RESTORE_SESSIONS) n = PLEX_MAX_RESTORE_SESSIONS;
+    wchar_t msg[2048];
+    wchar_t line[512];
+    msg[0] = 0;
+    _snwprintf(line, 512, L"上次退出时存在 %d 个处于连接状态的会话：\n", n);
+    line[511] = 0;
+    wstr_append(msg, 2048, line);
+    int shown = 0;
+    for (int i = 0; i < n && shown < 12; i++) {
+        const RestoreSession *rs = &cfg->restore_sessions[i];
+        wchar_t *wn = utf8_to_wide(rs->name[0] ? rs->name : rs->host);
+        wchar_t *wh = utf8_to_wide(rs->host);
+        _snwprintf(line, 512, L"  - %ls (%ls)\n", wn ? wn : L"", wh ? wh : L"");
+        line[511] = 0;
+        free(wn);
+        free(wh);
+        if (wcslen(msg) + wcslen(line) + 64 >= 2048) break;
+        wstr_append(msg, 2048, line);
+        shown++;
+    }
+    if (n > shown && wcslen(msg) + 96 < 2048) {
+        _snwprintf(line, 512, L"  …… 以及另外 %d 个\n", n - shown);
+        line[511] = 0;
+        wstr_append(msg, 2048, line);
+    }
+    wstr_append(msg, 2048, L"\n是否恢复这些会话？");
+    bool restore = MessageBoxW(g_app.main, msg, L"恢复会话", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON1) == IDYES;
+    /* Clear the snapshot before acting so a crash during restore cannot loop the prompt. */
+    RestoreSession saved[PLEX_MAX_RESTORE_SESSIONS];
+    int sc = n;
+    memcpy(saved, cfg->restore_sessions, (size_t)sc * sizeof saved[0]);
+    cfg->restore_count = 0;
+    App_SaveConfig();
+    if (!restore) return;
+    bool used_initial = false;
+    for (int i = 0; i < sc; i++) {
+        const RestoreSession *rs = &saved[i];
+        int idx = -1;
+        if (rs->id[0]) idx = config_find_profile_by_id(cfg, rs->id);
+        if (idx < 0 && rs->name[0]) idx = config_find_profile_by_name(cfg, rs->name);
+        Profile *prof = xcalloc(1, sizeof *prof);
+        if (!prof) continue;
+        if (idx >= 0) {
+            profile_copy(prof, &cfg->profiles[idx]);
+        } else {
+            profile_init_defaults(prof);
+            str_copy(prof->name, sizeof prof->name, rs->name[0] ? rs->name : rs->host);
+            str_copy(prof->host, sizeof prof->host, rs->host);
+            prof->port = rs->port > 0 ? rs->port : (rs->protocol == PLEX_PROTO_TELNET ? 23 : 22);
+            prof->protocol = rs->protocol;
+            str_copy(prof->username, sizeof prof->username, rs->username);
+        }
+        /* Reuse the initial empty local-shell tab for the first restored session. */
+        if (!used_initial) {
+            App_ConnectInActivePaneOrNewTab(prof, true);
+            used_initial = true;
+        } else {
+            App_NewTabWithProfile(prof, true);
+        }
+        free(prof);
+    }
+    focus_active_pane();
+}
+
 /* ---------------- window procedure ---------------- */
 
 static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -701,6 +791,12 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_DESTROY:
             g_app.closing = true;
+            if (g_app.cfg) {
+                g_app.cfg->restore_count = 0;
+                for (int i = 0; i < g_app.tab_count; i++) {
+                    if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], collect_restore_session, NULL);
+                }
+            }
             while (g_app.tab_count > 0) {
                 Tab *tab = g_app.tabs[g_app.tab_count - 1];
                 if (!tab) {
@@ -708,6 +804,16 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     continue;
                 }
                 App_CloseTab(tab, false);
+            }
+            {
+                WINDOWPLACEMENT wpl;
+                memset(&wpl, 0, sizeof wpl);
+                wpl.length = sizeof wpl;
+                if (g_app.cfg && GetWindowPlacement(hwnd, &wpl)) {
+                    bool maximized = wpl.showCmd == SW_SHOWMAXIMIZED ||
+                                     (wpl.showCmd == SW_SHOWMINIMIZED && (wpl.flags & WPF_RESTORETOMAXIMIZED) != 0);
+                    g_app.cfg->window_maximized = maximized;
+                }
             }
             App_SaveConfig();
             if (g_app.font) {
@@ -822,7 +928,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
         MessageBoxW(NULL, L"无法创建主窗口。", L"PlexShell", MB_OK | MB_ICONERROR);
         return 1;
     }
-    ShowWindow(hwnd, show == SW_HIDE ? SW_SHOW : show);
+    int nshow = show == SW_HIDE ? SW_SHOW : show;
+    if (g_app.cfg && nshow != SW_SHOWMINIMIZED) {
+        nshow = g_app.cfg->window_maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+    }
+    ShowWindow(hwnd, nshow);
     UpdateWindow(hwnd);
     if (g_cli.error[0]) {
         MessageBoxW(hwnd, g_cli.error, L"PlexShell 命令行", MB_OK | MB_ICONWARNING);
@@ -832,6 +942,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
         cli_connect_initial(&g_cli);
     }
     focus_active_pane();
+    maybe_restore_sessions();
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
