@@ -23,13 +23,14 @@
   - 密码与私钥口令使用 Windows DPAPI 加密保存，不落明文
 - **多标签页**：标签栏切换、关闭、`+` 新建本地 Shell 终端、溢出滚动、双击空白新建；每个标签编号前显示连接状态圆点（绿色已连接、橙色连接中、蓝色认证/打开中、红色未连接或失败）；非当前标签有远端输出时状态变为蓝底白色叹号提醒，切换到该标签后恢复为连接状态圆点；标签标题始终按“序号 会话名”显示（不随远端 shell 标题变化）
 - **窗口状态与会话恢复**：主窗口上次关闭时是否为最大化会保存到 `settings.json` 的 `window_maximized`，下次启动按该状态最大化或还原；若关闭时仍有处于连接状态的 SSH/Telnet 会话，会记录到 `restore_sessions`，下次启动弹出“恢复会话”确认框列出这些会话，选择“是”逐个重新连接（首个恢复会话直接复用启动时的默认空标签，其余新开标签页；优先按会话 ID 匹配当前配置，找不到则按名称或快照字段建立临时会话），选择“否”则清空快照不再提示
+- **工具 → 选项**：仿 Xshell 的“选项”对话框，含“常规”与“键盘和鼠标”两页。常规页可设置**会话文件夹路径**（`sessions.json` 所在目录，修改后立即重载该目录中的会话并同步写回；点“重置”恢复为默认数据目录）与**启动时打开的会话**（从已保存会话中选择，启动时自动按列表顺序打开，已打开的会话会跳过，首个会话复用默认空标签）；键盘和鼠标页可打开“自定义按键对应”编辑器（组合键 + 菜单功能/发送字符串，支持查找、新建、编辑、删除、重置为默认），并设置鼠标中间按钮/右按钮点击行为（不执行任何操作 / 打开弹出菜单 / 粘贴剪贴板内容）、选中文本后自动复制到剪贴板、双击选词使用的分隔符
 - **链接栏（Links）**：工具栏下方的链接栏显示 `folder` 为 `Links` 的会话（Xshell 的 Links 目录）；最左侧 Xshell 风格“小窗口+右箭头”按钮把当前会话加入链接栏（鼠标悬停显示“添加到链接栏”），链接项带书签图标，单击链接项连接会话，右键链接项弹出菜单（在新选项卡中打开 / 在新窗口中打开 / 删除 / 属性...），拖动链接项可调整顺序并保存到 `sessions.json`，下次启动保持新位置
 - **快速命令栏**：状态栏上方显示快速命令栏，可在 `查看 → 快速命令栏` 勾选显示或隐藏（默认显示）；双击空白处弹出“添加快速命令”对话框（名称可选、命令文本、发送时是否追加回车），单击按钮或按 `Ctrl+F1`、`Ctrl+F2`… 依次触发第 1、2… 条命令并发送到当前活动终端（已连接会话或本地 Shell）；鼠标悬停按钮时提示命令内容与快捷键（如 `ifconfig(Ctrl+F1)`）；右键按钮可编辑/删除，命令与显示状态保存到 `settings.json`（最多 12 条）
 - **本地 Shell**：新建的空标签、断开连接或远端退出后自动进入本地命令行（提示符 `[c:\~]$`），支持 `list` 查看保存的会话、`ssh <host> [port]` / `telnet <host> [port]` 直接连接（如 `ssh 192.168.23.6 61555`、`telnet 192.168.1.1 2323`，此时标签标题为 `IP:port`）、`open`、`clear`、`help`、`exit` 等命令（`Ctrl+D` 也可退出本地 Shell）；命令行支持行内编辑、历史记录与粘贴
 - **命令行启动（Xshell 5 兼容）**：支持 `-url telnet://host:port` / `-url ssh://[user@]host:port` 与 `-newtab <标题>`，可直接作为 **GNS3** 设备 Console 命令使用（如 `"D:\apps\PlexShell\PlexShell.exe" -url telnet://%h:%p -newtab %d`）；若已有 PlexShell 窗口在运行，会在该窗口中新开一个标签页连接并激活窗口，而不是再开一个新窗口
 - **外观配置**：配色方案（默认深色、Campbell、Solarized Dark/Light、One Dark、Dracula、亮色）、终端字体、字体大小与光标形状按**每个会话**独立配置，保存在 `sessions.json` 的会话属性中（会话属性对话框 → `外观` 页）；同一窗口内的不同会话/分屏窗格可各自使用不同配色、字体与字号。新建会话的默认字号固定为 9；`settings.json` 中的配色/字体/光标作为新建会话的初始值、`font_size` 供本地 Shell 使用（不再提供“工具 → 外观”菜单）
 - **分屏**：左右/上下分屏（二叉树嵌套，最多 16 个窗格），拖动分隔条调整比例、双击居中，关闭窗格
-- **复制粘贴**：鼠标选区（单击清除、拖动、双击选词、三击选行、边缘自动滚动）、`Ctrl+Insert` / `Shift+Insert` / `Ctrl+C` / `Ctrl+V` / `Ctrl+Shift+A`、多行粘贴确认、bracketed paste、右键菜单
+- **复制粘贴**：鼠标选区（单击清除、拖动、双击选词、三击选行、边缘自动滚动）、`Ctrl+Insert` / `Ctrl+Shift+C` 复制、`Shift+Insert` / `Ctrl+V` 粘贴、`Ctrl+C` 发送中断、`Ctrl+Shift+A` 全选、多行粘贴确认、bracketed paste、右键菜单
 - **日志记录**：TXT 与 HTML（带 SGR 颜色、时间戳）两种格式；点击工具栏/菜单 **日志** 按钮弹出保存对话框（默认路径为程序目录下的 `logs`，默认文件名按会话中配置的模板展开，如 `%n_%Y-%m-%d_%t.log`），可直接确定或改选目录/文件名；会话属性中可设置自动记录、文件模板、覆盖、时间戳、终端代码与启动时选择路径；日志按钮在记录中会高亮为绿色并带红色记录点
 - **终端体验**：256 色与真彩色、CJK 宽字符、回滚缓冲（默认 2000 行，滚轮/滚动条拖动翻阅，备用屏下滚轮转发为上下方向键）、备用屏、软换行复制、光标、选区高亮、滚动条
 - **输入与交互**：中文 IME 内联组合预览与候选窗跟随、鼠标上报（SGR 1006 等，按住 `Shift` 可强制本地选择）、字号缩放（`Ctrl+加号/减号/0`、`Ctrl+滚轮`）；工具栏按钮悬停时显示功能名称与快捷键提示
@@ -95,7 +96,7 @@ cmake --build build
 
 ```bash
 ./build/plex_tests.exe
-# 期望输出：plex_tests: 84 checks, 0 failures
+# 期望输出：plex_tests: 1720 checks, 0 failures
 ```
 
 ## 使用说明
@@ -143,10 +144,12 @@ cmake --build build
 
 ### 快捷键
 
+快捷键默认绑定保存在 `settings.json` 的 `keybindings` 中，可在 **工具 → 选项 → 键盘和鼠标 → 编辑** 中自定义（菜单功能或发送字符串）；下表为默认值。
+
 | 快捷键 | 功能 |
 | --- | --- |
-| `Ctrl+Insert` / `Ctrl+Shift+C` / 有选区时 `Ctrl+C` | 复制选区 |
-| 无选区时 `Ctrl+C` | 向远端发送 `^C` |
+| `Ctrl+Insert` / `Ctrl+Shift+C` | 复制选区 |
+| `Ctrl+C` | 向远端发送 `^C`（本地 Shell 中取消当前行；可在按键对应中另行绑定为复制） |
 | `Shift+Insert` / `Ctrl+V` / `Ctrl+Shift+V` | 粘贴（多行时二次确认，支持 bracketed paste） |
 | `Ctrl+A` | 向远端发送 `^A`（本地 Shell 中移到行首） |
 | `Ctrl+Shift+A` | 全选当前屏幕 |
@@ -168,8 +171,9 @@ cmake --build build
 
 ### 鼠标操作
 
-- 左键拖动选择文本；双击选词；三击选整行
-- 右键打开上下文菜单（复制/粘贴/全选/新建标签页/分屏/关闭窗格/日志/断开/重连/关闭标签页）
+- 左键拖动选择文本；双击按“分隔符”设置选词；三击选整行；可在选项中开启“选中文本后自动复制到剪贴板”
+- 右键打开上下文菜单（复制/粘贴/全选/新建标签页/分屏/关闭窗格/日志/断开/重连/关闭标签页）；可在选项中改为粘贴剪贴板内容或不执行任何操作
+- 中键默认不执行任何操作，可在选项中设为打开上下文菜单或粘贴剪贴板内容（远端开启鼠标上报时中键仍转发给远端）
 - 链接栏中右键单击会话项打开该会话属性对话框
 - 滚轮滚动回滚缓冲（光标位于哪个窗格就滚动哪个窗格，不要求该窗格拥有键盘焦点）；拖动右侧滚动条滑块可快速定位，点击轨道上下翻页
 - 远端处于备用屏（如 `less` / `vim` 等分页或全屏程序）时，滚轮会按 3 行/格发送上下方向键，便于上下翻阅
@@ -187,10 +191,10 @@ cmake --build build
 | 文件 | 路径 | 说明 |
 | --- | --- | --- |
 | `sessions.json` | `%APPDATA%\PlexShell\` | 会话列表（含每个会话的外观：`color_scheme`、`font_family`、`font_size`、`cursor_style`），密码/口令字段为 DPAPI 加密后的 Base64 |
-| `settings.json` | `%APPDATA%\PlexShell\` | 全局设置（滚动缓冲行数、多行粘贴确认、选中即复制、状态栏与快速命令栏显示状态、快速命令，以及新建会话/本地 Shell 使用的默认外观、窗口最大化状态与待恢复会话快照） |
+| `settings.json` | `%APPDATA%\PlexShell\` | 全局设置（滚动缓冲行数、多行粘贴确认、选中即复制、状态栏与快速命令栏显示状态、快速命令、会话文件夹路径、启动时打开的会话、鼠标按键行为、选词分隔符、自定义按键对应，以及新建会话/本地 Shell 使用的默认外观、窗口最大化状态与待恢复会话快照） |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts` | 主机密钥记录，格式 `host[:port] algo base64key` |
 
-`settings.json` 常用字段（其中 `color_scheme`/`font_family`/`cursor_style` 作为新会话的初始外观，`font_size` 供无会话的本地 Shell 使用；新建会话字号固定默认 9，各会话自身的值存于 `sessions.json`；`window_maximized` 记录主窗口上次关闭时是否为最大化，下次启动按该状态最大化或还原；`restore_sessions` 记录上次关闭时仍处于连接状态的会话快照（`id`/`name`/`host`/`port`/`protocol`/`username`，最多 32 条），启动时据此询问是否恢复，确认或拒绝后即清空）：
+`settings.json` 常用字段（其中 `color_scheme`/`font_family`/`cursor_style` 作为新会话的初始外观，`font_size` 供无会话的本地 Shell 使用；新建会话字号固定默认 9，各会话自身的值存于 `sessions.json`；`window_maximized` 记录主窗口上次关闭时是否为最大化，下次启动按该状态最大化或还原；`restore_sessions` 记录上次关闭时仍处于连接状态的会话快照（`id`/`name`/`host`/`port`/`protocol`/`username`，最多 32 条），启动时据此询问是否恢复，确认或拒绝后即清空；`session_dir` 为空表示使用默认目录；`startup_sessions` 按会话 ID 列出启动时打开的会话（最多 16 条）；`mouse_middle`/`mouse_right` 为 0=不执行任何操作、1=打开弹出菜单、2=粘贴剪贴板内容（默认中键 0、右键 1）；`word_delimiters` 为双击选词分隔符；`keybindings` 为按键对应数组，每项 `{ "combo", "type", "action", "param" }`，`type` 0=菜单功能、1=发送字符串，`action` 为菜单命令 ID，`param` 为动作参数或待发送文本）：
 
 ```json
 {
@@ -204,6 +208,14 @@ cmake --build build
   "log_dir": "C:\\Users\\<user>\\Documents\\PlexShell\\Logs",
   "show_statusbar": true,
   "show_quick_cmd": true,
+  "session_dir": "",
+  "startup_sessions": [],
+  "mouse_middle": 0,
+  "mouse_right": 1,
+  "word_delimiters": "\\:;~`!@#$%^&*()-=+|[]{}'\",.<>/?",
+  "keybindings": [
+    { "combo": "Ctrl+Shift+C", "type": 0, "action": 1010, "param": "" }
+  ],
   "window_maximized": false,
   "restore_sessions": [],
   "quick_cmds": [
@@ -224,7 +236,7 @@ cmake --build build
 ```
 src/
   main.c            入口、菜单、主窗口消息分发、DPI
-  core/             util / config(JSON+DPAPI) / theme / known_hosts / logger / style
+  core/             util / config(JSON+DPAPI) / keymap / theme / known_hosts / logger / style
   term/             term.c：libvterm 封装、滚动缓冲、快照、输入/鼠标编码、复制与选词
   ssh/              session.c：每会话 worker 线程、连接/握手/认证/PTY、非阻塞收发、日志
   ui/
@@ -237,19 +249,19 @@ src/
     plexshell.ico   应用图标（资源内嵌副本，16–256 px 多尺寸 ICO）
 assets/icons/       图标资源集：plexshell.ico（多尺寸）、plexshell.svg（矢量源）、
                     plexshell-{16,24,32,48,64,128,256,512,1024}.png
-tests/test_main.c   单元测试（84 项检查）
+tests/test_main.c   单元测试（1720 项检查）
 docs/design.md      详细设计文档
 ```
 
 ## 当前状态与路线图
 
-第一阶段功能已实现，单元测试全部通过（84/84）。真实 SSH 服务器的端到端登录与终端画面视觉效果仍需在桌面环境实测确认。
+第一阶段功能已实现，单元测试全部通过（1720/1720）。真实 SSH 服务器的端到端登录与终端画面视觉效果仍需在桌面环境实测确认。
 
 后续阶段候选：
 
-- 完整设置界面（滚动缓冲、粘贴行为、日志默认目录等；会话外观在会话属性中配置）
+- 选项对话框补充更多页面（滚动缓冲、粘贴行为、日志默认目录等；会话外观在会话属性中配置）
 - SFTP 文件传输、Zmodem、SSH 隧道/端口转发、代理支持
-- 自定义键盘映射、Xshell 会话导入
+- Xshell 会话导入
 - 标签拖拽重排/分离、查找、自动重连、同步输入
 - 本地 SSH 测试服务与端到端自动化验证
 

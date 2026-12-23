@@ -4,6 +4,8 @@
 #include <wchar.h>
 
 #include "core/config.h"
+#include "core/keymap.h"
+#include "ui/resource.h"
 #include "core/known_hosts.h"
 #include "core/logger.h"
 #include "term/term.h"
@@ -62,6 +64,14 @@ static char *read_file_utf8(const wchar_t *path, size_t *len_out) {
     CloseHandle(h);
     if (len_out) *len_out = rd;
     return buf;
+}
+
+static void write_file_utf8(const wchar_t *path, const char *text) {
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD wr = 0;
+    WriteFile(h, text, (DWORD)strlen(text), &wr, NULL);
+    CloseHandle(h);
 }
 
 static void test_util(void) {
@@ -253,6 +263,7 @@ static void test_term(void) {
     }
     PlexFrame f2;
     term_frame_init(&f2);
+    CHECK(term_scroll_seq(t2) > 0);
     term_snapshot(t2, 0, &f2);
     CHECK(f2.sb_count >= 3);
     CHECK(f2.view_top == f2.sb_count);
@@ -320,9 +331,242 @@ static void test_term(void) {
     int sl, sc, el, ec;
     CHECK(term_select_word(t, 0, 3, &sl, &sc, &el, &ec));
     CHECK(sl == 0 && sc == 0 && el == 0 && ec == 4);
+
+    /* custom word delimiters affect double-click selection */
+    Term *td = term_create(4, 20, 100);
+    FEED(td, "\x1b[2J\x1b[Hfoo:bar baz\r\n");
+    CHECK(term_select_word_ex(td, 0, 5, ":", &sl, &sc, &el, &ec));
+    CHECK(sl == 0 && sc == 4 && el == 0 && ec == 6);
+    CHECK(term_select_word_ex(td, 0, 5, "", &sl, &sc, &el, &ec));
+    CHECK(sl == 0 && sc == 0 && el == 0 && ec == 6);
+    CHECK(term_select_word(td, 0, 8, &sl, &sc, &el, &ec));
+    CHECK(sl == 0 && sc == 8 && el == 0 && ec == 10);
+    term_destroy(td);
+
+    /* default delimiter set splits on backslash / colon / semicolon but keeps underscore */
+    Term *te = term_create(4, 20, 100);
+    FEED(te, "\x1b[2J\x1b[H" "a\\b:c;d_e\r\n");
+    CHECK(term_select_word(te, 0, 2, &sl, &sc, &el, &ec));
+    CHECK(sl == 0 && sc == 2 && el == 0 && ec == 2);
+    CHECK(term_select_word(te, 0, 6, &sl, &sc, &el, &ec));
+    CHECK(sl == 0 && sc == 6 && el == 0 && ec == 8);
+    term_destroy(te);
+
     sb_free(&sb);
     term_frame_free(&f);
     term_destroy(t);
+}
+
+static void test_keymap(void) {
+    int vk = 0;
+    bool ctrl = false, shift = false, alt = false;
+    CHECK(keymap_parse_combo("Ctrl+Shift+C", &vk, &ctrl, &shift, &alt));
+    CHECK(vk == 'C' && ctrl && shift && !alt);
+    CHECK(keymap_parse_combo("ctrl+shift+c", &vk, &ctrl, &shift, &alt));
+    CHECK(vk == 'C' && ctrl && shift && !alt);
+    CHECK(keymap_parse_combo("Alt+1", &vk, &ctrl, &shift, &alt));
+    CHECK(vk == '1' && !ctrl && !shift && alt);
+    CHECK(keymap_parse_combo("Ctrl+Tab", &vk, &ctrl, &shift, &alt));
+    CHECK(vk == VK_TAB && ctrl && !shift && !alt);
+    CHECK(keymap_parse_combo("Ctrl+Insert", &vk, &ctrl, &shift, &alt));
+    CHECK(vk == VK_INSERT && ctrl && !shift && !alt);
+    CHECK(keymap_parse_combo("F5", &vk, &ctrl, &shift, &alt));
+    CHECK(vk == VK_F5 && !ctrl && !shift && !alt);
+    CHECK(keymap_parse_combo("Ctrl+Plus", &vk, &ctrl, &shift, &alt));
+    CHECK(vk == VK_OEM_PLUS && ctrl);
+    CHECK(keymap_parse_combo("Ctrl+NumPlus", &vk, &ctrl, &shift, &alt));
+    CHECK(vk == VK_ADD && ctrl);
+    CHECK(!keymap_parse_combo("", NULL, NULL, NULL, NULL));
+    CHECK(!keymap_parse_combo("Ctrl+", NULL, NULL, NULL, NULL));
+    CHECK(!keymap_parse_combo("Hyper+C", NULL, NULL, NULL, NULL));
+    CHECK(!keymap_parse_combo("Ctrl+Bogus", NULL, NULL, NULL, NULL));
+
+    char buf[64];
+    keymap_format_combo('C', true, true, false, buf, sizeof buf);
+    CHECK_STR_EQ(buf, "Ctrl+Shift+C");
+    keymap_format_combo(VK_TAB, true, false, false, buf, sizeof buf);
+    CHECK_STR_EQ(buf, "Ctrl+Tab");
+    keymap_format_combo('1', false, false, true, buf, sizeof buf);
+    CHECK_STR_EQ(buf, "Alt+1");
+    keymap_format_combo(VK_ADD, true, false, false, buf, sizeof buf);
+    CHECK_STR_EQ(buf, "Ctrl+NumPlus");
+    keymap_format_combo(VK_F12, false, false, false, buf, sizeof buf);
+    CHECK_STR_EQ(buf, "F12");
+
+    CHECK(keymap_match("Ctrl+Shift+C", 'C', true, true, false));
+    CHECK(!keymap_match("Ctrl+Shift+C", 'C', true, false, false));
+    CHECK(!keymap_match("Ctrl+Shift+C", 'V', true, true, false));
+
+    KeyBinding kb[PLEX_MAX_KEYBINDS];
+    int count = 0;
+    keymap_set_defaults(kb, &count);
+    CHECK(count == 54);
+    bool found_copy = false, found_goto = false, found_tab = false;
+    bool found_altn = false, found_f1 = false, found_altw = false;
+    for (int i = 0; i < count; i++) {
+        CHECK(keymap_parse_combo(kb[i].combo, NULL, NULL, NULL, NULL));
+        if (keymap_match(kb[i].combo, 'C', true, true, false) && kb[i].action == IDM_EDIT_COPY) found_copy = true;
+        if (keymap_match(kb[i].combo, '5', false, false, true) && kb[i].action == IDM_TAB_GOTO &&
+            strcmp(kb[i].param, "5") == 0)
+            found_goto = true;
+        if (keymap_match(kb[i].combo, 'G', false, false, true)) found_tab = true;
+        if (keymap_match(kb[i].combo, 'N', false, false, true) && kb[i].action == IDM_FILE_NEW_SESSION) found_altn = true;
+        if (keymap_match(kb[i].combo, VK_F1, true, false, false) && kb[i].action == IDM_QUICKCMD_BASE) found_f1 = true;
+        if (keymap_match(kb[i].combo, 'W', false, false, true) && kb[i].action == IDM_VIEW_CLOSE_PANE) found_altw = true;
+    }
+    CHECK(found_copy);
+    CHECK(found_goto);
+    CHECK(!found_tab);
+    CHECK(found_altn);
+    CHECK(found_f1);
+    CHECK(found_altw);
+
+    int action_count = 0;
+    const KeymapAction *actions = keymap_actions(&action_count);
+    CHECK(actions != NULL && action_count >= 40);
+    CHECK(keymap_find_action(IDM_EDIT_COPY) != NULL);
+    CHECK(keymap_find_action(IDM_TAB_GOTO) != NULL);
+    CHECK(keymap_find_action(IDM_QUICKCMD_BASE + 11) != NULL);
+    CHECK(keymap_find_action(0x7FFFFFFF) == NULL);
+}
+
+static void test_config_options(void) {
+    Config *def = xcalloc(1, sizeof(Config));
+    config_defaults(def);
+    CHECK(def->mouse_middle == 0);
+    CHECK(def->mouse_right == 1);
+    CHECK(def->keybind_count == 54);
+    CHECK_STR_EQ(def->word_delimiters, PLEX_WORD_DELIM_DEFAULT);
+    CHECK(strchr(def->word_delimiters, '\\') != NULL);
+    CHECK(strchr(def->word_delimiters, '@') != NULL);
+    CHECK(strchr(def->word_delimiters, '_') == NULL);
+    CHECK(def->startup_count == 0);
+    CHECK(def->session_dir[0] == 0);
+    free(def);
+
+    wchar_t alt[MAX_PATH];
+    _snwprintf(alt, MAX_PATH, L"%ls\\alt_sessions", g_tmp);
+    char *alt_utf8_w = wide_to_utf8(alt);
+    char alt_utf8[512];
+    str_copy(alt_utf8, sizeof alt_utf8, alt_utf8_w ? alt_utf8_w : "");
+    free(alt_utf8_w);
+
+    Config *cfg = xcalloc(1, sizeof(Config));
+    config_defaults(cfg);
+    Profile *p = xcalloc(1, sizeof(Profile));
+    profile_init_defaults(p);
+    str_copy(p->name, sizeof p->name, "选项会话");
+    str_copy(p->host, sizeof p->host, "192.0.2.20");
+    p->port = 22;
+    StrBuf err;
+    sb_init(&err);
+    CHECK(profile_add(cfg, p, &err));
+    CHECK(cfg->profile_count == 1);
+    str_copy(cfg->session_dir, sizeof cfg->session_dir, alt_utf8);
+    str_copy(cfg->startup_sessions[0], PLEX_PROFILE_ID_LEN, cfg->profiles[0].id);
+    cfg->startup_count = 1;
+    str_copy(cfg->startup_sessions[1], PLEX_PROFILE_ID_LEN, "missing-id");
+    cfg->startup_count = 2;
+    cfg->mouse_middle = 2;
+    cfg->mouse_right = 0;
+    cfg->copy_on_select = true;
+    str_copy(cfg->word_delimiters, sizeof cfg->word_delimiters, ":");
+    str_copy(cfg->keybinds[0].combo, sizeof cfg->keybinds[0].combo, "Ctrl+Shift+K");
+    cfg->keybinds[0].type = PLEX_KB_TYPE_STRING;
+    cfg->keybinds[0].action = 0;
+    str_copy(cfg->keybinds[0].param, sizeof cfg->keybinds[0].param, "echo hi\n");
+    CHECK(config_save(cfg));
+    sb_free(&err);
+
+    wchar_t spath[MAX_PATH];
+    _snwprintf(spath, MAX_PATH, L"%ls\\settings.json", g_tmp);
+    char *json = read_file_utf8(spath, NULL);
+    CHECK(json != NULL);
+    if (json) {
+        CHECK(strstr(json, "\"mouse_middle\"") != NULL);
+        CHECK(strstr(json, "\"mouse_right\"") != NULL);
+        CHECK(strstr(json, "\"word_delimiters\"") != NULL);
+        CHECK(strstr(json, "\"session_dir\"") != NULL);
+        CHECK(strstr(json, "\"Ctrl+Shift+K\"") != NULL);
+        CHECK(strstr(json, "\"startup_sessions\"") != NULL);
+        CHECK(strstr(json, "\"keybindings\"") != NULL);
+        free(json);
+    }
+    wchar_t spath2[MAX_PATH];
+    _snwprintf(spath2, MAX_PATH, L"%ls\\sessions.json", alt);
+    char *json2 = read_file_utf8(spath2, NULL);
+    CHECK(json2 != NULL);
+    if (json2) {
+        CHECK(strstr(json2, "选项会话") != NULL);
+        free(json2);
+    }
+
+    Config *back = xcalloc(1, sizeof(Config));
+    CHECK(config_load(back));
+    CHECK(back->profile_count == 1);
+    CHECK_STR_EQ(back->profiles[0].name, "选项会话");
+    CHECK_STR_EQ(back->session_dir, alt_utf8);
+    CHECK(back->startup_count == 2);
+    CHECK_STR_EQ(back->startup_sessions[0], cfg->profiles[0].id);
+    CHECK_STR_EQ(back->startup_sessions[1], "missing-id");
+    CHECK(back->mouse_middle == 2 && back->mouse_right == 0);
+    CHECK(back->copy_on_select);
+    CHECK_STR_EQ(back->word_delimiters, ":");
+    CHECK(back->keybind_count == 54);
+    CHECK_STR_EQ(back->keybinds[0].combo, "Ctrl+Shift+K");
+    CHECK(back->keybinds[0].type == PLEX_KB_TYPE_STRING);
+    CHECK_STR_EQ(back->keybinds[0].param, "echo hi\n");
+
+    /* switch the effective session folder and reload profiles from it */
+    wchar_t alt2[MAX_PATH];
+    _snwprintf(alt2, MAX_PATH, L"%ls\\alt_sessions2", g_tmp);
+    char *alt2_w = wide_to_utf8(alt2);
+    char alt2_utf8[512];
+    str_copy(alt2_utf8, sizeof alt2_utf8, alt2_w ? alt2_w : "");
+    free(alt2_w);
+    Config *other = xcalloc(1, sizeof(Config));
+    config_defaults(other);
+    Profile *q = xcalloc(1, sizeof(Profile));
+    profile_init_defaults(q);
+    str_copy(q->name, sizeof q->name, "另一个目录会话");
+    str_copy(q->host, sizeof q->host, "192.0.2.21");
+    str_copy(other->session_dir, sizeof other->session_dir, alt2_utf8);
+    sb_init(&err);
+    CHECK(profile_add(other, q, &err));
+    CHECK(config_save(other));
+    sb_free(&err);
+    CHECK(config_load_sessions_from_dir(back, alt2_utf8));
+    CHECK(back->profile_count == 1);
+    CHECK_STR_EQ(back->profiles[0].name, "另一个目录会话");
+    CHECK(back->startup_count == 2);
+    CHECK(back->keybind_count == 54);
+
+    /* version 1 settings only had the original shortcut set: newer defaults are merged in */
+    _snwprintf(spath, MAX_PATH, L"%ls\\settings.json", g_tmp);
+    write_file_utf8(spath,
+                    "{\"version\":1,\"keybindings\":[{\"combo\":\"Ctrl+Shift+K\",\"type\":0,\"action\":1010,"
+                    "\"param\":\"\"}]}");
+    Config *mig = xcalloc(1, sizeof(Config));
+    CHECK(config_load(mig));
+    CHECK_STR_EQ(mig->keybinds[0].combo, "Ctrl+Shift+K");
+    bool mig_altn = false, mig_f1 = false;
+    for (int i = 0; i < mig->keybind_count; i++) {
+        if (keymap_match(mig->keybinds[i].combo, 'N', false, false, true) &&
+            mig->keybinds[i].action == IDM_FILE_NEW_SESSION)
+            mig_altn = true;
+        if (keymap_match(mig->keybinds[i].combo, VK_F1, true, false, false) &&
+            mig->keybinds[i].action == IDM_QUICKCMD_BASE)
+            mig_f1 = true;
+        for (int j = i + 1; j < mig->keybind_count; j++) CHECK(!str_ieq(mig->keybinds[i].combo, mig->keybinds[j].combo));
+    }
+    CHECK(mig_altn && mig_f1);
+    free(mig);
+
+    free(q);
+    free(other);
+    free(back);
+    free(p);
+    free(cfg);
 }
 
 int main(void) {
@@ -332,6 +576,8 @@ int main(void) {
     test_known_hosts();
     test_logger();
     test_term();
+    test_keymap();
+    test_config_options();
     printf("plex_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

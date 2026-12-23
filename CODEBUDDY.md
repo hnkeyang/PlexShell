@@ -32,7 +32,7 @@ cmake --build build
 ./build/plex_tests.exe
 ```
 
-- 期望测试输出：`plex_tests: 84 checks, 0 failures`。
+- 期望测试输出：`plex_tests: 1720 checks, 0 failures`。
 - 构建产物：`build/PlexShell.exe`（主程序）、`build/plex_tests.exe`（单元测试）。
 - 首次配置前需安装 MSYS2 包：`mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,libssh2,openssl,libvterm,cjson}`。
 - Windows 下重建报 `cannot open output file PlexShell.exe: Permission denied` 时，先结束正在运行的 `PlexShell.exe` 再构建。
@@ -48,7 +48,8 @@ src/
   main.c            入口 wWinMain、菜单命令分发、主窗口消息、Per-Monitor V2 DPI
   core/
     util.c/.h        堆分配 xcalloc、UTF-8/宽字符转换、原子写文件等
-    config.c/.h      sessions.json / settings.json 读写、DPAPI 凭据加解密
+    config.c/.h      sessions.json / settings.json 读写、会话文件夹切换、DPAPI 凭据加解密
+    keymap.c/.h      按键组合解析/格式化/匹配、默认快捷键与菜单动作表
     known_hosts.c/.h 主机密钥指纹记录与校验
     logger.c/.h      TXT / HTML(ANSI 颜色+时间戳) 日志状态机
     style.h          经典浅色主题颜色、尺寸常量
@@ -61,9 +62,9 @@ src/
     pane.c           PlexPane 终端窗格：键盘/IME/鼠标/剪贴板/右键菜单/会话事件
     chrome.c         自绘控件：工具栏、标签栏、会话管理器、状态栏、TabView、分隔条
     render.c         Direct2D / DirectWrite 终端渲染（Consolas + 微软雅黑 CJK 回退）
-    dialogs.c        会话属性/快速连接/密码提示/主机密钥确认/文件选择
+    dialogs.c        会话属性/快速连接/选项(常规/键盘和鼠标)/按键对应编辑/启动会话选择/密码提示/主机密钥确认/文件选择
     resource.h、resources.rc、resources.manifest
-tests/test_main.c    单元测试（当前 84 项检查）
+tests/test_main.c    单元测试（当前 1720 项检查）
 docs/design.md       第一阶段详细设计文档（13 章）
 README.md            使用说明、快捷键、配置路径与路线图
 ```
@@ -92,7 +93,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 
 ## 当前进度与验证状态
 
-- 第一阶段功能已实现并提交；单元测试 **84/84 通过**。
+- 第一阶段功能已实现并提交；单元测试 **1720/1720 通过**。
 - 已做 GUI 冒烟（窗口/菜单/工具栏/标签栏/会话管理器/状态栏、会话属性与快速连接对话框、左右与上下分屏、关闭窗格、多标签、面板显隐、状态栏列行变化、连接失败错误提示、干净退出）。
 - **尚未验证，接手后优先补测**：
   - 真实 SSH 服务器的端到端登录（密码/公钥/键盘交互）、PTY 交互与断开重连。

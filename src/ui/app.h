@@ -32,6 +32,7 @@ struct Pane {
     int margin_y;
     int sb_width;
     int scroll_offset;
+    unsigned long long sb_base; /* scrollback global base = term_scroll_seq - frame.sb_count */
 
     /* Selection in unified absolute coordinates, normalized (line0 <= line1). */
     bool sel_active;
@@ -252,11 +253,13 @@ void renderer_paint(Pane *p);
 /* dialogs.c */
 void dialogs_show_session(HWND parent, int profile_index);
 void dialogs_show_quick(HWND parent);
+void dialogs_show_options(HWND parent);
 bool dialogs_show_quickcmd(HWND parent, bool edit, QuickCmd *cmd);
 bool dialogs_ask_prompt(HWND parent, const wchar_t *title, const wchar_t *text, bool echo, wchar_t *out, size_t cap);
 bool dialogs_ask_confirm(HWND parent, const wchar_t *title, const wchar_t *text);
 bool dialogs_browse_key(HWND parent, wchar_t *path, size_t cap);
 bool dialogs_browse_logfile(HWND parent, const wchar_t *initial, wchar_t *out, size_t cap);
 bool dialogs_browse_folder(HWND parent, wchar_t *path, size_t cap);
+bool dialogs_browse_folder_titled(HWND parent, const wchar_t *title, wchar_t *path, size_t cap);
 
 #endif

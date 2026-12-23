@@ -1,4 +1,5 @@
 #include "term/term.h"
+#include "core/config.h"
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -23,6 +24,7 @@ struct Term {
     PlexLine *sb;
     int sb_start;
     int sb_count;
+    unsigned long long sb_pushed; /* total lines pushed into scrollback (monotonic) */
 
     int cursor_r;
     int cursor_c;
@@ -170,6 +172,7 @@ static int cb_sb_pushline(int cols, const VTermScreenCell *cells, void *user) {
         t->sb[(t->sb_start + t->sb_count) % t->sb_cap] = nl;
         t->sb_count++;
     }
+    t->sb_pushed++;
     return 1;
 }
 
@@ -637,15 +640,20 @@ void term_copy_range(Term *t, int abs_start, int start_col, int abs_end, int end
     LeaveCriticalSection(&t->cs);
 }
 
-static bool word_char(uint32_t cp) {
+static bool word_char(uint32_t cp, const char *delims) {
     if (cp >= 0x80) return true;
     if (cp == ' ' || cp == '\t' || cp == 0) return false;
-    return isalnum((int)cp) || cp == '_' || cp == '-' || cp == '.' || cp == '/' || cp == ':' || cp == '@' ||
-           cp == '%' || cp == '+' || cp == '~' || cp == '=' || cp == '?' || cp == '&' || cp == '#' || cp == ',';
+    for (const unsigned char *p = (const unsigned char *)delims; p && *p; p++) {
+        if (*p >= 0x80) continue;
+        if ((uint32_t)*p == cp) return false;
+    }
+    return true;
 }
 
-bool term_select_word(Term *t, int abs_line, int col, int *sline, int *scol, int *eline, int *ecol) {
+bool term_select_word_ex(Term *t, int abs_line, int col, const char *delims, int *sline, int *scol, int *eline,
+                         int *ecol) {
     if (!t || !sline || !scol || !eline || !ecol) return false;
+    if (!delims) delims = PLEX_WORD_DELIM_DEFAULT;
     EnterCriticalSection(&t->cs);
     int sb_disp = t->alt_screen ? 0 : t->sb_count;
     int total = sb_disp + t->rows;
@@ -661,12 +669,12 @@ bool term_select_word(Term *t, int abs_line, int col, int *sline, int *scol, int
         return false;
     }
     int s = col, e = col;
-    if (!word_char(scratch[col].ch)) {
+    if (!word_char(scratch[col].ch, delims)) {
         while (s > 0 && scratch[s - 1].ch == scratch[col].ch) s--;
         while (e < cols - 1 && scratch[e + 1].ch == scratch[col].ch) e++;
     } else {
-        while (s > 0 && word_char(scratch[s - 1].ch)) s--;
-        while (e < cols - 1 && word_char(scratch[e + 1].ch)) e++;
+        while (s > 0 && word_char(scratch[s - 1].ch, delims)) s--;
+        while (e < cols - 1 && word_char(scratch[e + 1].ch, delims)) e++;
     }
     *sline = abs_line;
     *scol = s;
@@ -675,4 +683,16 @@ bool term_select_word(Term *t, int abs_line, int col, int *sline, int *scol, int
     free(scratch);
     LeaveCriticalSection(&t->cs);
     return true;
+}
+
+bool term_select_word(Term *t, int abs_line, int col, int *sline, int *scol, int *eline, int *ecol) {
+    return term_select_word_ex(t, abs_line, col, NULL, sline, scol, eline, ecol);
+}
+
+unsigned long long term_scroll_seq(Term *t) {
+    if (!t) return 0;
+    EnterCriticalSection(&t->cs);
+    unsigned long long v = t->sb_pushed;
+    LeaveCriticalSection(&t->cs);
+    return v;
 }

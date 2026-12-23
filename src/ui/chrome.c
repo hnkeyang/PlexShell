@@ -132,7 +132,7 @@ static const ToolbarItem g_tb_items[] = {
     {IDM_VIEW_PANEL, L"会话管理器", L"会话管理器 (Alt+O)", true},
     {IDM_VIEW_SPLIT_H, L"左右分屏", L"左右分屏 (Alt+H)", true},
     {IDM_VIEW_SPLIT_V, L"上下分屏", L"上下分屏 (Alt+V)", false},
-    {IDM_EDIT_COPY, L"复制", L"复制选区 (Ctrl+Insert / Ctrl+C)", true},
+    {IDM_EDIT_COPY, L"复制", L"复制选区 (Ctrl+Insert / Ctrl+Shift+C)", true},
     {IDM_EDIT_PASTE, L"粘贴", L"粘贴 (Shift+Insert / Ctrl+V)", false},
     {IDM_TOOLS_LOG, L"日志", L"日志记录 (Alt+L)", true},
     {IDM_TOOLS_DISCONNECT, L"断开", L"断开连接 (Alt+D)", false},

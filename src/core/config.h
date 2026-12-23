@@ -48,12 +48,24 @@ typedef struct {
 
 #define PLEX_MAX_QUICK_CMDS 12
 #define PLEX_MAX_RESTORE_SESSIONS 32
+#define PLEX_MAX_STARTUP_SESSIONS 16
+#define PLEX_MAX_KEYBINDS 64
+#define PLEX_KB_TYPE_MENU 0
+#define PLEX_KB_TYPE_STRING 1
+#define PLEX_WORD_DELIM_DEFAULT "\\:;~`!@#$%^&*()-=+|[]{}'\",.<>/?"
 
 typedef struct {
     char name[64];
     char text[512];
     bool enter;
 } QuickCmd;
+
+typedef struct {
+    char combo[64];  /* Canonical text such as "Ctrl+Shift+C" */
+    int type;        /* PLEX_KB_TYPE_MENU / PLEX_KB_TYPE_STRING */
+    int action;      /* Menu command ID when type == PLEX_KB_TYPE_MENU */
+    char param[256]; /* Tab index / quick command index / text to send */
+} KeyBinding;
 
 /* Snapshot of a pane that was still connected when the app was closed. */
 typedef struct {
@@ -76,12 +88,20 @@ typedef struct {
     char color_scheme[32];
     int cursor_style; /* 0 = block, 1 = underline, 2 = bar */
     char log_dir[512];
+    char session_dir[512]; /* Empty means the default data directory. */
     char last_profile[PLEX_PROFILE_ID_LEN];
     bool show_statusbar;
     bool show_quick_cmd;
     bool window_maximized;
     RestoreSession restore_sessions[PLEX_MAX_RESTORE_SESSIONS];
     int restore_count;
+    char startup_sessions[PLEX_MAX_STARTUP_SESSIONS][PLEX_PROFILE_ID_LEN];
+    int startup_count;
+    int mouse_middle; /* 0 = do nothing, 1 = popup menu, 2 = paste */
+    int mouse_right;  /* 0 = do nothing, 1 = popup menu, 2 = paste */
+    char word_delimiters[128];
+    KeyBinding keybinds[PLEX_MAX_KEYBINDS];
+    int keybind_count;
     QuickCmd quick_cmds[PLEX_MAX_QUICK_CMDS];
     int quick_cmd_count;
 } Config;
@@ -92,6 +112,9 @@ bool config_load(Config *cfg);
 bool config_save(const Config *cfg);
 void config_default_log_dir(char *out, size_t cap);
 void config_effective_log_dir(const Config *cfg, const Profile *p, char *out, size_t cap);
+void config_default_session_dir(char *out, size_t cap);
+void config_effective_session_dir(const Config *cfg, char *out, size_t cap);
+bool config_load_sessions_from_dir(Config *cfg, const char *dir_utf8);
 
 void profile_init_defaults(Profile *p);
 void profile_copy(Profile *dst, const Profile *src);

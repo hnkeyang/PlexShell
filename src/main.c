@@ -1,5 +1,6 @@
 #include "ui/app.h"
 #include "core/config.h"
+#include "core/keymap.h"
 #include "core/util.h"
 
 #include <commctrl.h>
@@ -341,26 +342,23 @@ static bool cli_forward_existing(const CliOptions *o) {
 
 /* ---------------- menus ---------------- */
 
-static int menu_alt_command(WPARAM vk) {
-    switch (vk) {
-        case 'N': return IDM_FILE_NEW_SESSION;
-        case 'Q': return IDM_FILE_QUICK_CONNECT;
-        case 'P': return IDM_FILE_PROPERTIES;
-        case 'X': return IDM_FILE_EXIT;
-        case 'O': return IDM_VIEW_PANEL;
-        case 'T': return IDM_VIEW_TOOLBAR;
-        case 'B': return IDM_VIEW_TABBAR;
-        case 'U': return IDM_VIEW_STATUSBAR;
-        case 'K': return IDM_VIEW_QUICKCMD;
-        case 'H': return IDM_VIEW_SPLIT_H;
-        case 'V': return IDM_VIEW_SPLIT_V;
-        case 'W': return IDM_VIEW_CLOSE_PANE;
-        case 'L': return IDM_TOOLS_LOG;
-        case 'D': return IDM_TOOLS_DISCONNECT;
-        case 'R': return IDM_TOOLS_RECONNECT;
-        case 'A': return IDM_HELP_ABOUT;
-        default: return 0;
+/* Dispatch an Alt+<key> shortcut from the configured keybindings while focus may be
+   on the menu bar, panel, toolbar or any other child window, not just a terminal pane. */
+static bool dispatch_alt_binding(WPARAM vk, bool shift) {
+    if (!g_app.cfg) return false;
+    for (int i = 0; i < g_app.cfg->keybind_count && i < PLEX_MAX_KEYBINDS; i++) {
+        const KeyBinding *kb = &g_app.cfg->keybinds[i];
+        if (kb->type != PLEX_KB_TYPE_MENU) continue;
+        if (!keymap_match(kb->combo, (int)vk, false, shift, true)) continue;
+        if (kb->action == IDM_TAB_GOTO) {
+            int n = atoi(kb->param);
+            if (n >= 1 && n <= g_app.tab_count) App_SetActiveTab(n - 1);
+        } else {
+            PostMessageW(g_app.main, WM_COMMAND, (WPARAM)kb->action, 0);
+        }
+        return true;
     }
+    return false;
 }
 
 static HMENU build_menu(void) {
@@ -379,7 +377,7 @@ static HMENU build_menu(void) {
     AppendMenuW(file, MF_STRING, IDM_FILE_EXIT, L"退出(&X)\tAlt+X");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)file, L"文件(&F)");
 
-    AppendMenuW(edit, MF_STRING, IDM_EDIT_COPY, L"复制(&C)\tCtrl+Insert / Ctrl+C");
+    AppendMenuW(edit, MF_STRING, IDM_EDIT_COPY, L"复制(&C)\tCtrl+Insert / Ctrl+Shift+C");
     AppendMenuW(edit, MF_STRING, IDM_EDIT_PASTE, L"粘贴(&P)\tShift+Insert / Ctrl+V");
     AppendMenuW(edit, MF_STRING, IDM_EDIT_SELECT_ALL, L"全选(&A)\tCtrl+Shift+A");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)edit, L"编辑(&E)");
@@ -398,6 +396,8 @@ static HMENU build_menu(void) {
     AppendMenuW(tools, MF_STRING, IDM_TOOLS_LOG, L"日志记录(&L)\tAlt+L");
     AppendMenuW(tools, MF_STRING, IDM_TOOLS_DISCONNECT, L"断开连接(&D)\tAlt+D");
     AppendMenuW(tools, MF_STRING, IDM_TOOLS_RECONNECT, L"重新连接(&R)\tAlt+R");
+    AppendMenuW(tools, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(tools, MF_STRING, IDM_TOOLS_OPTIONS, L"选项(&O)...");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)tools, L"工具(&T)");
 
     AppendMenuW(tabs, MF_STRING, IDM_TAB_NEW, L"新建标签页(&N)\tCtrl+T");
@@ -582,6 +582,51 @@ static void maybe_restore_sessions(void) {
     focus_active_pane();
 }
 
+typedef struct {
+    const char *id;
+    bool found;
+} OpenCheck;
+
+static void check_open_profile(Pane *p, void *ctx) {
+    OpenCheck *c = (OpenCheck *)ctx;
+    if (!c || c->found || !p || !p->has_profile || !p->session) return;
+    if (p->state == SS_IDLE || p->state == SS_DISCONNECTED || p->state == SS_FAILED) return;
+    if (strcmp(p->profile.id, c->id) == 0) c->found = true;
+}
+
+static bool profile_is_open(const char *id) {
+    if (!id || !id[0]) return false;
+    OpenCheck c;
+    c.id = id;
+    c.found = false;
+    for (int i = 0; i < g_app.tab_count && !c.found; i++) {
+        if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], check_open_profile, &c);
+    }
+    return c.found;
+}
+
+static void open_startup_sessions(void) {
+    Config *cfg = g_app.cfg;
+    if (!cfg || cfg->startup_count <= 0) return;
+    bool used_initial = false;
+    for (int i = 0; i < cfg->startup_count && i < PLEX_MAX_STARTUP_SESSIONS; i++) {
+        const char *id = cfg->startup_sessions[i];
+        if (!id[0]) continue;
+        int idx = config_find_profile_by_id(cfg, id);
+        if (idx < 0) continue;
+        if (profile_is_open(cfg->profiles[idx].id)) continue;
+        Profile prof;
+        profile_copy(&prof, &cfg->profiles[idx]);
+        if (!used_initial) {
+            App_ConnectInActivePaneOrNewTab(&prof, true);
+            used_initial = true;
+        } else {
+            App_NewTabWithProfile(&prof, true);
+        }
+    }
+    if (used_initial) focus_active_pane();
+}
+
 /* ---------------- window procedure ---------------- */
 
 static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -726,6 +771,19 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case IDM_TOOLS_RECONNECT:
                     if (p) App_ReconnectPane(p);
                     focus_active_pane();
+                    break;
+                case IDM_TOOLS_OPTIONS:
+                    dialogs_show_options(hwnd);
+                    focus_active_pane();
+                    break;
+                case IDM_VIEW_ZOOM_IN:
+                    App_ZoomFont(1);
+                    break;
+                case IDM_VIEW_ZOOM_OUT:
+                    App_ZoomFont(-1);
+                    break;
+                case IDM_VIEW_ZOOM_RESET:
+                    App_ZoomFont(0);
                     break;
                 case IDM_TAB_NEW:
                     App_NewEmptyTab();
@@ -943,6 +1001,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     }
     focus_active_pane();
     maybe_restore_sessions();
+    open_startup_sessions();
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
@@ -950,10 +1009,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
             IsWindow(g_app.main) && (msg.hwnd == g_app.main || IsChild(g_app.main, msg.hwnd))) {
             bool alt = (msg.lParam & (1 << 29)) != 0 || (GetKeyState(VK_MENU) & 0x8000) != 0;
             bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-            int cmd = (!ctrl && alt) ? menu_alt_command(msg.wParam) : 0;
-            if (cmd) {
-                PostMessageW(g_app.main, WM_COMMAND, (WPARAM)cmd, 0);
-                continue;
+            bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (!ctrl && alt && msg.wParam != VK_F4 && msg.wParam != VK_SPACE && msg.wParam != VK_TAB &&
+                msg.wParam != VK_ESCAPE && msg.wParam != VK_MENU) {
+                if (dispatch_alt_binding(msg.wParam, shift)) continue;
             }
         }
         TranslateMessage(&msg);

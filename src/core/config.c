@@ -1,4 +1,5 @@
 #include "core/config.h"
+#include "core/keymap.h"
 #include "core/style.h"
 
 #include <cJSON.h>
@@ -187,6 +188,19 @@ void config_effective_log_dir(const Config *cfg, const Profile *p, char *out, si
     }
 }
 
+void config_default_session_dir(char *out, size_t cap) {
+    wchar_t *dir = dir_data();
+    char *u = wide_to_utf8(dir ? dir : L"");
+    str_copy(out, cap, u ? u : "");
+    free(u);
+    free(dir);
+}
+
+void config_effective_session_dir(const Config *cfg, char *out, size_t cap) {
+    if (cfg && cfg->session_dir[0]) str_copy(out, cap, cfg->session_dir);
+    else config_default_session_dir(out, cap);
+}
+
 void profile_init_defaults(Profile *p) {
     memset(p, 0, sizeof *p);
     p->port = 22;
@@ -221,6 +235,12 @@ void config_defaults(Config *cfg) {
     cfg->show_statusbar = true;
     cfg->show_quick_cmd = true;
     cfg->window_maximized = false;
+    cfg->session_dir[0] = 0;
+    cfg->startup_count = 0;
+    cfg->mouse_middle = 0;
+    cfg->mouse_right = 1;
+    str_copy(cfg->word_delimiters, sizeof cfg->word_delimiters, PLEX_WORD_DELIM_DEFAULT);
+    keymap_set_defaults(cfg->keybinds, &cfg->keybind_count);
     cfg->quick_cmd_count = 0;
     config_default_log_dir(cfg->log_dir, sizeof cfg->log_dir);
 }
@@ -336,6 +356,46 @@ static void parse_profile(const cJSON *pj, Profile *p) {
     }
 }
 
+static bool read_profiles_file(Config *cfg, const wchar_t *path) {
+    size_t len = 0;
+    char *text = read_utf8_file(path, &len);
+    if (!text) return false;
+    bool ok = false;
+    cJSON *root = cJSON_Parse(text);
+    if (root) {
+        cfg->profile_count = 0;
+        const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "profiles");
+        if (cJSON_IsArray(arr)) {
+            const cJSON *it = NULL;
+            cJSON_ArrayForEach(it, arr) {
+                if (!cJSON_IsObject(it) || cfg->profile_count >= PLEX_MAX_PROFILES) continue;
+                parse_profile(it, &cfg->profiles[cfg->profile_count]);
+                cfg->profile_count++;
+            }
+        }
+        cJSON_Delete(root);
+        ok = true;
+    }
+    free(text);
+    return ok;
+}
+
+bool config_load_sessions_from_dir(Config *cfg, const char *dir_utf8) {
+    if (!cfg) return false;
+    wchar_t *sdir = NULL;
+    if (dir_utf8 && dir_utf8[0]) sdir = utf8_to_wide(dir_utf8);
+    if (!sdir || !sdir[0]) {
+        free(sdir);
+        sdir = dir_data();
+    }
+    wchar_t path[MAX_PATH];
+    _snwprintf(path, MAX_PATH, L"%ls\\%ls", sdir, SESSIONS_FILE);
+    path[MAX_PATH - 1] = 0;
+    bool ok = read_profiles_file(cfg, path);
+    free(sdir);
+    return ok;
+}
+
 bool config_load(Config *cfg) {
     config_defaults(cfg);
     wchar_t *dir = dir_data();
@@ -348,6 +408,7 @@ bool config_load(Config *cfg) {
     if (text) {
         cJSON *root = cJSON_Parse(text);
         if (root) {
+            int settings_ver = jint(root, "version", 1);
             cfg->scrollback_lines = jint(root, "scrollback_lines", cfg->scrollback_lines);
             if (cfg->scrollback_lines < 100) cfg->scrollback_lines = 100;
             if (cfg->scrollback_lines > 50000) cfg->scrollback_lines = 50000;
@@ -365,11 +426,69 @@ bool config_load(Config *cfg) {
             cfg->cursor_style = jint(root, "cursor_style", 0);
             if (cfg->cursor_style < 0 || cfg->cursor_style > 2) cfg->cursor_style = 0;
             jstr(root, "log_dir", cfg->log_dir, sizeof cfg->log_dir);
+            jstr(root, "session_dir", cfg->session_dir, sizeof cfg->session_dir);
             jstr(root, "last_profile", cfg->last_profile, sizeof cfg->last_profile);
             if (!cfg->log_dir[0]) config_default_log_dir(cfg->log_dir, sizeof cfg->log_dir);
             cfg->show_statusbar = jbool(root, "show_statusbar", cfg->show_statusbar);
             cfg->show_quick_cmd = jbool(root, "show_quick_cmd", cfg->show_quick_cmd);
             cfg->window_maximized = jbool(root, "window_maximized", cfg->window_maximized);
+            cfg->mouse_middle = jint(root, "mouse_middle", cfg->mouse_middle);
+            if (cfg->mouse_middle < 0 || cfg->mouse_middle > 2) cfg->mouse_middle = 0;
+            cfg->mouse_right = jint(root, "mouse_right", cfg->mouse_right);
+            if (cfg->mouse_right < 0 || cfg->mouse_right > 2) cfg->mouse_right = 1;
+            jstr(root, "word_delimiters", cfg->word_delimiters, sizeof cfg->word_delimiters);
+            if (settings_ver < 2 && strcmp(cfg->word_delimiters, "!\"$'()*;<>[\\]^`{|}") == 0) {
+                /* Upgraded default delimiter set for version 1 files that kept the old default. */
+                str_copy(cfg->word_delimiters, sizeof cfg->word_delimiters, PLEX_WORD_DELIM_DEFAULT);
+            }
+            cfg->startup_count = 0;
+            const cJSON *sarr = cJSON_GetObjectItemCaseSensitive(root, "startup_sessions");
+            if (cJSON_IsArray(sarr)) {
+                const cJSON *it = NULL;
+                cJSON_ArrayForEach(it, sarr) {
+                    if (!cJSON_IsString(it) || !it->valuestring || !it->valuestring[0]) continue;
+                    if (cfg->startup_count >= PLEX_MAX_STARTUP_SESSIONS) break;
+                    str_copy(cfg->startup_sessions[cfg->startup_count], PLEX_PROFILE_ID_LEN, it->valuestring);
+                    cfg->startup_count++;
+                }
+            }
+            const cJSON *karr = cJSON_GetObjectItemCaseSensitive(root, "keybindings");
+            if (cJSON_IsArray(karr)) {
+                cfg->keybind_count = 0;
+                const cJSON *it = NULL;
+                cJSON_ArrayForEach(it, karr) {
+                    if (!cJSON_IsObject(it) || cfg->keybind_count >= PLEX_MAX_KEYBINDS) continue;
+                    KeyBinding kb;
+                    memset(&kb, 0, sizeof kb);
+                    jstr(it, "combo", kb.combo, sizeof kb.combo);
+                    if (!kb.combo[0]) continue;
+                    kb.type = jint(it, "type", PLEX_KB_TYPE_MENU);
+                    if (kb.type != PLEX_KB_TYPE_STRING) kb.type = PLEX_KB_TYPE_MENU;
+                    kb.action = jint(it, "action", 0);
+                    jstr(it, "param", kb.param, sizeof kb.param);
+                    if (kb.type == PLEX_KB_TYPE_MENU && kb.action <= 0) continue;
+                    cfg->keybinds[cfg->keybind_count++] = kb;
+                }
+                /* Version 1 files only stored the first batch of shortcuts; append
+                   newer default actions (menu Alt shortcuts, quick commands) that are
+                   not covered yet without discarding user customisations. */
+                if (settings_ver < 2) {
+                    KeyBinding defs[PLEX_MAX_KEYBINDS];
+                    int defc = 0;
+                    keymap_set_defaults(defs, &defc);
+                    for (int i = 0; i < defc && cfg->keybind_count < PLEX_MAX_KEYBINDS; i++) {
+                        const KeyBinding *d = &defs[i];
+                        bool covered = false;
+                        for (int j = 0; j < cfg->keybind_count; j++) {
+                            if (str_ieq(cfg->keybinds[j].combo, d->combo)) {
+                                covered = true;
+                                break;
+                            }
+                        }
+                        if (!covered) cfg->keybinds[cfg->keybind_count++] = *d;
+                    }
+                }
+            }
             cfg->restore_count = 0;
             const cJSON *rarr = cJSON_GetObjectItemCaseSensitive(root, "restore_sessions");
             if (cJSON_IsArray(rarr)) {
@@ -414,25 +533,17 @@ bool config_load(Config *cfg) {
     }
 
     /* sessions.json */
-    wchar_t path[MAX_PATH];
-    _snwprintf(path, MAX_PATH, L"%ls\\%ls", dir, SESSIONS_FILE);
-    text = read_utf8_file(path, &len);
-    if (text) {
-        cJSON *root = cJSON_Parse(text);
-        if (root) {
-            const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "profiles");
-            if (cJSON_IsArray(arr)) {
-                const cJSON *it = NULL;
-                cJSON_ArrayForEach(it, arr) {
-                    if (!cJSON_IsObject(it) || cfg->profile_count >= PLEX_MAX_PROFILES) continue;
-                    parse_profile(it, &cfg->profiles[cfg->profile_count]);
-                    cfg->profile_count++;
-                }
-            }
-            cJSON_Delete(root);
-        }
-        free(text);
+    wchar_t *sdir = NULL;
+    if (cfg->session_dir[0]) sdir = utf8_to_wide(cfg->session_dir);
+    if (!sdir || !sdir[0]) {
+        free(sdir);
+        sdir = dir_data();
     }
+    wchar_t path[MAX_PATH];
+    _snwprintf(path, MAX_PATH, L"%ls\\%ls", sdir, SESSIONS_FILE);
+    path[MAX_PATH - 1] = 0;
+    read_profiles_file(cfg, path);
+    free(sdir);
     free(dir);
     return true;
 }
@@ -475,7 +586,7 @@ bool config_save(const Config *cfg) {
     bool ok = true;
 
     cJSON *sroot = cJSON_CreateObject();
-    cJSON_AddNumberToObject(sroot, "version", 1);
+    cJSON_AddNumberToObject(sroot, "version", 2);
     cJSON_AddStringToObject(sroot, "last_profile", cfg->last_profile);
     cJSON_AddNumberToObject(sroot, "scrollback_lines", cfg->scrollback_lines);
     cJSON_AddBoolToObject(sroot, "confirm_multiline_paste", cfg->confirm_multiline_paste);
@@ -485,9 +596,29 @@ bool config_save(const Config *cfg) {
     cJSON_AddStringToObject(sroot, "color_scheme", cfg->color_scheme);
     cJSON_AddNumberToObject(sroot, "cursor_style", cfg->cursor_style);
     cJSON_AddStringToObject(sroot, "log_dir", cfg->log_dir);
+    cJSON_AddStringToObject(sroot, "session_dir", cfg->session_dir);
     cJSON_AddBoolToObject(sroot, "show_statusbar", cfg->show_statusbar);
     cJSON_AddBoolToObject(sroot, "show_quick_cmd", cfg->show_quick_cmd);
     cJSON_AddBoolToObject(sroot, "window_maximized", cfg->window_maximized);
+    cJSON_AddNumberToObject(sroot, "mouse_middle", cfg->mouse_middle);
+    cJSON_AddNumberToObject(sroot, "mouse_right", cfg->mouse_right);
+    cJSON_AddStringToObject(sroot, "word_delimiters", cfg->word_delimiters);
+    cJSON *sarr = cJSON_AddArrayToObject(sroot, "startup_sessions");
+    for (int i = 0; i < cfg->startup_count && i < PLEX_MAX_STARTUP_SESSIONS; i++) {
+        if (cfg->startup_sessions[i][0]) cJSON_AddItemToArray(sarr, cJSON_CreateString(cfg->startup_sessions[i]));
+    }
+    cJSON *karr = cJSON_AddArrayToObject(sroot, "keybindings");
+    for (int i = 0; i < cfg->keybind_count && i < PLEX_MAX_KEYBINDS; i++) {
+        const KeyBinding *kb = &cfg->keybinds[i];
+        if (!kb->combo[0]) continue;
+        cJSON *ko = cJSON_CreateObject();
+        if (!ko) continue;
+        cJSON_AddStringToObject(ko, "combo", kb->combo);
+        cJSON_AddNumberToObject(ko, "type", kb->type == PLEX_KB_TYPE_STRING ? PLEX_KB_TYPE_STRING : PLEX_KB_TYPE_MENU);
+        cJSON_AddNumberToObject(ko, "action", kb->action);
+        cJSON_AddStringToObject(ko, "param", kb->param);
+        cJSON_AddItemToArray(karr, ko);
+    }
     cJSON *rarr = cJSON_AddArrayToObject(sroot, "restore_sessions");
     for (int i = 0; i < cfg->restore_count && i < PLEX_MAX_RESTORE_SESSIONS; i++) {
         const RestoreSession *rs = &cfg->restore_sessions[i];
@@ -525,10 +656,19 @@ bool config_save(const Config *cfg) {
     }
     char *text = cJSON_Print(root);
     cJSON_Delete(root);
+    wchar_t *sdir = NULL;
+    if (cfg->session_dir[0]) sdir = utf8_to_wide(cfg->session_dir);
+    if (!sdir || !sdir[0]) {
+        free(sdir);
+        sdir = dir_data();
+    }
+    win_ensure_dir(sdir);
     wchar_t path[MAX_PATH];
-    _snwprintf(path, MAX_PATH, L"%ls\\%ls", dir, SESSIONS_FILE);
+    _snwprintf(path, MAX_PATH, L"%ls\\%ls", sdir, SESSIONS_FILE);
+    path[MAX_PATH - 1] = 0;
     if (!text || !win_atomic_write(path, text, strlen(text))) ok = false;
     if (text) free(text);
+    free(sdir);
     free(dir);
     return ok;
 }

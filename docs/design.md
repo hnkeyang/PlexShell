@@ -92,24 +92,25 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 
 | 文件 | 职责 | 关键接口 / 符号 |
 | --- | --- | --- |
-| `src/main.c` | 入口 `wWinMain`、命令行参数解析（`-url`/`-newtab`/`-profile`）、DPI 感知、菜单构建、菜单 `Alt` 快捷键拦截、主窗口过程、`WM_COMMAND` 分发、删除/复制会话、窗口状态与待恢复会话快照、退出清理 | `main_proc`、`build_menu`、`menu_alt_command`、`cli_parse_args`、`cli_connect_target`、`cli_connect_saved_profile`、`collect_restore_session`、`maybe_restore_sessions` |
+| `src/main.c` | 入口 `wWinMain`、命令行参数解析（`-url`/`-newtab`/`-profile`）、DPI 感知、菜单构建、菜单 `Alt` 快捷键拦截、主窗口过程、`WM_COMMAND` 分发、删除/复制会话、窗口状态与待恢复会话快照、启动时打开指定会话、退出清理 | `main_proc`、`build_menu`、`menu_alt_command`、`cli_parse_args`、`cli_connect_target`、`cli_connect_saved_profile`、`collect_restore_session`、`maybe_restore_sessions`、`open_startup_sessions` |
 | `src/ui/app.h` | UI 公共数据结构与函数声明 | `App`、`Tab`、`SplitNode`、`Pane`、`App_*` |
 | `src/ui/app.c` | 全局 `g_app`、标签/分屏树操作、焦点与标题、面板分组重建、字体/DPI/缩放、会话外观即时预览、删除会话、日志与重连命令 | `App_NewEmptyTab`、`App_SplitActive`、`App_CloseTab`、`App_ConnectPane`、`App_ApplyDpi`、`App_PreviewProfileAppearance`、`App_DeleteProfile` |
 | `src/ui/pane.c` | 终端窗格窗口类 `PlexPane`、本地 Shell 与行编辑、输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_display_term`、`pane_proc` |
 | `src/ui/chrome.c` | 八个自绘控件窗口类（工具栏、链接栏、标签栏、会话管理器、状态栏、快速命令栏、TabView、分隔条）、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
 | `src/ui/render.c` | Direct2D/DirectWrite 渲染器 | `renderer_create`、`renderer_paint`、`renderer_set_font` |
-| `src/ui/dialogs.c` | 资源对话框逻辑 | `dialogs_show_session`、`dialogs_show_quick`、`dialogs_ask_prompt`、`dialogs_ask_confirm`（主机密钥确认：隐藏输入框并收缩对话框） |
+| `src/ui/dialogs.c` | 资源对话框逻辑 | `dialogs_show_session`、`dialogs_show_quick`、`dialogs_show_options`（常规/键盘和鼠标选项卡、自定义按键对应编辑器、启动会话选择器）、`dialogs_ask_prompt`、`dialogs_ask_confirm`（主机密钥确认：隐藏输入框并收缩对话框） |
 | `src/ui/resources.rc` / `resource.h` / `resources.manifest` / `plexshell.ico` | 对话框资源、命令与控件 ID、应用图标（`IDI_APPICON`，16–256 px 多尺寸 ICO，窗口使用 `LoadImageW` 加载大/小图标）、清单（Common Controls v6、PerMonitorV2、longPathAware） | `IDD_*`、`IDC_*`、`IDM_*`、`IDI_APPICON` |
 | `assets/icons/` | 对外发布用图标资源集：`plexshell.ico`（16/20/24/32/40/48/64/128/256 px）、`plexshell.svg`（矢量源文件）、`plexshell-{16,24,32,48,64,128,256,512,1024}.png` | — |
 | `src/term/term.c` | libvterm 封装 | `Term`、`term_create`、`term_feed`、`term_snapshot`、`term_encode_*`、`term_mouse_*`、`term_copy_range` |
 | `src/ssh/session.c` | SSH / Telnet 会话 worker 线程与事件上报（含 Telnet 选项协商） | `Session`、`session_create`、`session_start`、`session_prompt_get/answer`、`run_telnet` |
 | `src/core/util.c` | 基础工具 | `StrBuf`、`xmalloc`、`utf8_*`、`win_atomic_write` |
-| `src/core/config.c` | 配置加载/保存、DPAPI、Profile 管理 | `config_load/save`、`profile_*`、`secret_protect_b64` |
+| `src/core/config.c` | 配置加载/保存、DPAPI、Profile 管理、会话文件夹切换 | `config_load/save`、`config_load_sessions_from_dir`、`config_effective_session_dir`、`profile_*`、`secret_protect_b64` |
+| `src/core/keymap.c` | 按键组合解析/格式化/匹配、默认绑定与菜单动作表 | `keymap_parse_combo`、`keymap_match`、`keymap_format_combo`、`keymap_set_defaults`、`keymap_actions`、`keymap_find_action` |
 | `src/core/theme.c` | 运行时配色方案预设 | `plex_theme_presets`、`plex_theme_find/set`、`g_theme` |
 | `src/core/known_hosts.c` | known_hosts 校验与写入 | `known_hosts_check`、`known_hosts_add` |
 | `src/core/logger.c` | 日志记录器 | `logger_start`、`logger_feed`、`logger_stop` |
 | `src/core/style.h` | 主题与调色板 | `PLEX_THEME_*`、`PLEX_PALETTE`、`plex_xterm256` |
-| `tests/test_main.c` | 单元测试（84 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term` |
+| `tests/test_main.c` | 单元测试（1720 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_keymap`、`test_config_options` |
 
 ---
 
@@ -158,6 +159,14 @@ Config
  ├─ color_scheme            默认 "classic"（可选 campbell/solarized-dark/one-dark/dracula/solarized-light/light）
  ├─ cursor_style            0=块状 / 1=下划线 / 2=竖线
  ├─ log_dir                 旧字段，默认 [程序目录]\logs（保留兼容）
+ ├─ session_dir             会话文件夹路径（空=默认数据目录；sessions.json 读写的位置）
+ ├─ startup_sessions[16]    启动时打开的会话 ID 列表
+ ├─ startup_count
+ ├─ mouse_middle            0=无操作 / 1=弹出菜单 / 2=粘贴（默认 0）
+ ├─ mouse_right             0=无操作 / 1=弹出菜单 / 2=粘贴（默认 1）
+ ├─ word_delimiters[128]    双击选词分隔符（默认 PLEX_WORD_DELIM_DEFAULT）
+ ├─ keybinds[64]            KeyBinding { combo[64], type(0=菜单/1=字符串), action, param[256] }
+ ├─ keybind_count
  ├─ last_profile
  ├─ show_statusbar          默认 true（状态栏显示，可在查看菜单切换并保存）
  ├─ show_quick_cmd          默认 true（快速命令栏显示，可在查看菜单切换）
@@ -397,7 +406,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 窗口类 | 创建者 | 说明 |
 | --- | --- | --- |
 | `PlexShellMainWindow` | `main.c` | 顶层窗口：系统标题栏与菜单栏；客户区放工具栏、标签栏、会话管理器、标签视图区、状态栏；无边框拖拽逻辑交给系统 |
-| `PlexToolbar` | `chrome_create` | 经典工具栏：9 个带自绘图标的按钮（新建、快速连接、会话管理器、左右分屏、上下分屏、复制、粘贴、日志、断开）；悬停高亮、按下效果、禁用变灰、`会话管理器` 复选状态；不可用时按钮点击无效并提示；每个按钮通过 `ToolbarItem.tip` 与子窗口 tooltip（`TTF_SUBCLASS`，`toolbar_sync_tips` 在按钮矩形/DPI 变化时重建 9 个工具）悬停显示功能名称与快捷键（如 `新建会话 (Alt+N)`、`复制选区 (Ctrl+Insert / Ctrl+C)`） |
+| `PlexToolbar` | `chrome_create` | 经典工具栏：9 个带自绘图标的按钮（新建、快速连接、会话管理器、左右分屏、上下分屏、复制、粘贴、日志、断开）；悬停高亮、按下效果、禁用变灰、`会话管理器` 复选状态；不可用时按钮点击无效并提示；每个按钮通过 `ToolbarItem.tip` 与子窗口 tooltip（`TTF_SUBCLASS`，`toolbar_sync_tips` 在按钮矩形/DPI 变化时重建 9 个工具）悬停显示功能名称与快捷键（如 `新建会话 (Alt+N)`、`复制选区 (Ctrl+Insert / Ctrl+Shift+C)`） |
 | `PlexLinkBar` | `chrome_create` | 链接栏（工具栏与标签栏之间）：显示 `folder` 为 `Links` 的会话；最左侧为 Xshell 风格的“小窗口+右箭头”添加按钮（悬停提示“添加到链接栏”，`App_AddActiveSessionToLinks` 将当前活动窗格的会话移入 `Links` 目录并保存）；链接项带书签图标，点击通过 `App_ConnectInActivePaneOrNewTab` 打开会话（活动窗格为本地 Shell 时直接复用当前窗格，否则在新标签页连接）；按住拖动可调整链接顺序（`App_MoveLinkSession`，写回 `sessions.json` 的会话数组顺序，重启后保持） |
 | `PlexTabBar` | `chrome_create` | 标签栏：标签显示为“序号 标题”（序号为标签在 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），编号左侧绘制连接状态圆点（绿=已连接、橙=连接中、蓝=认证/打开中、红=未连接/失败；非当前标签收到远端输出时改为蓝底白色叹号徽标，切回后恢复为状态圆点）；宽度随显示文本自适应（最小 122 px、最大 224 px，含圆点预留，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建标签页并直接进入本地 Shell（不弹出快速连接；`+` 按钮宽 28 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白同样新建本地 Shell 标签 |
 | `PlexPanel` | `chrome_create` | 会话管理器面板：标题“会话管理器”；按文件夹分组显示会话（头部行 + 会话行）；底部“新建/编辑/复制/删除”按钮；右键菜单“连接/编辑/复制/删除”；双击会话连接；选中项高亮；滚轮滚动 |
@@ -423,10 +432,11 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 查看 | 会话管理器/工具栏/标签栏 | 1020–1022 | 切换显示，菜单勾选与工具栏状态同步；快捷键 `Alt+O` / `Alt+T` / `Alt+B` |
 | 查看 | 状态栏 | 1023 (`IDM_VIEW_STATUSBAR`) | 切换 `g_app.show_statusbar`（同步 `settings.json` 的 `show_statusbar`）并重新布局，`Alt+U` |
 | 查看 | 快速命令栏 | 1027 (`IDM_VIEW_QUICKCMD`) | 切换 `g_app.show_quickcmd`（同步 `settings.json` 的 `show_quick_cmd`）并重新布局，`Alt+K` |
+| 查看 | 放大/缩小/重置字体 | 1028/1029/1045 | `App_ZoomFont(±1/0)`，与 `Ctrl+加号/减号/0` 一致 |
 | 查看 | 左右分屏/上下分屏/关闭窗格 | 1024–1026 | `App_SplitActive(0/1)` / `App_ClosePane`，`Alt+H` / `Alt+V` / `Alt+W` |
 | 快速命令 | 触发第 1…12 条命令 | 1100–1111 (`IDM_QUICKCMD_BASE + index`) | 由 `Ctrl+F1`…`Ctrl+F12` 或快捷命令栏按钮触发，调用 `App_TriggerQuickCommand(index)` |
-| 工具 | 日志记录/断开连接/重新连接 | 1030–1032 | `App_ToggleLog` / `App_DisconnectPane` / `App_ReconnectPane`（`Ctrl+Shift+R` 触发重新连接）；`Alt+L` / `Alt+D` / `Alt+R` |
-| 标签页 | 新建/关闭/下一个/上一个 | 1040–1043 | Ctrl+T / Ctrl+W / Ctrl+Tab / Ctrl+Shift+Tab 对应 |
+| 工具 | 日志记录/断开连接/重新连接/选项 | 1030–1033 | `App_ToggleLog` / `App_DisconnectPane` / `App_ReconnectPane`（`Ctrl+Shift+R` 触发重新连接）；`IDM_TOOLS_OPTIONS` 调用 `dialogs_show_options` 打开“选项”对话框；`Alt+L` / `Alt+D` / `Alt+R` |
+| 标签页 | 新建/关闭/下一个/上一个/转到标签页 | 1040–1044 | `Ctrl+T` / `Ctrl+W` / `Ctrl+Tab` / `Ctrl+Shift+Tab` 对应；`IDM_TAB_GOTO` 的 `param` 为 1 起始标签号（默认绑定 `Alt+1`…`Alt+9`、`Alt+0`→第 10 个） |
 | 帮助 | 关于 PlexShell | 1050 | 版本与功能简介，`Alt+A` |
 | 内部 | 面板复制/删除会话 | 2000/2001（`IDC_PANEL_*_INTERNAL`） | 面板右键菜单 `PostMessage(WM_COMMAND)` 内部端口 |
 
@@ -462,8 +472,8 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 | 快捷键 | 行为 |
 | --- | --- |
-| `Ctrl+Insert` / `Ctrl+Shift+C` / 有选区时 `Ctrl+C` | 复制选区到剪贴板（UTF-16 文本） |
-| 有选区时 `Ctrl+C` 以外的 `Ctrl+C`（无选区） | 发送 `^C`（0x03）给远端 |
+| `Ctrl+Insert` / `Ctrl+Shift+C` | 复制选区到剪贴板（UTF-16 文本） |
+| `Ctrl+C` | 始终发送 `^C`（0x03）给远端；本地 Shell 中取消当前行（除非在按键对应中显式绑定为复制） |
 | `Shift+Insert` / `Ctrl+V` / `Ctrl+Shift+V` | 粘贴剪贴板文本（多行时按设置确认；bracketed paste；LF/CRLF → CR） |
 | `Ctrl+A` | 发送 `^A`（0x01）给远端；本地 Shell 中把光标移到行首 |
 | `Ctrl+Shift+A` | 全选当前屏幕 |
@@ -484,18 +494,18 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 其他 `Ctrl+字母` | 生成对应控制字符（`^A`…`^Z`）发送；未处理的字符交由 `WM_CHAR` |
 | `F1`–`F12`、方向键、Home/End/Ins/Del/PgUp/PgDn、Enter/Tab/Backspace/Esc | 经 libvterm `term_encode_key` 编码，遵循远端应用光标/键盘模式 |
 
-实现说明：`pane_on_keydown` 仅对会被 `TranslateMessage` 再生成 `WM_CHAR` 的按键设置 `swallow_char`（由 `key_produces_char` 判断），避免方向键/Insert 等无字符按键误吞下一次正常输入。菜单 `Alt` 快捷键在 `main.c` 的消息循环中先于 `TranslateMessage`/`DispatchMessage` 拦截，因此不会进入 `pane_on_keydown`/`pane_on_syskeydown`。
+实现说明：快捷键不再硬编码，而是由 `g_app.cfg->keybinds` 驱动（`keymap_set_defaults` 写入上表对应默认值）：`pane_on_keydown` 在排除 AltGr 后先调用 `pane_try_keybindings`（`WM_SYSKEYDOWN` 的 `pane_on_syskeydown` 同样优先尝试），按 `keymap_match(combo, vk, ctrl, shift, alt)` 命中后执行：字符串类型调用 `pane_send_quick_cmd` 发送文本；菜单类型对 `IDM_TAB_GOTO`（解析 `param` 为标签号）、缩放、复制/粘贴/全选直接调用对应函数，其余 `PostMessageW(g_app.main, WM_COMMAND, action, 0)`。菜单中的 `Alt` 字母快捷键也由 `main.c` 消息循环按配置的 `keybindings` 分派（`dispatch_alt_binding`），焦点在菜单栏、会话管理器或工具栏时同样生效；未命中绑定时保留默认行为：`Ctrl+C` 送 `^C`（不再因存在选区而改为复制）、`Ctrl+A` 送 `^A`、`Shift+PageUp/PageDown` 翻页。`Ctrl+F1`…`Ctrl+F12` 已列为默认绑定（快速命令动作），删改绑定即改变对应快捷键。`pane_on_keydown` 仅对会被 `TranslateMessage` 再生成 `WM_CHAR` 的按键设置 `swallow_char`（由 `key_produces_char` 判断），避免方向键/Insert 等无字符按键误吞下一次正常输入。菜单 `Alt` 快捷键在 `main.c` 的消息循环中先于 `TranslateMessage`/`DispatchMessage` 拦截，因此不会进入 `pane_on_keydown`/`pane_on_syskeydown`。
 
 ### 9.4 鼠标与选区
 
 - 普通模式（远端未开启鼠标上报，或按住 `Shift` 强制本地选择）：
   - 左键按下：清除选区并设置锚点，`SetCapture`；拖动更新选区（越界时上下边缘自动滚动，每次 1 行）；
-  - 左键抬起：若未移动视为单击（ clearing selection）；若移动且有选区且 `copy_on_select` 开启则自动复制；
-  - 双击：选词（`term_select_word`）；600ms 内三击：选中整行；
-  - 右键抬起：弹出上下文菜单（复制/粘贴/全选/新建标签页/左右分屏/上下分屏/关闭窗格/日志记录/断开连接/重新连接/关闭标签页）；若远端开启鼠标上报则转发右键；
+  - 左键抬起：先处理选区与释放（若未移动视为单击并清除选区；若移动且有选区且 `copy_on_select` 开启则自动复制），最后才 `ReleaseCapture`（因为 `ReleaseCapture` 会同步发送 `WM_CAPTURECHANGED` 并清空 `dragging`）；
+  - 双击：按 `word_delimiters` 选词（`term_select_word_ex`；`word_char` 将 ASCII 分隔符/空白/行尾视为分隔，CJK 等非 ASCII 字符视为词内字符；默认分隔符为 `\:;~`!@#$%^&*()-=+|[]{}'",.<>/?`（下划线等不在表中的字符视为词内字符））；双击/拖动选中后若 `copy_on_select` 开启则自动复制；600ms 内三击：选中整行；
+  - 右键抬起：按 `mouse_right` 执行（0=不执行任何操作，1=打开上下文菜单（复制/粘贴/全选/新建标签页/左右分屏/上下分屏/关闭窗格/日志记录/断开连接/重新连接/关闭标签页），2=粘贴剪贴板内容，默认 1）；若远端开启鼠标上报则转发右键；
   - 滚轮：普通模式滚动 3 行/格；鼠标上报模式下转发按钮 4/5；备用屏且未开启鼠标上报时按 3 行/格发送上下方向键（类似 xterm alternateScroll，让 less/vim 等全屏程序可用滚轮翻动）；滚轮事件即使焦点不在窗格上（如焦点在主窗口、会话管理器或快速命令栏），`main.c` 的 `route_wheel_to_pane` 也会按光标位置转发给对应 `PlexPane`；
   - 点击右侧滚动条区域：按住滑块拖动可按位置定位回滚偏移；点击轨道上半页向上翻页、下半页向下翻页；
-  - 中键：鼠标上报模式下转发按钮 2。
+  - 中键：鼠标上报模式下转发按钮 2；否则按 `mouse_middle` 执行（0=不执行任何操作（默认），1=打开上下文菜单，2=粘贴剪贴板内容）。
 - 鼠标上报模式（远端开启 xterm 鼠标协议，`term_mouse_mode != 0`）：左/中/右按下与释放、移动、滚轮均通过 `term_mouse_move/button` 交给 libvterm 编码并发送；按住 `Shift` 仍可进行本地选择。
 - 窗口光标：`WM_SETCURSOR` 在客户区显示工字光标。
 
@@ -577,7 +587,20 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 - 触发：单击按钮或按 `Ctrl+F1`…`Ctrl+F12`（`Index = vk - VK_F1`）调用 `App_TriggerQuickCommand(index)`：聚焦活动窗格并调用 `pane_send_quick_cmd(p, text, enter)`。已连接会话逐码点经 `term_encode_unichar` 编码（`\r\n`/`\n` 归一为 `\r`，不包裹 bracketed paste、不做多行确认），`enter` 为真且文本未以换行结尾时追加 `\r`；本地 Shell 模式逐码点插入/逐行执行本地命令（`enter` 为真时最后再执行一次）。
 - 按钮绘制：优先显示 `name`，为空时显示 `text`（控制字符替换为空格），文本宽限制在 12–220 px（另加内边距），过长省略；悬停高亮并弹出 tooltip 显示命令内容与快捷键（如 `ifconfig(Ctrl+F1)`，由 `quickbar_sync_tips` 按按钮矩形维护 `TTM_ADDTOOLW` 工具），无命令时显示灰色提示“双击空白处添加快速命令（快捷键 Ctrl+F1 起）”。
 
-### 9.13 窗口状态保存与启动会话恢复
+### 9.13 选项对话框（工具 → 选项）
+
+- `dialogs_show_options(HWND)` 以模态方式打开 `IDD_OPTIONS`（标题“选项”，300×236 DLU，子页面 278×176 DLU），顶部 `SysTabControl32`（`IDC_OPT_TAB`）含“常规”与“键盘和鼠标”两页；页面为 `WS_CHILD | DS_CONTROL` 子对话框（`IDD_PAGE_OPT_GEN`、`IDD_PAGE_OPT_KEYS`），由 `opt_page_proc` 转发 `WM_COMMAND`/`WM_NOTIFY`，主对话框在 `TCN_SELCHANGE` 时调用 `opt_show_page` 切换显隐。确定时写回 `Config` 并 `App_SaveConfig()`、`App_PanelRebuild()`、`App_RefreshChrome()`。
+- **常规页**：
+  - 会话文件夹路径 `IDC_OPT_DIR`：初始显示 `config_effective_session_dir`（`settings.json` 的 `session_dir`，空则默认数据目录），`...` 调用 `dialogs_browse_folder_titled` 选择文件夹，“重置”恢复默认目录。确定时若与当前生效目录不同，调用 `config_load_sessions_from_dir(cfg, newdir)` 重新读取新目录的 `sessions.json`；与默认目录相同时 `session_dir` 存空串。之后 `config_save` 的 `sessions.json` 写入生效的会话文件夹（必要时创建目录）。
+  - 启动时打开的会话 `IDC_OPT_STARTUP_LIST`：“添加...”弹出 `IDD_STARTUP_PICK` 列出尚未加入的已保存会话（显示 `名称 (host:port)`），确定后按 ID 追加到 `startup_sessions`（最多 16 条，避免重复）；“删除”移除选中项。启动时 `wWinMain` 在 `focus_active_pane(); maybe_restore_sessions();` 之后调用 `open_startup_sessions()`：按 ID 查找档案，跳过已打开的会话，首个通过 `App_ConnectInActivePaneOrNewTab(prof, true)` 复用默认空标签，其余 `App_NewTabWithProfile(prof, true)`。
+- **键盘和鼠标页**：
+  - “按键对应”分组：“编辑...”打开 `IDD_KEYMAP`（标题“自定义按键对应”，452×252 DLU），`SysListView32`（`LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS`，扩展样式 `LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES`）四列显示 组合键 / 类型（菜单、字符串）/ 操作 / 参数；按钮 查找（按子串筛选组合键、动作名与参数）、新建、编辑、删除、重置（`keymap_set_defaults`，需确认），双击行直接编辑。列表数据为 `OptionsDlg.keybinds` 副本，确定选项时写回 `cfg->keybinds`。
+  - `IDD_KEYMAP_EDIT`（标题“按键对应”，290×168 DLU）：组合键编辑框 `IDC_KM_COMBO` 被子类化（`km_combo_subclass`），`WM_GETDLGCODE` 请求全部按键，`WM_KEYDOWN`/`WM_SYSKEYDOWN` 时根据 `GetKeyState` 读取 Ctrl/Shift/Alt 并用 `keymap_format_combo` 生成组合键文本（忽略单独的修饰键，不拦截 Enter），`WM_CHAR`/`WM_SYSCHAR` 吞掉；类型下拉为“菜单功能/发送字符串”：菜单类型从 `keymap_actions()` 列出全部菜单动作（`KeymapAction { cmd, category, name }`），`IDM_TAB_GOTO` 的参数为 1–32 的标签号；字符串类型参数为待发送文本。确定时校验 `keymap_parse_combo` 可解析且组合键不与其他绑定重复（不区分大小写）。
+  - “鼠标”分组：`IDC_OPT_MOUSE_MID`（中间按钮）与 `IDC_OPT_MOUSE_RIGHT`（右按钮）为 `CBS_DROPDOWNLIST`，选项为 不执行任何操作 / 打开弹出菜单 / 粘贴剪贴板内容，分别对应 `mouse_middle`/`mouse_right` 的 0/1/2。
+  - “选择”分组：`IDC_OPT_COPY_SELECT` 复选框对应 `copy_on_select`；`IDC_OPT_WORD_DELIM` 编辑框对应 `word_delimiters`，“重置”恢复 `PLEX_WORD_DELIM_DEFAULT`。
+- **持久化**：上述字段均保存在 `settings.json`（`session_dir`、`startup_sessions`、`mouse_middle`、`mouse_right`、`word_delimiters`、`keybindings`），加载时校验取值范围与数组项（`mouse_*` 限制 0..2；`keybindings` 跳过空组合键、非菜单类型缺少动作的项）。`settings.json` 的 `version` 升至 2；读取 version 1 且含 `keybindings` 的旧配置时，会把不在旧列表中的默认按键（菜单 `Alt` 快捷键、`Ctrl+F1`…`Ctrl+F12` 快速命令）追加进去，不覆盖已有自定义绑定。
+
+### 9.14 窗口状态保存与启动会话恢复
 
 - **窗口最大化状态**：`WM_DESTROY` 中通过 `GetWindowPlacement` 记录 `showCmd == SW_SHOWMAXIMIZED` 或最小化且带 `WPF_RESTORETOMAXIMIZED` 为 `window_maximized`，随后 `App_SaveConfig()` 写入 `settings.json`；`wWinMain` 在 `ShowWindow` 前根据该字段选择 `SW_SHOWMAXIMIZED` / `SW_SHOWNORMAL`（命令行显式最小化时除外）。
 - **关闭时收集快照**：`WM_CLOSE` 先对 `App_AnySessionConnected()` 为真的情况弹出退出确认；确认后置 `g_app.closing = true` 并 `DestroyWindow`。`WM_DESTROY` 在关闭标签页之前清空 `restore_count`，用 `App_ForEachPane(tab, collect_restore_session, NULL)` 遍历所有窗格，仅收集有 `session`、有 `has_profile` 且 `state` 不是 `SS_IDLE`/`SS_DISCONNECTED`/`SS_FAILED` 的窗格（即 SSH/Telnet 会话连接中或已连接），写入 `RestoreSession` 快照（最多 `PLEX_MAX_RESTORE_SESSIONS = 32` 条）；本地 Shell/空标签不收集。
@@ -591,8 +614,8 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 
 | 文件 | 路径 | 内容 |
 | --- | --- | --- |
-| `sessions.json` | `%APPDATA%\PlexShell\`（可用 `PLEXSHELL_DATA_DIR` 覆盖整个目录） | `version` + `profiles[]`（含 `password_enc`/`passphrase_enc`，仅在对应 `remember_*` 为真时写入非空值；以及每个会话的外观 `color_scheme`/`font_family`/`font_size`/`cursor_style`） |
-| `settings.json` | 同上 | `version`、`last_profile`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select`、默认外观 `font_size`/`font_family`/`color_scheme`/`cursor_style`、`log_dir`（旧字段，保留兼容）、`show_statusbar`、`show_quick_cmd`、`window_maximized`、`restore_sessions`（待恢复会话快照数组）、`quick_cmds`（快速命令数组） |
+| `sessions.json` | `%APPDATA%\PlexShell\`（可用 `PLEXSHELL_DATA_DIR` 覆盖整个目录；可在 工具 → 选项 的“会话文件夹路径”指定其他目录） | `version` + `profiles[]`（含 `password_enc`/`passphrase_enc`，仅在对应 `remember_*` 为真时写入非空值；以及每个会话的外观 `color_scheme`/`font_family`/`font_size`/`cursor_style`） |
+| `settings.json` | 同上 | `version`、`last_profile`、`scrollback_lines`、`confirm_multiline_paste`、`copy_on_select`、默认外观 `font_size`/`font_family`/`color_scheme`/`cursor_style`、`log_dir`（旧字段，保留兼容）、`session_dir`（会话文件夹路径，空=默认）、`show_statusbar`、`show_quick_cmd`、`window_maximized`、`mouse_middle`、`mouse_right`、`word_delimiters`、`startup_sessions`（启动时打开的会话 ID 数组）、`keybindings`（按键对应数组）、`restore_sessions`（待恢复会话快照数组）、`quick_cmds`（快速命令数组） |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts`（可用 `PLEXSHELL_KNOWN_HOSTS` 覆盖） | 每行 `host algo base64key`，非 22 端口 `[host]:port` |
 | 日志文件 | 默认 `[程序目录]\logs\` | 文件名默认模板 `%n_%Y-%m-%d_%t.log`（`%n` 会话名称、`%Y` 年、`%m` 月、`%d` 日、`%t` 时间 `HHMMSS`）；模板含路径分隔符/盘符时视为完整路径；扩展名 `.html`/`.htm` 决定 HTML 格式，否则 TXT；`log_overwrite` 为真时覆盖，否则同名自动追加 `_1`、`_2`… |
 
@@ -643,7 +666,7 @@ cmake --build build
 
 ### 11.4 测试
 
-`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **84 项检查全部通过**：
+`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **1720 项检查全部通过**：
 
 | 测试函数 | 覆盖内容 |
 | --- | --- |
@@ -651,7 +674,9 @@ cmake --build build
 | `test_config_secret` | 默认配置、Profile 增删改查、JSON 读写、DPAPI 加密往返、序列化不落明文 |
 | `test_known_hosts` | 未知主机、添加、匹配、端口区分（`[host]:port`）、密钥不匹配检测、SHA-256 指纹格式 |
 | `test_logger` | TXT 与 HTML 输出、SGR 颜色/加粗、时间戳、`\r` 回退、多行、停止时闭合 HTML |
-| `test_term` | 颜色与真彩色、256 色调色板、CJK 宽字符与尾格、滚动缓冲与回滚、软换行复制、备用屏、应用光标/粘贴/鼠标编码、选词 |
+| `test_term` | 颜色与真彩色、256 色调色板、CJK 宽字符与尾格、滚动缓冲与回滚、软换行复制、备用屏、应用光标/粘贴/鼠标编码、选词与自定义分隔符 |
+| `test_keymap` | 组合键解析/格式化/匹配、非法组合键拒绝、默认 54 条绑定（含菜单 Alt 快捷键与 Ctrl+F1…F12 快速命令）、菜单动作表查询 |
+| `test_config_options` | 选项默认值（含默认分隔符）、`session_dir`/`startup_sessions`/`mouse_*`/`word_delimiters`/`keybindings` 读写往返、版本 1 配置补齐新默认按键、按会话文件夹重载档案 |
 
 GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速连接对话框渲染与保存、会话管理器分组显示、快速连接失败路径（状态栏错误提示与按钮禁用状态）、左右/上下分屏与关闭窗格、新建/关闭标签页、面板显隐切换、Direct2D 渲染目标创建与 `EndDraw` 成功、经 `WM_CLOSE` 正常退出。
 
@@ -696,10 +721,10 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 
 ### 13.2 默认快捷键与鼠标速查
 
-- 复制：`Ctrl+Insert`、`Ctrl+Shift+C`、有选区时 `Ctrl+C`
+- 复制：`Ctrl+Insert`、`Ctrl+Shift+C`
 - 粘贴：`Shift+Insert`、`Ctrl+V`、`Ctrl+Shift+V`
 - 全选：`Ctrl+Shift+A`（`Ctrl+A` 发送 `^A` 到远端/本地 Shell）
-- 发送中断：无选区时 `Ctrl+C`
+- 发送中断：`Ctrl+C`（始终发送；可在按键对应中自定义）
 - 标签页：`Ctrl+T` 新建、`Ctrl+W` 关闭、`Ctrl+Tab` / `Ctrl+Shift+Tab` 切换、`Alt+1`…`Alt+9` 按编号切换
 - 菜单快捷键：`Alt+N` 新建、`Alt+Q` 快速连接、`Alt+P` 当前会话属性、`Alt+O` 会话管理器、`Alt+T/B/U/K` 工具栏/标签栏/状态栏/快速命令栏、`Alt+H/V/W` 分屏/关闭窗格、`Alt+L/D/R` 日志/断开/重连、`Alt+X` 退出、`Alt+A` 关于
 - 重新连接：`Ctrl+Shift+R`

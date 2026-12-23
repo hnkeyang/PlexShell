@@ -1,4 +1,5 @@
 #include "ui/app.h"
+#include "core/keymap.h"
 #include "core/style.h"
 #include "core/util.h"
 #include "term/term.h"
@@ -963,9 +964,7 @@ void pane_copy(Pane *p) {
     StrBuf sb;
     sb_init(&sb);
     term_copy_range(t, p->sel_line0, p->sel_col0, p->sel_line1, p->sel_col1, &sb);
-    if (sb.len > 0) {
-        clipboard_set_text(p->hwnd ? p->hwnd : g_app.main, sb.data);
-    }
+    clipboard_set_text(p->hwnd ? p->hwnd : g_app.main, sb.data ? sb.data : "");
     sb_free(&sb);
 }
 
@@ -1346,10 +1345,46 @@ static bool key_produces_char(WPARAM vk) {
     }
 }
 
-static int alt_digit_tab_index(WPARAM vk) {
-    if (vk >= '1' && vk <= '9') return (int)(vk - '1');
-    if (vk >= VK_NUMPAD1 && vk <= VK_NUMPAD9) return (int)(vk - VK_NUMPAD1);
-    return -1;
+static bool pane_try_keybindings(Pane *p, WPARAM vk, bool ctrl, bool shift, bool alt) {
+    if (!g_app.cfg) return false;
+    for (int i = 0; i < g_app.cfg->keybind_count && i < PLEX_MAX_KEYBINDS; i++) {
+        const KeyBinding *kb = &g_app.cfg->keybinds[i];
+        if (!keymap_match(kb->combo, (int)vk, ctrl, shift, alt)) continue;
+        if (kb->type == PLEX_KB_TYPE_STRING) {
+            pane_send_quick_cmd(p, kb->param, false);
+            return true;
+        }
+        switch (kb->action) {
+            case IDM_TAB_GOTO: {
+                int n = atoi(kb->param);
+                if (n >= 1 && n <= g_app.tab_count) App_SetActiveTab(n - 1);
+                break;
+            }
+            case IDM_VIEW_ZOOM_IN:
+                App_ZoomFont(1);
+                break;
+            case IDM_VIEW_ZOOM_OUT:
+                App_ZoomFont(-1);
+                break;
+            case IDM_VIEW_ZOOM_RESET:
+                App_ZoomFont(0);
+                break;
+            case IDM_EDIT_COPY:
+                pane_copy(p);
+                break;
+            case IDM_EDIT_PASTE:
+                pane_paste(p);
+                break;
+            case IDM_EDIT_SELECT_ALL:
+                pane_select_all(p);
+                break;
+            default:
+                PostMessageW(g_app.main, WM_COMMAND, (WPARAM)kb->action, 0);
+                break;
+        }
+        return true;
+    }
+    return false;
 }
 
 static bool pane_on_keydown(Pane *p, WPARAM vk, LPARAM lp) {
@@ -1361,88 +1396,15 @@ static bool pane_on_keydown(Pane *p, WPARAM vk, LPARAM lp) {
 
     if (ctrl && alt) return false; /* AltGr: let WM_CHAR / WM_SYSCHAR deliver text */
 
+    if (pane_try_keybindings(p, vk, ctrl, shift, alt)) {
+        p->swallow_char = true;
+        return true;
+    }
+
     if (ctrl) {
-        if (vk >= VK_F1 && vk <= VK_F12) {
-            PostMessageW(g_app.main, WM_COMMAND, IDM_QUICKCMD_BASE + (int)(vk - VK_F1), 0);
-            return true;
-        }
-        if (vk == VK_TAB) {
-            PostMessageW(g_app.main, WM_COMMAND, shift ? IDM_TAB_PREV : IDM_TAB_NEXT, 0);
-            return true;
-        }
-        if (vk == VK_INSERT) {
-            pane_copy(p);
-            return true;
-        }
-        if (shift) {
-            if (vk == 'C') {
-                pane_copy(p);
-                return true;
-            }
-            if (vk == 'V') {
-                pane_paste(p);
-                return true;
-            }
-            if (vk == 'R') {
-                PostMessageW(g_app.main, WM_COMMAND, IDM_TOOLS_RECONNECT, 0);
-                return true;
-            }
-            if (vk == 'A') {
-                pane_select_all(p);
-                return true;
-            }
-        } else {
-            switch (vk) {
-                case 'C':
-                    if (p->sel_active) {
-                        pane_copy(p);
-                        return true;
-                    }
-                    break; /* no selection: deliver ^C to the shell via WM_CHAR */
-                case 'V':
-                    pane_paste(p);
-                    return true;
-                case 'A':
-                    break; /* deliver ^A to the shell via WM_CHAR (select all is Ctrl+Shift+A) */
-                case 'T':
-                    PostMessageW(g_app.main, WM_COMMAND, IDM_TAB_NEW, 0);
-                    return true;
-                case 'W':
-                    PostMessageW(g_app.main, WM_COMMAND, IDM_TAB_CLOSE, 0);
-                    return true;
-                case VK_OEM_PLUS:
-                case VK_ADD:
-                    App_ZoomFont(1);
-                    return true;
-                case VK_OEM_MINUS:
-                case VK_SUBTRACT:
-                    App_ZoomFont(-1);
-                    return true;
-                case '0':
-                    App_ZoomFont(0);
-                    return true;
-                default:
-                    break;
-            }
-        }
-        /* Other Ctrl+letter combos: let TranslateMessage produce the control char in WM_CHAR. */
-        return false;
-    }
-
-    if (alt && !ctrl) {
-        int ti = alt_digit_tab_index(vk);
-        if (ti >= 0) {
-            if (ti < g_app.tab_count) App_SetActiveTab(ti);
-            p->swallow_char = true;
-            return true;
-        }
-    }
-
-    if (!ctrl && !alt && vk == VK_INSERT) {
-        if (shift) {
-            pane_paste(p);
-            return true;
-        }
+        /* Ctrl+letter combos (including Ctrl+C / Ctrl+A): let TranslateMessage produce
+           the control char in WM_CHAR so it is sent to the terminal. Users can bind a
+           copy shortcut (e.g. Ctrl+C) in Options → Keymap if they prefer copy-on-Ctrl+C. */
         return false;
     }
 
@@ -1469,11 +1431,10 @@ static bool pane_on_keydown(Pane *p, WPARAM vk, LPARAM lp) {
 static bool pane_on_syskeydown(Pane *p, WPARAM vk, LPARAM lp) {
     bool alt = (lp & (1 << 29)) != 0 || (GetKeyState(VK_MENU) & 0x8000) != 0;
     bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
     if (!alt || ctrl) return false;
     if (vk == VK_F4 || vk == VK_MENU || vk == VK_SPACE || vk == VK_TAB || vk == VK_ESCAPE) return false;
-    int dti = alt_digit_tab_index(vk);
-    if (dti >= 0) {
-        if (dti < g_app.tab_count) App_SetActiveTab(dti);
+    if (pane_try_keybindings(p, vk, ctrl, shift, alt)) {
         p->swallow_char = true;
         return true;
     }
@@ -1636,7 +1597,7 @@ void pane_open_context_menu(Pane *p, int screen_x, int screen_y, HWND from_hwnd)
     bool local_active = pane_showing_local(p);
     bool busy = p->session && p->state != SS_IDLE && p->state != SS_DISCONNECTED && p->state != SS_FAILED;
     HMENU m = CreatePopupMenu();
-    AppendMenuW(m, MF_STRING | (has_sel ? 0 : MF_GRAYED), IDM_EDIT_COPY, L"复制(&C)\tCtrl+Insert");
+    AppendMenuW(m, MF_STRING | (has_sel ? 0 : MF_GRAYED), IDM_EDIT_COPY, L"复制(&C)\tCtrl+Insert / Ctrl+Shift+C");
     AppendMenuW(m, MF_STRING | (conn || local_active ? 0 : MF_GRAYED), IDM_EDIT_PASTE, L"粘贴(&P)\tShift+Insert");
     AppendMenuW(m, MF_STRING | (has_sel ? 0 : MF_GRAYED), IDM_EDIT_SELECT_ALL, L"全选(&A)\tCtrl+Shift+A");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
@@ -1673,19 +1634,31 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
                 int old_off = p->scroll_offset;
                 if (had) pane_refresh_frame(p);
                 if (had && !old_alt && !p->frame.alt_screen) {
+                    /* Absolute line numbers are stable while scrollback grows, but shift
+                       down by the number of dropped lines once the scrollback is full.
+                       Selection coordinates follow the same base so copied text stays
+                       anchored to what the user selected. */
                     int delta = p->frame.sb_count - old_sb;
-                    if (delta > 0) {
-                        /* Keep scroll position and selection anchored while new lines scroll in. */
-                        if (p->sel_active) {
-                            p->sel_line0 += delta;
-                            p->sel_line1 += delta;
-                            if (p->sel_anchor_set) p->anchor_line += delta;
+                    Term *et = p->session ? session_term(p->session) : NULL;
+                    unsigned long long seq = et ? term_scroll_seq(et) : 0;
+                    long long new_base = (long long)seq - (long long)p->frame.sb_count;
+                    long long base_shift = new_base - (long long)p->sb_base;
+                    long long seq_delta = base_shift + (long long)delta;
+                    if (base_shift != 0 && p->sel_active) {
+                        p->sel_line0 -= (int)base_shift;
+                        p->sel_line1 -= (int)base_shift;
+                        if (p->sel_anchor_set) p->anchor_line -= (int)base_shift;
+                        if (p->sel_line1 < 0 || p->sel_line0 >= p->frame.total_lines) {
+                            p->sel_active = false;
+                            p->dragging = false;
+                            p->sel_anchor_set = false;
                         }
-                        if (old_off > 0) {
-                            int want = old_off + delta;
-                            if (want > p->frame.sb_count) want = p->frame.sb_count;
-                            p->scroll_offset = want;
-                        }
+                    }
+                    p->sb_base = (unsigned long long)new_base;
+                    if (seq_delta > 0 && old_off > 0) {
+                        int want = old_off + (int)seq_delta;
+                        if (want > p->frame.sb_count) want = p->frame.sb_count;
+                        p->scroll_offset = want;
                     }
                 } else if (had && old_alt != p->frame.alt_screen) {
                     p->sel_active = false;
@@ -1708,6 +1681,10 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
             str_copy(p->state_text, sizeof p->state_text, ev->text);
             if (ev->state == SS_CONNECTED && prev != SS_CONNECTED) {
                 p->scroll_offset = 0;
+                p->sb_base = 0;
+                p->sel_active = false;
+                p->dragging = false;
+                p->sel_anchor_set = false;
                 pane_invalidate(p);
                 if (p->has_profile && p->profile.log_auto && p->profile.log_prompt_path && p->session &&
                     !session_log_active(p->session)) {
@@ -1917,7 +1894,8 @@ static void pane_on_lbutton_dblclk(Pane *p, WPARAM wp, LPARAM lp) {
         p->click_count = 2;
         Term *t = pane_display_term(p);
         int sl = abs, sc = col, el = abs, ec = col;
-        if (t && term_select_word(t, abs, col, &sl, &sc, &el, &ec)) {
+        const char *delims = g_app.cfg ? g_app.cfg->word_delimiters : NULL;
+        if (t && term_select_word_ex(t, abs, col, delims, &sl, &sc, &el, &ec)) {
             p->sel_line0 = sl;
             p->sel_col0 = sc;
             p->sel_line1 = el;
@@ -1938,38 +1916,47 @@ static void pane_on_lbutton_dblclk(Pane *p, WPARAM wp, LPARAM lp) {
 
 static void pane_on_lbutton_up(Pane *p, WPARAM wp, LPARAM lp) {
     int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
-    if (GetCapture() == p->hwnd) ReleaseCapture();
-    RECT crc;
-    GetClientRect(p->hwnd, &crc);
+    bool had_capture = GetCapture() == p->hwnd;
     int col, row;
     pane_cell_at(p, x, y, &col, &row);
     if (!pane_display_term(p)) {
         p->dragging = false;
+        p->sb_dragging = false;
+        if (had_capture) ReleaseCapture();
         return;
     }
     pane_refresh_frame(p);
     if (p->mouse_report_down) {
         mouse_report_press(p, 1, row, col, mouse_mods(wp), false);
         p->mouse_report_down = false;
+        if (had_capture) ReleaseCapture();
         return;
     }
     if (p->sb_dragging) {
         p->sb_dragging = false;
+        if (had_capture) ReleaseCapture();
         return;
     }
-    if (!p->dragging) return;
+    if (!p->dragging) {
+        if (had_capture) ReleaseCapture();
+        return;
+    }
+    /* Release capture only after handling the release: ReleaseCapture sends
+       WM_CAPTURECHANGED synchronously, which clears p->dragging. */
     p->dragging = false;
-    if (p->sel_active && p->drag_moved) {
+    bool moved = p->drag_moved;
+    bool had_sel = p->sel_active;
+    if (had_sel && moved) {
         if (g_app.cfg && g_app.cfg->copy_on_select) pane_copy(p);
-    } else if (!p->drag_moved) {
+    } else if (!moved) {
         if (p->sel_active) {
             p->sel_active = false;
             pane_invalidate(p);
         }
     }
     p->sel_anchor_set = false;
+    if (had_capture) ReleaseCapture();
     App_RefreshChrome();
-    (void)crc;
 }
 
 static void pane_on_rbutton_down(Pane *p, WPARAM wp, LPARAM lp) {
@@ -2001,6 +1988,12 @@ static void pane_on_rbutton_up(Pane *p, WPARAM wp, LPARAM lp) {
         }
     }
     p->mouse_report_right = false;
+    int action = g_app.cfg ? g_app.cfg->mouse_right : 1;
+    if (action == 0) return;
+    if (action == 2) {
+        pane_paste(p);
+        return;
+    }
     POINT sp;
     sp.x = x;
     sp.y = y;
@@ -2055,6 +2048,18 @@ static void pane_on_mbutton(Pane *p, WPARAM wp, LPARAM lp, bool down) {
         int col, row;
         pane_cell_at(p, x, y, &col, &row);
         mouse_report_press(p, 2, row, col, mouse_mods(wp), down);
+        return;
+    }
+    if (!down) return;
+    int action = g_app.cfg ? g_app.cfg->mouse_middle : 0;
+    if (action == 1) {
+        POINT sp;
+        sp.x = x;
+        sp.y = y;
+        ClientToScreen(p->hwnd, &sp);
+        pane_open_context_menu(p, sp.x, sp.y, p->hwnd);
+    } else if (action == 2) {
+        pane_paste(p);
     }
 }
 

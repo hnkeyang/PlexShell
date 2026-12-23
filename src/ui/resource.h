@@ -19,15 +19,20 @@
 #define IDM_VIEW_SPLIT_V          1025
 #define IDM_VIEW_CLOSE_PANE       1026
 #define IDM_VIEW_QUICKCMD         1027
+#define IDM_VIEW_ZOOM_IN          1028
+#define IDM_VIEW_ZOOM_OUT         1029
 
 #define IDM_TOOLS_LOG             1030
 #define IDM_TOOLS_DISCONNECT      1031
 #define IDM_TOOLS_RECONNECT       1032
+#define IDM_TOOLS_OPTIONS         1033
 
 #define IDM_TAB_NEW               1040
 #define IDM_TAB_CLOSE             1041
 #define IDM_TAB_NEXT              1042
 #define IDM_TAB_PREV              1043
+#define IDM_TAB_GOTO              1044
+#define IDM_VIEW_ZOOM_RESET       1045
 
 #define IDM_HELP_ABOUT            1050
 
@@ -47,6 +52,12 @@
 #define IDD_PAGE_LOG              206
 #define IDD_PAGE_APPEAR           208
 #define IDD_QUICKCMD              209
+#define IDD_OPTIONS               210
+#define IDD_PAGE_OPT_GEN          211
+#define IDD_PAGE_OPT_KEYS         212
+#define IDD_KEYMAP                213
+#define IDD_KEYMAP_EDIT           214
+#define IDD_STARTUP_PICK          215
 
 /* Session dialog controls */
 #define IDC_NAME                  300
@@ -99,6 +110,38 @@
 #define IDC_QC_NAME               400
 #define IDC_QC_TEXT               401
 #define IDC_QC_ENTER              402
+
+/* Options dialog controls */
+#define IDC_OPT_TAB               420
+#define IDC_OPT_DIR               421
+#define IDC_OPT_DIR_BROWSE        422
+#define IDC_OPT_DIR_RESET         423
+#define IDC_OPT_STARTUP_LIST      424
+#define IDC_OPT_STARTUP_ADD       425
+#define IDC_OPT_STARTUP_DEL       426
+#define IDC_OPT_KEY_EDIT          427
+#define IDC_OPT_MOUSE_MID         428
+#define IDC_OPT_MOUSE_RIGHT       429
+#define IDC_OPT_COPY_SELECT       430
+#define IDC_OPT_WORD_DELIM        431
+#define IDC_OPT_DELIM_RESET       432
+
+/* Keymap editor controls */
+#define IDC_KM_LIST               440
+#define IDC_KM_FIND               441
+#define IDC_KM_NEW                442
+#define IDC_KM_EDIT               443
+#define IDC_KM_DELETE             444
+#define IDC_KM_RESET              445
+#define IDC_KM_COMBO              450
+#define IDC_KM_TYPE               451
+#define IDC_KM_ACTION             452
+#define IDC_KM_PARAM              453
+#define IDC_KM_HINT               454
+#define IDC_KM_ACTION_LABEL       455
+
+/* Startup session picker */
+#define IDC_SP_LIST               460
 
 /* Internal commands posted by the session manager panel */
 #define IDC_PANEL_DUPLICATE_INTERNAL 2000
@@ -181,6 +224,21 @@
 #endif
 #ifndef TVS_FULLROWSELECT
 #define TVS_FULLROWSELECT         0x1000L
+#endif
+#ifndef LVS_REPORT
+#define LVS_REPORT                0x0001L
+#endif
+#ifndef LVS_SINGLESEL
+#define LVS_SINGLESEL             0x0004L
+#endif
+#ifndef LVS_SHOWSELALWAYS
+#define LVS_SHOWSELALWAYS         0x0008L
+#endif
+#ifndef LBS_NOTIFY
+#define LBS_NOTIFY                0x0001L
+#endif
+#ifndef LBS_NOINTEGRALHEIGHT
+#define LBS_NOINTEGRALHEIGHT      0x0100L
 #endif
 
 #endif

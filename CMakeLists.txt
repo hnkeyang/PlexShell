@@ -29,6 +29,7 @@ set(PLEX_WARNINGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initial
 add_library(plexcore STATIC
     src/core/util.c
     src/core/config.c
+    src/core/keymap.c
     src/core/theme.c
     src/core/known_hosts.c
     src/core/logger.c

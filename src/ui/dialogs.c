@@ -1,5 +1,6 @@
 #include "ui/app.h"
 #include "core/config.h"
+#include "core/keymap.h"
 #include "core/logger.h"
 #include "core/util.h"
 #include "ui/resource.h"
@@ -7,6 +8,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shlobj.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -862,6 +864,838 @@ bool dialogs_show_quickcmd(HWND parent, bool edit, QuickCmd *cmd) {
     return false;
 }
 
+/* ---------------- options dialogs ---------------- */
+
+static void utf8_buf_w(const char *s, wchar_t *out, int cap) {
+    if (!out || cap <= 0) return;
+    out[0] = 0;
+    if (!s) return;
+    wchar_t *w = utf8_to_wide(s);
+    if (w) {
+        wcsncpy(out, w, (size_t)cap - 1);
+        out[cap - 1] = 0;
+        free(w);
+    }
+}
+
+static void hwnd_set_utf8(HWND h, const char *text) {
+    if (!h) return;
+    wchar_t *w = utf8_to_wide(text ? text : "");
+    SetWindowTextW(h, w ? w : L"");
+    free(w);
+}
+
+static void hwnd_get_utf8(HWND h, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    if (!h) return;
+    wchar_t buf[1024];
+    buf[0] = 0;
+    GetWindowTextW(h, buf, (int)(sizeof buf / sizeof buf[0]));
+    char *u = wide_to_utf8(buf);
+    str_copy(out, cap, u ? u : "");
+    free(u);
+}
+
+static bool text_contains_ci(const char *hay, const char *needle) {
+    if (!hay || !needle || !needle[0]) return false;
+    size_t nl = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nl && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
+        if (i == nl) return true;
+    }
+    return false;
+}
+
+static bool pick_startup_profile(HWND parent, const Config *cfg, const char (*existing)[PLEX_PROFILE_ID_LEN],
+                                 int existing_count, char *out, size_t cap);
+static bool show_keymap_dialog(HWND parent, KeyBinding *list, int *count);
+
+#define OPT_PAGE_GEN 0
+#define OPT_PAGE_KEYS 1
+#define OPT_PAGE_COUNT 2
+
+typedef struct {
+    HWND pages[OPT_PAGE_COUNT];
+    int cur_page;
+    char startup[PLEX_MAX_STARTUP_SESSIONS][PLEX_PROFILE_ID_LEN];
+    int startup_count;
+    KeyBinding keybinds[PLEX_MAX_KEYBINDS];
+    int keybind_count;
+} OptionsDlg;
+
+static HWND opt_ctl(OptionsDlg *d, HWND dlg, int id) {
+    HWND h = GetDlgItem(dlg, id);
+    if (h) return h;
+    if (d) {
+        for (int i = 0; i < OPT_PAGE_COUNT; i++) {
+            if (!d->pages[i]) continue;
+            h = GetDlgItem(d->pages[i], id);
+            if (h) return h;
+        }
+    }
+    return NULL;
+}
+
+static void opt_show_page(HWND dlg, int page) {
+    OptionsDlg *d = (OptionsDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    if (!d || page < 0 || page >= OPT_PAGE_COUNT) return;
+    for (int i = 0; i < OPT_PAGE_COUNT; i++) {
+        if (d->pages[i]) ShowWindow(d->pages[i], i == page ? SW_SHOW : SW_HIDE);
+    }
+    /* The tab control is created before the child pages and sits above them in
+       z-order; raise the active page so it is drawn over the tab body. */
+    if (d->pages[page]) SetWindowPos(d->pages[page], HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    d->cur_page = page;
+}
+
+static void opt_fill_startup_list(OptionsDlg *d, HWND dlg) {
+    HWND lb = opt_ctl(d, dlg, IDC_OPT_STARTUP_LIST);
+    if (!lb) return;
+    SendMessageW(lb, LB_RESETCONTENT, 0, 0);
+    for (int i = 0; i < d->startup_count; i++) {
+        char label[320];
+        int idx = g_app.cfg ? config_find_profile_by_id(g_app.cfg, d->startup[i]) : -1;
+        if (idx >= 0) {
+            snprintf(label, sizeof label, "%s  (%s:%d)", g_app.cfg->profiles[idx].name, g_app.cfg->profiles[idx].host,
+                     g_app.cfg->profiles[idx].port);
+        } else {
+            snprintf(label, sizeof label, "(已删除) %s", d->startup[i]);
+        }
+        label[sizeof(label) - 1] = 0;
+        wchar_t *w = utf8_to_wide(label);
+        SendMessageW(lb, LB_ADDSTRING, 0, (LPARAM)(w ? w : L""));
+        free(w);
+    }
+}
+
+static INT_PTR CALLBACK opt_page_proc(HWND page, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_INITDIALOG) return FALSE;
+    if (msg == WM_COMMAND || msg == WM_NOTIFY) {
+        return (INT_PTR)SendMessageW(GetParent(page), msg, wp, lp);
+    }
+    return FALSE;
+}
+
+static INT_PTR CALLBACK options_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
+    OptionsDlg *d = (OptionsDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    switch (msg) {
+        case WM_INITDIALOG: {
+            d = (OptionsDlg *)lp;
+            SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)d);
+            center_dialog(dlg);
+            RECT pr = {12, 24, 12 + 278, 24 + 176};
+            MapDialogRect(dlg, &pr);
+            static const int page_res[OPT_PAGE_COUNT] = {IDD_PAGE_OPT_GEN, IDD_PAGE_OPT_KEYS};
+            for (int i = 0; i < OPT_PAGE_COUNT; i++) {
+                d->pages[i] = CreateDialogParamW(g_app.inst, MAKEINTRESOURCEW(page_res[i]), dlg, opt_page_proc, 0);
+                if (d->pages[i]) {
+                    MoveWindow(d->pages[i], pr.left, pr.top, pr.right - pr.left, pr.bottom - pr.top, TRUE);
+                    SetWindowPos(d->pages[i], HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
+            d->cur_page = -1;
+            HWND tab = GetDlgItem(dlg, IDC_OPT_TAB);
+            TCITEMW ti;
+            memset(&ti, 0, sizeof ti);
+            ti.mask = TCIF_TEXT;
+            ti.pszText = (LPWSTR)L"常规";
+            SendMessageW(tab, TCM_INSERTITEMW, 0, (LPARAM)&ti);
+            ti.pszText = (LPWSTR)L"键盘和鼠标";
+            SendMessageW(tab, TCM_INSERTITEMW, 1, (LPARAM)&ti);
+            SendMessageW(tab, TCM_SETCURSEL, 0, 0);
+            opt_show_page(dlg, OPT_PAGE_GEN);
+
+            char dir[512];
+            config_effective_session_dir(g_app.cfg, dir, sizeof dir);
+            hwnd_set_utf8(opt_ctl(d, dlg, IDC_OPT_DIR), dir);
+            opt_fill_startup_list(d, dlg);
+
+            HWND mid = opt_ctl(d, dlg, IDC_OPT_MOUSE_MID);
+            HWND right = opt_ctl(d, dlg, IDC_OPT_MOUSE_RIGHT);
+            static const wchar_t *mouse_items[3] = {L"不执行任何操作", L"打开弹出菜单", L"粘贴剪贴板内容"};
+            for (int i = 0; i < 3; i++) {
+                SendMessageW(mid, CB_ADDSTRING, 0, (LPARAM)mouse_items[i]);
+                SendMessageW(right, CB_ADDSTRING, 0, (LPARAM)mouse_items[i]);
+            }
+            int mm = g_app.cfg ? g_app.cfg->mouse_middle : 0;
+            int mr = g_app.cfg ? g_app.cfg->mouse_right : 1;
+            if (mm < 0 || mm > 2) mm = 0;
+            if (mr < 0 || mr > 2) mr = 1;
+            SendMessageW(mid, CB_SETCURSEL, (WPARAM)mm, 0);
+            SendMessageW(right, CB_SETCURSEL, (WPARAM)mr, 0);
+
+            HWND cps = opt_ctl(d, dlg, IDC_OPT_COPY_SELECT);
+            if (cps) SendMessageW(cps, BM_SETCHECK, (g_app.cfg && g_app.cfg->copy_on_select) ? BST_CHECKED : BST_UNCHECKED, 0);
+            hwnd_set_utf8(opt_ctl(d, dlg, IDC_OPT_WORD_DELIM), g_app.cfg ? g_app.cfg->word_delimiters : PLEX_WORD_DELIM_DEFAULT);
+            return FALSE;
+        }
+        case WM_NOTIFY: {
+            NMHDR *nm = (NMHDR *)lp;
+            if (nm && nm->idFrom == IDC_OPT_TAB && nm->code == TCN_SELCHANGE) {
+                int sel = (int)SendMessageW(GetDlgItem(dlg, IDC_OPT_TAB), TCM_GETCURSEL, 0, 0);
+                opt_show_page(dlg, sel);
+                return TRUE;
+            }
+            return FALSE;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            if (id == IDC_OPT_DIR_BROWSE) {
+                HWND h = opt_ctl(d, dlg, IDC_OPT_DIR);
+                wchar_t path[MAX_PATH];
+                path[0] = 0;
+                if (h) GetWindowTextW(h, path, MAX_PATH);
+                if (dialogs_browse_folder_titled(dlg, L"选择会话文件夹", path, MAX_PATH)) SetWindowTextW(h, path);
+                return TRUE;
+            }
+            if (id == IDC_OPT_DIR_RESET) {
+                char def[512];
+                config_default_session_dir(def, sizeof def);
+                hwnd_set_utf8(opt_ctl(d, dlg, IDC_OPT_DIR), def);
+                return TRUE;
+            }
+            if (id == IDC_OPT_STARTUP_ADD) {
+                char pid[PLEX_PROFILE_ID_LEN];
+                if (pick_startup_profile(dlg, g_app.cfg, d->startup, d->startup_count, pid, sizeof pid)) {
+                    bool exists = false;
+                    for (int i = 0; i < d->startup_count; i++) {
+                        if (strcmp(d->startup[i], pid) == 0) exists = true;
+                    }
+                    if (!exists && d->startup_count < PLEX_MAX_STARTUP_SESSIONS) {
+                        str_copy(d->startup[d->startup_count], PLEX_PROFILE_ID_LEN, pid);
+                        d->startup_count++;
+                    }
+                    opt_fill_startup_list(d, dlg);
+                    HWND lb = opt_ctl(d, dlg, IDC_OPT_STARTUP_LIST);
+                    if (lb && d->startup_count > 0) {
+                        SendMessageW(lb, LB_SETCURSEL, (WPARAM)(d->startup_count - 1), 0);
+                    }
+                }
+                return TRUE;
+            }
+            if (id == IDC_OPT_STARTUP_DEL) {
+                HWND lb = opt_ctl(d, dlg, IDC_OPT_STARTUP_LIST);
+                int sel = lb ? (int)SendMessageW(lb, LB_GETCURSEL, 0, 0) : -1;
+                if (sel >= 0 && sel < d->startup_count) {
+                    if (sel < d->startup_count - 1) {
+                        memmove(d->startup[sel], d->startup[sel + 1],
+                                (size_t)(d->startup_count - sel - 1) * PLEX_PROFILE_ID_LEN);
+                    }
+                    d->startup_count--;
+                    memset(d->startup[d->startup_count], 0, PLEX_PROFILE_ID_LEN);
+                    opt_fill_startup_list(d, dlg);
+                    if (d->startup_count > 0) {
+                        int ns = sel < d->startup_count ? sel : d->startup_count - 1;
+                        SendMessageW(lb, LB_SETCURSEL, (WPARAM)ns, 0);
+                    }
+                }
+                return TRUE;
+            }
+            if (id == IDC_OPT_KEY_EDIT) {
+                show_keymap_dialog(dlg, d->keybinds, &d->keybind_count);
+                return TRUE;
+            }
+            if (id == IDC_OPT_DELIM_RESET) {
+                hwnd_set_utf8(opt_ctl(d, dlg, IDC_OPT_WORD_DELIM), PLEX_WORD_DELIM_DEFAULT);
+                return TRUE;
+            }
+            if (id == IDOK) {
+                Config *cfg = g_app.cfg;
+                if (!cfg) {
+                    EndDialog(dlg, 0);
+                    return TRUE;
+                }
+                char typed[512] = "";
+                char defdir[512] = "";
+                hwnd_get_utf8(opt_ctl(d, dlg, IDC_OPT_DIR), typed, sizeof typed);
+                trim_inplace(typed);
+                config_default_session_dir(defdir, sizeof defdir);
+                char newdir[512] = "";
+                if (typed[0] && !str_ieq(typed, defdir)) str_copy(newdir, sizeof newdir, typed);
+
+                char oldeff[512] = "";
+                config_effective_session_dir(cfg, oldeff, sizeof oldeff);
+                char neweff[512] = "";
+                if (newdir[0]) str_copy(neweff, sizeof neweff, newdir);
+                else config_default_session_dir(neweff, sizeof neweff);
+                bool dir_changed = !str_ieq(oldeff, neweff);
+                if (dir_changed) {
+                    if (config_load_sessions_from_dir(cfg, newdir[0] ? newdir : NULL)) {
+                        if (g_app.panel_selected >= cfg->profile_count) g_app.panel_selected = 0;
+                    }
+                }
+                str_copy(cfg->session_dir, sizeof cfg->session_dir, newdir);
+
+                HWND mid = opt_ctl(d, dlg, IDC_OPT_MOUSE_MID);
+                HWND right = opt_ctl(d, dlg, IDC_OPT_MOUSE_RIGHT);
+                int mm = mid ? (int)SendMessageW(mid, CB_GETCURSEL, 0, 0) : 0;
+                int mr = right ? (int)SendMessageW(right, CB_GETCURSEL, 0, 0) : 1;
+                if (mm < 0 || mm > 2) mm = 0;
+                if (mr < 0 || mr > 2) mr = 1;
+                cfg->mouse_middle = mm;
+                cfg->mouse_right = mr;
+                HWND cps = opt_ctl(d, dlg, IDC_OPT_COPY_SELECT);
+                cfg->copy_on_select = cps && SendMessageW(cps, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                char delims[128] = "";
+                hwnd_get_utf8(opt_ctl(d, dlg, IDC_OPT_WORD_DELIM), delims, sizeof delims);
+                str_copy(cfg->word_delimiters, sizeof cfg->word_delimiters, delims);
+
+                cfg->startup_count = 0;
+                for (int i = 0; i < d->startup_count && i < PLEX_MAX_STARTUP_SESSIONS; i++) {
+                    if (!d->startup[i][0]) continue;
+                    str_copy(cfg->startup_sessions[cfg->startup_count], PLEX_PROFILE_ID_LEN, d->startup[i]);
+                    cfg->startup_count++;
+                }
+                cfg->keybind_count = 0;
+                for (int i = 0; i < d->keybind_count && i < PLEX_MAX_KEYBINDS; i++) {
+                    cfg->keybinds[cfg->keybind_count++] = d->keybinds[i];
+                }
+                App_SaveConfig();
+                App_PanelRebuild();
+                App_RefreshChrome();
+                EndDialog(dlg, 1);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                EndDialog(dlg, 0);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            EndDialog(dlg, 0);
+            return TRUE;
+        default:
+            break;
+    }
+    return FALSE;
+}
+
+void dialogs_show_options(HWND parent) {
+    if (!g_app.cfg) return;
+    OptionsDlg *d = xcalloc(1, sizeof *d);
+    if (!d) return;
+    d->startup_count = g_app.cfg->startup_count;
+    if (d->startup_count > PLEX_MAX_STARTUP_SESSIONS) d->startup_count = PLEX_MAX_STARTUP_SESSIONS;
+    for (int i = 0; i < d->startup_count; i++) {
+        str_copy(d->startup[i], PLEX_PROFILE_ID_LEN, g_app.cfg->startup_sessions[i]);
+    }
+    d->keybind_count = g_app.cfg->keybind_count;
+    if (d->keybind_count > PLEX_MAX_KEYBINDS) d->keybind_count = PLEX_MAX_KEYBINDS;
+    for (int i = 0; i < d->keybind_count; i++) d->keybinds[i] = g_app.cfg->keybinds[i];
+    DialogBoxParamW(g_app.inst, MAKEINTRESOURCEW(IDD_OPTIONS), parent, options_proc, (LPARAM)d);
+    free(d);
+}
+
+/* ---------------- startup session picker ---------------- */
+
+typedef struct {
+    const Config *cfg;
+    const char (*existing)[PLEX_PROFILE_ID_LEN];
+    int existing_count;
+    int map[PLEX_MAX_PROFILES];
+    int map_count;
+} StartupPickDlg;
+
+static INT_PTR CALLBACK startup_pick_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
+    StartupPickDlg *d = (StartupPickDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    switch (msg) {
+        case WM_INITDIALOG: {
+            d = (StartupPickDlg *)lp;
+            SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)d);
+            center_dialog(dlg);
+            HWND lb = GetDlgItem(dlg, IDC_SP_LIST);
+            d->map_count = 0;
+            for (int i = 0; i < d->cfg->profile_count; i++) {
+                const char *pid = d->cfg->profiles[i].id;
+                bool used = false;
+                for (int j = 0; j < d->existing_count; j++) {
+                    if (strcmp(d->existing[j], pid) == 0) {
+                        used = true;
+                        break;
+                    }
+                }
+                if (used) continue;
+                wchar_t *w = utf8_to_wide(d->cfg->profiles[i].name);
+                SendMessageW(lb, LB_ADDSTRING, 0, (LPARAM)(w ? w : L""));
+                free(w);
+                d->map[d->map_count++] = i;
+            }
+            if (d->map_count > 0) SendMessageW(lb, LB_SETCURSEL, 0, 0);
+            SetFocus(lb);
+            return FALSE;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            if (id == IDOK) {
+                HWND lb = GetDlgItem(dlg, IDC_SP_LIST);
+                int sel = (int)SendMessageW(lb, LB_GETCURSEL, 0, 0);
+                if (sel < 0 || sel >= d->map_count) {
+                    MessageBoxW(dlg, L"请选择要添加的会话。", L"添加启动会话", MB_OK | MB_ICONWARNING);
+                    return TRUE;
+                }
+                EndDialog(dlg, sel + 1);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                EndDialog(dlg, 0);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            EndDialog(dlg, 0);
+            return TRUE;
+        default:
+            break;
+    }
+    return FALSE;
+}
+
+static bool pick_startup_profile(HWND parent, const Config *cfg, const char (*existing)[PLEX_PROFILE_ID_LEN],
+                                 int existing_count, char *out, size_t cap) {
+    if (!cfg || !out || cap == 0) return false;
+    int avail = 0;
+    for (int i = 0; i < cfg->profile_count; i++) {
+        bool used = false;
+        for (int j = 0; j < existing_count; j++) {
+            if (strcmp(existing[j], cfg->profiles[i].id) == 0) {
+                used = true;
+                break;
+            }
+        }
+        if (!used) avail++;
+    }
+    if (avail == 0) {
+        MessageBoxW(parent, L"没有可添加的会话（所有会话都已在启动列表中）。", L"添加启动会话",
+                    MB_OK | MB_ICONINFORMATION);
+        return false;
+    }
+    StartupPickDlg *d = xcalloc(1, sizeof *d);
+    if (!d) return false;
+    d->cfg = cfg;
+    d->existing = existing;
+    d->existing_count = existing_count;
+    INT_PTR r = DialogBoxParamW(g_app.inst, MAKEINTRESOURCEW(IDD_STARTUP_PICK), parent, startup_pick_proc, (LPARAM)d);
+    bool ok = false;
+    if (r > 0) {
+        int idx = (int)r - 1;
+        if (idx >= 0 && idx < d->map_count) {
+            int pi = d->map[idx];
+            if (pi >= 0 && pi < cfg->profile_count) {
+                str_copy(out, cap, cfg->profiles[pi].id);
+                ok = true;
+            }
+        }
+    }
+    free(d);
+    return ok;
+}
+
+/* ---------------- custom key bindings ---------------- */
+
+typedef struct {
+    KeyBinding items[PLEX_MAX_KEYBINDS];
+    int count;
+} KeymapDlg;
+
+typedef struct {
+    KeyBinding kb;
+    const KeyBinding *existing;
+    int existing_count;
+    int edit_index;
+    WNDPROC combo_prev;
+} KeyEditDlg;
+
+static void km_action_display(int cmd, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    if (cmd == 0) return;
+    const KeymapAction *a = keymap_find_action(cmd);
+    if (a) snprintf(out, cap, "[%s] %s", a->category, a->name);
+    else snprintf(out, cap, "命令 %d", cmd);
+    out[cap - 1] = 0;
+}
+
+static void km_select_row(HWND list, int idx) {
+    LVITEMW st;
+    memset(&st, 0, sizeof st);
+    st.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+    st.state = 0;
+    SendMessageW(list, LVM_SETITEMSTATE, (WPARAM)-1, (LPARAM)&st);
+    if (idx >= 0) {
+        st.state = LVIS_SELECTED | LVIS_FOCUSED;
+        SendMessageW(list, LVM_SETITEMSTATE, (WPARAM)idx, (LPARAM)&st);
+        SendMessageW(list, LVM_ENSUREVISIBLE, (WPARAM)idx, FALSE);
+    }
+}
+
+static void km_refresh_list(KeymapDlg *d, HWND list) {
+    SendMessageW(list, LVM_DELETEALLITEMS, 0, 0);
+    for (int i = 0; i < d->count; i++) {
+        const KeyBinding *kb = &d->items[i];
+        wchar_t w0[128], w1[32], w2[256], w3[256];
+        char act[256];
+        km_action_display(kb->action, act, sizeof act);
+        utf8_buf_w(kb->combo, w0, 128);
+        utf8_buf_w(kb->type == PLEX_KB_TYPE_STRING ? "字符串" : "菜单", w1, 32);
+        utf8_buf_w(kb->type == PLEX_KB_TYPE_STRING ? "发送字符串" : act, w2, 256);
+        utf8_buf_w(kb->param, w3, 256);
+        LVITEMW it;
+        memset(&it, 0, sizeof it);
+        it.mask = LVIF_TEXT;
+        it.iItem = i;
+        it.pszText = w0;
+        SendMessageW(list, LVM_INSERTITEMW, 0, (LPARAM)&it);
+        LVITEMW sub;
+        memset(&sub, 0, sizeof sub);
+        sub.mask = LVIF_TEXT;
+        sub.iSubItem = 1;
+        sub.pszText = w1;
+        SendMessageW(list, LVM_SETITEMW, (WPARAM)i, (LPARAM)&sub);
+        sub.iSubItem = 2;
+        sub.pszText = w2;
+        SendMessageW(list, LVM_SETITEMW, (WPARAM)i, (LPARAM)&sub);
+        sub.iSubItem = 3;
+        sub.pszText = w3;
+        SendMessageW(list, LVM_SETITEMW, (WPARAM)i, (LPARAM)&sub);
+    }
+}
+
+static LRESULT CALLBACK km_combo_subclass(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    KeyEditDlg *d = (KeyEditDlg *)GetWindowLongPtrW(h, GWLP_USERDATA);
+    if (!d) return DefWindowProcW(h, msg, wp, lp);
+    switch (msg) {
+        case WM_GETDLGCODE:
+            return DLGC_WANTALLKEYS | DLGC_WANTCHARS;
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN: {
+            int vk = (int)wp;
+            if (vk == VK_CONTROL || vk == VK_SHIFT || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN ||
+                vk == VK_CAPITAL || vk == VK_NUMLOCK) {
+                return 0;
+            }
+            bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0 || (msg == WM_SYSKEYDOWN && (lp & (1 << 29)) != 0);
+            if (msg == WM_KEYDOWN && vk == VK_RETURN && !ctrl && !shift && !alt) {
+                return CallWindowProcW(d->combo_prev, h, msg, wp, lp);
+            }
+            char combo[64] = "";
+            keymap_format_combo(vk, ctrl, shift, alt, combo, sizeof combo);
+            if (combo[0]) {
+                wchar_t *w = utf8_to_wide(combo);
+                SetWindowTextW(h, w ? w : L"");
+                free(w);
+                SendMessageW(h, EM_SETSEL, 0, -1);
+            }
+            return 0;
+        }
+        case WM_CHAR:
+        case WM_SYSCHAR:
+            return 0;
+        case WM_NCDESTROY:
+            SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+            break;
+        default:
+            break;
+    }
+    return CallWindowProcW(d->combo_prev, h, msg, wp, lp);
+}
+
+static void km_edit_update_controls(HWND dlg) {
+    HWND type = GetDlgItem(dlg, IDC_KM_TYPE);
+    int sel = (int)SendMessageW(type, CB_GETCURSEL, 0, 0);
+    BOOL is_str = sel == 1;
+    EnableWindow(GetDlgItem(dlg, IDC_KM_ACTION), !is_str);
+    EnableWindow(GetDlgItem(dlg, IDC_KM_ACTION_LABEL), !is_str);
+    SetDlgItemTextW(dlg, IDC_KM_HINT,
+                    is_str ? L"发送字符串：在“参数”中填写要发送到当前终端的文本。"
+                           : L"菜单操作：选择要执行的菜单功能；“转到标签页”参数填 1-32，其他操作参数可留空。");
+}
+
+static INT_PTR CALLBACK keymap_edit_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
+    KeyEditDlg *d = (KeyEditDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    switch (msg) {
+        case WM_INITDIALOG: {
+            d = (KeyEditDlg *)lp;
+            SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)d);
+            center_dialog(dlg);
+            SetWindowTextW(dlg, d->edit_index < 0 ? L"新建按键对应" : L"编辑按键对应");
+            hwnd_set_utf8(GetDlgItem(dlg, IDC_KM_COMBO), d->kb.combo);
+            HWND tc = GetDlgItem(dlg, IDC_KM_TYPE);
+            SendMessageW(tc, CB_ADDSTRING, 0, (LPARAM)L"菜单");
+            SendMessageW(tc, CB_ADDSTRING, 0, (LPARAM)L"字符串");
+            SendMessageW(tc, CB_SETCURSEL, (WPARAM)(d->kb.type == PLEX_KB_TYPE_STRING ? 1 : 0), 0);
+            HWND ac = GetDlgItem(dlg, IDC_KM_ACTION);
+            int acount = 0;
+            const KeymapAction *actions = keymap_actions(&acount);
+            int asel = 0;
+            for (int i = 0; i < acount; i++) {
+                char label[160];
+                snprintf(label, sizeof label, "[%s] %s", actions[i].category, actions[i].name);
+                label[sizeof(label) - 1] = 0;
+                wchar_t *w = utf8_to_wide(label);
+                LRESULT idx = SendMessageW(ac, CB_ADDSTRING, 0, (LPARAM)(w ? w : L""));
+                free(w);
+                SendMessageW(ac, CB_SETITEMDATA, (WPARAM)idx, (LPARAM)actions[i].cmd);
+                if (d->kb.action == actions[i].cmd) asel = i;
+            }
+            SendMessageW(ac, CB_SETCURSEL, (WPARAM)asel, 0);
+            hwnd_set_utf8(GetDlgItem(dlg, IDC_KM_PARAM), d->kb.param);
+            HWND ce = GetDlgItem(dlg, IDC_KM_COMBO);
+            SetWindowLongPtrW(ce, GWLP_USERDATA, (LONG_PTR)d);
+            d->combo_prev = (WNDPROC)SetWindowLongPtrW(ce, GWLP_WNDPROC, (LONG_PTR)km_combo_subclass);
+            km_edit_update_controls(dlg);
+            SetFocus(ce);
+            return FALSE;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            int code = HIWORD(wp);
+            if (id == IDC_KM_TYPE && code == CBN_SELCHANGE) {
+                km_edit_update_controls(dlg);
+                return TRUE;
+            }
+            if (id == IDOK) {
+                char combo[64] = "";
+                get_utf8_text(dlg, IDC_KM_COMBO, combo, sizeof combo);
+                trim_inplace(combo);
+                int vk = 0;
+                bool ctrl = false, shift = false, alt = false;
+                if (!combo[0] || !keymap_parse_combo(combo, &vk, &ctrl, &shift, &alt)) {
+                    MessageBoxW(dlg, L"请先在“组合键”框中按下有效的组合键，例如 Ctrl+Shift+C。", L"按键对应",
+                                MB_OK | MB_ICONWARNING);
+                    SetFocus(GetDlgItem(dlg, IDC_KM_COMBO));
+                    return TRUE;
+                }
+                for (int i = 0; i < d->existing_count; i++) {
+                    if (i == d->edit_index) continue;
+                    if (str_ieq(d->existing[i].combo, combo)) {
+                        MessageBoxW(dlg, L"该组合键已被使用，请更换其他组合键。", L"按键对应", MB_OK | MB_ICONWARNING);
+                        SetFocus(GetDlgItem(dlg, IDC_KM_COMBO));
+                        return TRUE;
+                    }
+                }
+                KeyBinding kb;
+                memset(&kb, 0, sizeof kb);
+                str_copy(kb.combo, sizeof kb.combo, combo);
+                int type = (int)SendMessageW(GetDlgItem(dlg, IDC_KM_TYPE), CB_GETCURSEL, 0, 0);
+                kb.type = type == 1 ? PLEX_KB_TYPE_STRING : PLEX_KB_TYPE_MENU;
+                char param[256] = "";
+                get_utf8_text(dlg, IDC_KM_PARAM, param, sizeof param);
+                if (kb.type == PLEX_KB_TYPE_MENU) {
+                    HWND ac = GetDlgItem(dlg, IDC_KM_ACTION);
+                    int sel = (int)SendMessageW(ac, CB_GETCURSEL, 0, 0);
+                    if (sel < 0) {
+                        MessageBoxW(dlg, L"请选择要执行的菜单操作。", L"按键对应", MB_OK | MB_ICONWARNING);
+                        return TRUE;
+                    }
+                    kb.action = (int)SendMessageW(ac, CB_GETITEMDATA, (WPARAM)sel, 0);
+                    trim_inplace(param);
+                    if (kb.action == IDM_TAB_GOTO) {
+                        if (!param[0]) str_copy(param, sizeof param, "1");
+                        int n = atoi(param);
+                        if (n < 1 || n > 32) {
+                            MessageBoxW(dlg, L"“转到标签页”的参数必须是 1-32 之间的数字。", L"按键对应",
+                                        MB_OK | MB_ICONWARNING);
+                            return TRUE;
+                        }
+                        snprintf(param, sizeof param, "%d", n);
+                    }
+                    str_copy(kb.param, sizeof kb.param, param);
+                } else {
+                    if (!param[0]) {
+                        MessageBoxW(dlg, L"请输入要发送的字符串。", L"按键对应", MB_OK | MB_ICONWARNING);
+                        return TRUE;
+                    }
+                    kb.action = 0;
+                    str_copy(kb.param, sizeof kb.param, param);
+                }
+                d->kb = kb;
+                EndDialog(dlg, 1);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                EndDialog(dlg, 0);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            EndDialog(dlg, 0);
+            return TRUE;
+        default:
+            break;
+    }
+    return FALSE;
+}
+
+static bool edit_key_binding(HWND parent, KeyBinding *kb, const KeyBinding *existing, int existing_count, int edit_index) {
+    KeyEditDlg *d = xcalloc(1, sizeof *d);
+    if (!d) return false;
+    d->kb = *kb;
+    d->existing = existing;
+    d->existing_count = existing_count;
+    d->edit_index = edit_index;
+    INT_PTR r = DialogBoxParamW(g_app.inst, MAKEINTRESOURCEW(IDD_KEYMAP_EDIT), parent, keymap_edit_proc, (LPARAM)d);
+    bool ok = r == 1;
+    if (ok) *kb = d->kb;
+    free(d);
+    return ok;
+}
+
+static INT_PTR CALLBACK keymap_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
+    KeymapDlg *d = (KeymapDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    switch (msg) {
+        case WM_INITDIALOG: {
+            d = (KeymapDlg *)lp;
+            SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)d);
+            center_dialog(dlg);
+            HWND list = GetDlgItem(dlg, IDC_KM_LIST);
+            SendMessageW(list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
+                         (LPARAM)(LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES));
+            static const struct {
+                const wchar_t *text;
+                int width;
+            } cols[4] = {{L"组合键", 92}, {L"类型", 44}, {L"操作", 158}, {L"参数", 62}};
+            for (int i = 0; i < 4; i++) {
+                LVCOLUMNW col;
+                memset(&col, 0, sizeof col);
+                col.mask = LVCF_TEXT | LVCF_WIDTH;
+                col.pszText = (LPWSTR)cols[i].text;
+                col.cx = cols[i].width;
+                SendMessageW(list, LVM_INSERTCOLUMNW, (WPARAM)i, (LPARAM)&col);
+            }
+            km_refresh_list(d, list);
+            if (d->count > 0) km_select_row(list, 0);
+            return FALSE;
+        }
+        case WM_NOTIFY: {
+            NMHDR *nm = (NMHDR *)lp;
+            if (nm && nm->idFrom == IDC_KM_LIST && nm->code == NM_DBLCLK) {
+                SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(IDC_KM_EDIT, 0), 0);
+                return TRUE;
+            }
+            return FALSE;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            HWND list = GetDlgItem(dlg, IDC_KM_LIST);
+            if (id == IDC_KM_NEW) {
+                if (d->count >= PLEX_MAX_KEYBINDS) {
+                    MessageBoxW(dlg, L"按键对应数量已达上限。", L"自定义按键对应", MB_OK | MB_ICONINFORMATION);
+                    return TRUE;
+                }
+                KeyBinding kb;
+                memset(&kb, 0, sizeof kb);
+                kb.type = PLEX_KB_TYPE_MENU;
+                kb.action = IDM_EDIT_COPY;
+                if (edit_key_binding(dlg, &kb, d->items, d->count, -1)) {
+                    d->items[d->count++] = kb;
+                    km_refresh_list(d, list);
+                    km_select_row(list, d->count - 1);
+                }
+                return TRUE;
+            }
+            if (id == IDC_KM_EDIT) {
+                int sel = (int)SendMessageW(list, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
+                if (sel < 0 || sel >= d->count) return TRUE;
+                KeyBinding kb = d->items[sel];
+                if (edit_key_binding(dlg, &kb, d->items, d->count, sel)) {
+                    d->items[sel] = kb;
+                    km_refresh_list(d, list);
+                    km_select_row(list, sel);
+                }
+                return TRUE;
+            }
+            if (id == IDC_KM_DELETE) {
+                int sel = (int)SendMessageW(list, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
+                if (sel < 0 || sel >= d->count) return TRUE;
+                if (sel < d->count - 1) {
+                    memmove(&d->items[sel], &d->items[sel + 1], (size_t)(d->count - sel - 1) * sizeof(KeyBinding));
+                }
+                d->count--;
+                memset(&d->items[d->count], 0, sizeof(KeyBinding));
+                km_refresh_list(d, list);
+                if (d->count > 0) km_select_row(list, sel < d->count ? sel : d->count - 1);
+                return TRUE;
+            }
+            if (id == IDC_KM_RESET) {
+                if (MessageBoxW(dlg, L"是否恢复所有默认按键对应？", L"自定义按键对应", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                    keymap_set_defaults(d->items, &d->count);
+                    km_refresh_list(d, list);
+                    if (d->count > 0) km_select_row(list, 0);
+                }
+                return TRUE;
+            }
+            if (id == IDC_KM_FIND) {
+                wchar_t wq[256] = L"";
+                if (dialogs_ask_prompt(dlg, L"查找按键", L"输入要查找的组合键或操作关键字：", true, wq, 256)) {
+                    char *needle = wide_to_utf8(wq);
+                    trim_inplace(needle ? needle : "");
+                    if (needle && needle[0]) {
+                        int cur = (int)SendMessageW(list, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
+                        int found = -1;
+                        for (int step = 1; step <= d->count; step++) {
+                            int i = (cur < 0 ? 0 : cur + step) % d->count;
+                            char act[256];
+                            km_action_display(d->items[i].action, act, sizeof act);
+                            if (text_contains_ci(d->items[i].combo, needle)) {
+                                found = i;
+                                break;
+                            }
+                            if (text_contains_ci(act, needle) || text_contains_ci(d->items[i].param, needle)) {
+                                found = i;
+                                break;
+                            }
+                        }
+                        if (found >= 0) km_select_row(list, found);
+                        else MessageBoxW(dlg, L"未找到匹配的按键对应。", L"查找按键", MB_OK | MB_ICONINFORMATION);
+                    }
+                    free(needle);
+                }
+                return TRUE;
+            }
+            if (id == IDOK) {
+                EndDialog(dlg, 1);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                EndDialog(dlg, 0);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            EndDialog(dlg, 0);
+            return TRUE;
+        default:
+            break;
+    }
+    return FALSE;
+}
+
+static bool show_keymap_dialog(HWND parent, KeyBinding *list, int *count) {
+    if (!list || !count) return false;
+    KeymapDlg *d = xcalloc(1, sizeof *d);
+    if (!d) return false;
+    d->count = *count;
+    if (d->count < 0) d->count = 0;
+    if (d->count > PLEX_MAX_KEYBINDS) d->count = PLEX_MAX_KEYBINDS;
+    for (int i = 0; i < d->count; i++) d->items[i] = list[i];
+    INT_PTR r = DialogBoxParamW(g_app.inst, MAKEINTRESOURCEW(IDD_KEYMAP), parent, keymap_proc, (LPARAM)d);
+    bool ok = r == 1;
+    if (ok) {
+        *count = d->count;
+        for (int i = 0; i < d->count; i++) list[i] = d->items[i];
+    }
+    free(d);
+    return ok;
+}
+
 /* ---------------- shell pickers ---------------- */
 
 bool dialogs_browse_key(HWND parent, wchar_t *path, size_t cap) {
@@ -904,11 +1738,11 @@ bool dialogs_browse_logfile(HWND parent, const wchar_t *initial, wchar_t *out, s
     return true;
 }
 
-bool dialogs_browse_folder(HWND parent, wchar_t *path, size_t cap) {
+bool dialogs_browse_folder_titled(HWND parent, const wchar_t *title, wchar_t *path, size_t cap) {
     BROWSEINFOW bi;
     memset(&bi, 0, sizeof bi);
     bi.hwndOwner = parent;
-    bi.lpszTitle = L"选择日志目录";
+    bi.lpszTitle = title ? title : L"选择文件夹";
     bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
     PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
     if (!pidl) return false;
@@ -919,4 +1753,8 @@ bool dialogs_browse_folder(HWND parent, wchar_t *path, size_t cap) {
     wcsncpy(path, buf, cap - 1);
     path[cap - 1] = 0;
     return true;
+}
+
+bool dialogs_browse_folder(HWND parent, wchar_t *path, size_t cap) {
+    return dialogs_browse_folder_titled(parent, L"选择日志目录", path, cap);
 }
