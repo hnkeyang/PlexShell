@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>PlexShell</title>
+  <desc>PlexShell SSH terminal icon: rounded crimson tile with terminal prompt &gt;_ and amber cursor.</desc>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#C82830"/>
+      <stop offset="1" stop-color="#560C16"/>
+    </linearGradient>
+    <linearGradient id="border" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFAB95"/>
+      <stop offset="1" stop-color="#E85A50"/>
+    </linearGradient>
+    <linearGradient id="chevron" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFF8F6"/>
+      <stop offset="1" stop-color="#F5DFD9"/>
+    </linearGradient>
+    <linearGradient id="cursor" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFD56B"/>
+      <stop offset="1" stop-color="#E8A32C"/>
+    </linearGradient>
+    <clipPath id="tileClip">
+      <rect x="64" y="64" width="896" height="896" rx="214"/>
+    </clipPath>
+    <filter id="tileShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000000" flood-opacity="0.47"/>
+    </filter>
+    <filter id="blur70" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="70"/>
+    </filter>
+    <filter id="blur46" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="46"/>
+    </filter>
+    <filter id="blur16" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="16"/>
+    </filter>
+  </defs>
+
+  <rect x="64" y="64" width="896" height="896" rx="214" fill="url(#tile)" filter="url(#tileShadow)"/>
+
+  <g clip-path="url(#tileClip)">
+    <ellipse cx="250" cy="-20" rx="510" ry="440" fill="#FF8A7A" opacity="0.15" filter="url(#blur70)"/>
+
+    <g filter="url(#blur46)" opacity="0.51">
+      <polyline points="292,326 500,512 292,698" fill="none" stroke="#FF6A5E" stroke-width="108"
+                stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="574" y="596" width="198" height="104" rx="30" fill="#FF6A5E"/>
+    </g>
+
+    <g filter="url(#blur16)" opacity="0.53" transform="translate(0 12)">
+      <polyline points="292,326 500,512 292,698" fill="none" stroke="#1A0206" stroke-width="108"
+                stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="574" y="596" width="198" height="104" rx="30" fill="#1A0206"/>
+    </g>
+
+    <polyline points="292,326 500,512 292,698" fill="none" stroke="url(#chevron)" stroke-width="108"
+              stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="574" y="596" width="198" height="104" rx="30" fill="url(#cursor)"/>
+    <rect x="600" y="612" width="146" height="20" rx="10" fill="#FFF8F6" opacity="0.27"/>
+  </g>
+
+  <rect x="76" y="76" width="872" height="872" rx="202" fill="none" stroke="url(#border)" stroke-width="24"/>
+</svg>
