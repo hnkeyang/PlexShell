@@ -858,13 +858,49 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_LBUTTONDBLCLK: {
             POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            bool on_tab = false;
+            int hit = -1;
             for (int i = 0; i < g_app.tab_count; i++) {
-                if (PtInRect(&g_tabgeom.rc[i], pt) || PtInRect(&g_tabgeom.close_rc[i], pt)) on_tab = true;
+                if (PtInRect(&g_tabgeom.close_rc[i], pt)) return 0;
+                if (PtInRect(&g_tabgeom.rc[i], pt)) {
+                    hit = i;
+                    break;
+                }
             }
-            if (!on_tab && !PtInRect(&g_tabgeom.plus_rc, pt)) {
+            if (hit >= 0) {
+                App_SetActiveTab(hit);
+                App_DuplicateActiveTab(true);
+                return 0;
+            }
+            if (!PtInRect(&g_tabgeom.plus_rc, pt)) {
                 App_NewEmptyTab();
             }
+            return 0;
+        }
+        case WM_RBUTTONUP: {
+            POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            int hit = -1;
+            for (int i = 0; i < g_app.tab_count; i++) {
+                if (PtInRect(&g_tabgeom.rc[i], pt)) {
+                    hit = i;
+                    break;
+                }
+            }
+            if (hit < 0) return 0;
+            App_SetActiveTab(hit);
+            Pane *p = App_ActivePane();
+            bool can_dup = p && p->has_profile;
+            bool can_chan = p && p->session && session_can_share(p->session);
+            HMENU m = CreatePopupMenu();
+            AppendMenuW(m, MF_STRING | (can_dup ? 0 : MF_GRAYED), IDM_TAB_DUPLICATE, L"复制(&D)");
+            AppendMenuW(m, MF_STRING | (can_chan ? 0 : MF_GRAYED), IDM_TAB_DUPLICATE_CHANNEL, L"复制 SSH Channel(&H)");
+            POINT sp = pt;
+            ClientToScreen(hwnd, &sp);
+            SetForegroundWindow(hwnd);
+            int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, sp.x, sp.y, 0,
+                                     hwnd, NULL);
+            DestroyMenu(m);
+            PostMessageW(hwnd, WM_NULL, 0, 0);
+            if (cmd) PostMessageW(g_app.main, WM_COMMAND, MAKEWPARAM(cmd, 0), 0);
             return 0;
         }
         case WM_MOUSEWHEEL: {

@@ -75,6 +75,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 - **数据模型**：`Window → Tab[] → SplitNode 二叉树 → Pane`。每个 Pane 对应一个 `PlexPane` 子窗口和一个 `Session` worker 线程。
 - **线程规则**：UI 线程绝不阻塞；worker 使用非阻塞 socket + 非阻塞 libssh2，通过 `PostMessageW(hwnd, PLEX_WM_SESSION_EVENT, 0, SessionEvent*)` 将事件投递到 UI 线程。UI 处理完须 `session_ack_update`；`SEV_TERM` 通过 `InterlockedExchange(&update_pending)` 合并；认证/主机密钥提示通过 `prompt_event` / `cancel_event` 与 UI 弹窗同步。
 - **会话状态机**：`SS_IDLE → SS_CONNECTING → SS_HANDSHAKING → SS_HOSTKEY → SS_AUTHENTICATING → SS_OPENING → SS_CONNECTED → SS_DISCONNECTED / SS_FAILED`。
+- **共享 SSH 连接与复制通道**：已连接的 SSH 会话持有引用计数的 `SshShared`（ssh/socket/cs/dead），同一连接上的多个通道共用底层会话，所有 libssh2 调用持 `SshShared.cs` 串行执行；`session_create_shared` 跳过连接与认证直接打开新通道。标签栏右键菜单提供“复制”（重新连接）与“复制 SSH Channel”（共享连接开新通道），双击标签页复制当前终端（SSH 已连接时优先共享通道，否则回退为重新连接）；命令 ID 为 `IDM_TAB_DUPLICATE` / `IDM_TAB_DUPLICATE_CHANNEL`。
 - **安全**：密码与私钥口令用 Windows DPAPI（`CryptProtectData`）加密后以 Base64 存入 `password_enc` / `passphrase_enc`，不落明文；`known_hosts` 使用 BCrypt SHA-256 指纹 `SHA256:<base64无填充>`，未知主机弹窗确认，密钥不匹配直接拒绝。
 - **持久化**：`%APPDATA%\PlexShell\sessions.json`、`settings.json`；`known_hosts` 位于 `%LOCALAPPDATA%\PlexShell\known_hosts`。写入使用原子写。
 - **终端**：libvterm 0.3.3 负责解析与屏幕状态；自研滚动缓冲、选区、软换行复制、宽字符（尾格 `chars[0]==0xFFFFFFFF`）、鼠标上报（SGR 1006）、bracketed paste、IME 内联组合。

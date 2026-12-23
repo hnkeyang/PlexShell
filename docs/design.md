@@ -340,6 +340,15 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 - 循环休眠同为 `WaitForSingleObject(wake_event, pending ? 2 : 12)`；`recv` 返回 0 时以 `SS_DISCONNECTED`（“远端已关闭连接”）结束，Winsock 错误以 `SS_FAILED` 结束；用户主动断开时归一为 `SS_DISCONNECTED`。结束路径与 SSH 共用 worker `cleanup`（`ssh == NULL` 时跳过 libssh2 清理）。
 - Telnet 会话不使用主机密钥校验、认证与 PTY 请求；终端尺寸由 NAWS 上报，终端类型由 TTYPE 上报。
 
+### 6.8 共享 SSH 连接与复制 SSH Channel
+
+- 每个已连接的 SSH 会话在 worker 中持有一个引用计数的 `SshShared`（`ssh` 会话、底层 `sock`、`refs`、`dead`/`dead_state`/`dead_text`、`last_keepalive` 与 `cs` 临界区）；`Session.shared` 在 `SS_CONNECTED` 后发布，完成握手/认证的初始通道也通过它统一管理。Telnet 会话不使用 `SshShared`。
+- 对同一 `SshShared` 的所有 libssh2/socket 操作均在 `cs` 内串行执行；读、写、PTY 尺寸与 keepalive 调用持锁、`EAGAIN` 或数据块处理（ZMODEM/提示框）在锁外进行。每个通道仍拥有独立的 `Session`、`Term`、`Logger`、输入队列、ZMODEM 状态与 UI 事件。
+- `session_can_share(s)`：当前会话为 SSH、状态 `SS_CONNECTED` 且共享连接未失效时返回真。`session_create_shared(source, profile, cfg, notify)` 在 `source->cs` 内对 `source->shared` 增加引用并创建新 `Session`（`shared_pre = true`），不复制密码/认证状态；其 worker 跳过 TCP/握手/认证，直接在共享连接上以阻塞模式（3s 超时，期间持 `cs`）执行 `channel_open_session` → `request_pty_ex` → `shell`，随后恢复非阻塞并进入相同的读写循环。因此即使传入的 profile 不含正确密码也能打开新通道。
+- 错误传播：读/写/keepalive 出现非 `EAGAIN` 错误时在 `cs` 内标记 `dead` 并记录错误文本，其余通道的 worker 在下一轮循环看到后以同一错误状态退出；某个通道远端 EOF 或用户主动断开时只关闭自己的通道并释放引用。
+- 清理：先向 UI 投递最终 `SEV_STATE`，再在 `cs` 内以 500ms 超时执行本通道的 `send_eof`/`close`/`free`（若连接仍存活则恢复非阻塞与 20s socket 超时），清空 `Session.shared` 并递减 `refs`；仅最后一个引用（`refs == 0`）负责 `session_disconnect_ex`、`session_free` 与关闭 socket。原会话先关闭时其余复制出的通道继续工作。
+- 标签页入口：标签栏右键菜单 `WM_RBUTTONUP` 提供“复制”（`IDM_TAB_DUPLICATE`，`App_DuplicateActiveTab(false)`：用当前活动窗格的 `profile` 新建标签页并重新连接）与“复制 SSH Channel”（`IDM_TAB_DUPLICATE_CHANNEL`，`App_DuplicateActiveTab(true)`：`pane_connect_shared` 在共享连接上开新通道，不可共享时回退为重新连接）；双击标签页 `WM_LBUTTONDBLCLK` 等同“复制 SSH Channel”（Telnet/未连接时回退为重新连接）。
+
 ---
 
 ## 7. 终端内核（`src/term/term.c`）
@@ -440,7 +449,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 查看 | 左右分屏/上下分屏/关闭窗格 | 1024–1026 | `App_SplitActive(0/1)` / `App_ClosePane`，`Alt+H` / `Alt+V` / `Alt+W` |
 | 快速命令 | 触发第 1…12 条命令 | 1100–1111 (`IDM_QUICKCMD_BASE + index`) | 由 `Ctrl+F1`…`Ctrl+F12` 或快捷命令栏按钮触发，调用 `App_TriggerQuickCommand(index)` |
 | 工具 | 日志记录/断开连接/重新连接/选项 | 1030–1033 | `App_ToggleLog` / `App_DisconnectPane` / `App_ReconnectPane`（`Ctrl+Shift+R` 触发重新连接）；`IDM_TOOLS_OPTIONS` 调用 `dialogs_show_options` 打开“选项”对话框；`Alt+L` / `Alt+D` / `Alt+R` |
-| 标签页 | 新建/关闭/下一个/上一个/转到标签页 | 1040–1044 | `Ctrl+T` / `Ctrl+W` / `Ctrl+Tab` / `Ctrl+Shift+Tab` 对应；`IDM_TAB_GOTO` 的 `param` 为 1 起始标签号（默认绑定 `Alt+1`…`Alt+9`、`Alt+0`→第 10 个） |
+| 标签页 | 新建/关闭/下一个/上一个/转到标签页/复制/复制 SSH Channel | 1040–1047 | `Ctrl+T` / `Ctrl+W` / `Ctrl+Tab` / `Ctrl+Shift+Tab` 对应；`IDM_TAB_GOTO` 的 `param` 为 1 起始标签号（默认绑定 `Alt+1`…`Alt+9`、`Alt+0`→第 10 个）；`IDM_TAB_DUPLICATE` (1046) / `IDM_TAB_DUPLICATE_CHANNEL` (1047) 由标签栏右键菜单与标签页菜单触发 |
 | 帮助 | 关于 PlexShell | 1050 | 版本与功能简介，`Alt+A` |
 | 内部 | 面板复制/删除会话 | 2000/2001（`IDC_PANEL_*_INTERNAL`） | 面板右键菜单 `PostMessage(WM_COMMAND)` 内部端口 |
 
@@ -539,6 +548,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 - 状态圆点：标签栏在每个标签编号左侧绘制一个直径 9px（按 DPI 缩放）的圆点，颜色取自该标签活动窗格（`tab->active`）的会话状态（`tab_status_color`）：已连接 `SS_CONNECTED` 为绿色、`SS_CONNECTING`/`SS_HANDSHAKING` 为橙色、`SS_HOSTKEY`/`SS_AUTHENTICATING`/`SS_OPENING` 为蓝色、无会话/`SS_DISCONNECTED`/`SS_FAILED` 等其他状态为红色。标签宽度计算会为圆点额外预留约 14px（最小/最大宽度同步加宽）。`SEV_STATE` 触发的 `App_RefreshChrome` 会重绘标签栏，圆点随连接状态实时更新。
 - 未读输出提示：`Tab.unread_output` 记录非当前标签是否收到过远端输出。`pane_handle_event` 处理 `SEV_TERM` 时若所属标签不是 `App_ActiveTab()` 则置位并刷新标签栏；标签栏对非活动且 `unread_output` 为真的标签绘制略大的蓝底白色叹号徽标（`draw_tab_notify_badge`，直径 11px 按 DPI 缩放）替代状态圆点。切换到该标签（`App_SetActiveTab` / `App_OnPaneFocused`）时清除标记，徽标恢复为连接状态圆点。
 - 关闭：标签栏 `X` 或 `Ctrl+W`/菜单/右键；若含活动连接弹确认框。
+- 右键与双击：标签栏 `WM_RBUTTONUP` 命中的标签先设为活动标签，再弹出包含“复制”和“复制 SSH Channel”的菜单（SSH 未连接或非 SSH 时后者置灰）；双击标签页（`WM_LBUTTONDBLCLK`，不包含关闭按钮区域）复制当前终端，SSH 已连接时优先通过共享连接打开新通道，否则复用当前窗格的 `profile` 建立新的连接（详见 6.8）。
 - 新建空标签为“新会话”，终端区直接进入本地 Shell（见 9.9）。
 
 ### 9.9 本地 Shell

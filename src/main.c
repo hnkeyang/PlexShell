@@ -402,6 +402,8 @@ static HMENU build_menu(void) {
 
     AppendMenuW(tabs, MF_STRING, IDM_TAB_NEW, L"新建标签页(&N)\tCtrl+T");
     AppendMenuW(tabs, MF_STRING, IDM_TAB_CLOSE, L"关闭标签页(&C)\tCtrl+W");
+    AppendMenuW(tabs, MF_STRING, IDM_TAB_DUPLICATE, L"复制当前终端(&D)");
+    AppendMenuW(tabs, MF_STRING, IDM_TAB_DUPLICATE_CHANNEL, L"复制 SSH Channel(&H)");
     AppendMenuW(tabs, MF_SEPARATOR, 0, NULL);
     AppendMenuW(tabs, MF_STRING, IDM_TAB_NEXT, L"下一个标签页\tCtrl+Tab");
     AppendMenuW(tabs, MF_STRING, IDM_TAB_PREV, L"上一个标签页\tCtrl+Shift+Tab");
@@ -791,6 +793,12 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     break;
                 case IDM_TAB_CLOSE:
                     App_CloseTabByIndex(g_app.active_tab, true);
+                    break;
+                case IDM_TAB_DUPLICATE:
+                    App_DuplicateActiveTab(false);
+                    break;
+                case IDM_TAB_DUPLICATE_CHANNEL:
+                    App_DuplicateActiveTab(true);
                     break;
                 case IDM_TAB_NEXT:
                     if (g_app.tab_count > 1 && g_app.active_tab >= 0) {

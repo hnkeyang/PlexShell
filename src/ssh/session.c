@@ -21,6 +21,19 @@ typedef struct {
     size_t cap;
 } OutBuf;
 
+/* Refcounted SSH transport shared by duplicated SSH channels. Every libssh2
+   and socket operation on the connection is serialized by `cs`. */
+typedef struct SshShared {
+    CRITICAL_SECTION cs;
+    LIBSSH2_SESSION *ssh;
+    SOCKET sock;
+    volatile LONG refs;
+    volatile LONG dead;
+    int dead_state;
+    char dead_text[256];
+    uint64_t last_keepalive;
+} SshShared;
+
 struct Session {
     Profile profile;
     Config *cfg;
@@ -78,6 +91,10 @@ struct Session {
     char pw_override[512];
     bool has_pw_override;
     volatile LONG pw_auth_failed;
+
+    /* Shared SSH transport (owned ref; NULL until connected for the owner). */
+    SshShared *shared;
+    bool shared_pre; /* true when created with session_create_shared() */
 };
 
 static INIT_ONCE g_net_once = INIT_ONCE_STATIC_INIT;
@@ -222,7 +239,50 @@ void session_prompt_answer(Session *s, bool ok, bool trust, const char *answer) 
     LeaveCriticalSection(&s->prompt_cs);
 }
 
-Session *session_create(const Profile *profile, const Config *cfg, HWND notify) {
+static SshShared *shared_create(LIBSSH2_SESSION *ssh, SOCKET sock) {
+    SshShared *sh = xcalloc(1, sizeof *sh);
+    InitializeCriticalSection(&sh->cs);
+    sh->ssh = ssh;
+    sh->sock = sock;
+    sh->refs = 1;
+    sh->last_keepalive = now_ms();
+    return sh;
+}
+
+static void shared_mark_dead_locked(SshShared *sh, int state, const char *text) {
+    if (!sh) return;
+    if (InterlockedCompareExchange(&sh->dead, 0, 0)) return;
+    str_copy(sh->dead_text, sizeof sh->dead_text, text && text[0] ? text : "连接已断开");
+    sh->dead_state = state;
+    InterlockedExchange(&sh->dead, 1);
+}
+
+static void shared_release(SshShared *sh) {
+    if (!sh) return;
+    if (InterlockedDecrement(&sh->refs) > 0) return;
+    EnterCriticalSection(&sh->cs);
+    LIBSSH2_SESSION *ssh = sh->ssh;
+    SOCKET sock = sh->sock;
+    sh->ssh = NULL;
+    sh->sock = INVALID_SOCKET;
+    if (ssh) {
+        libssh2_session_set_timeout(ssh, 500);
+        libssh2_session_set_blocking(ssh, 1);
+        DWORD short_to = 500;
+        if (sock != INVALID_SOCKET) {
+            setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&short_to, sizeof short_to);
+            setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&short_to, sizeof short_to);
+        }
+        libssh2_session_disconnect_ex(ssh, SSH_DISCONNECT_BY_APPLICATION, "bye", "en");
+        libssh2_session_free(ssh);
+    }
+    if (sock != INVALID_SOCKET) closesocket(sock);
+    LeaveCriticalSection(&sh->cs);
+    DeleteCriticalSection(&sh->cs);
+    free(sh);
+}
+
+static Session *session_alloc(const Profile *profile, const Config *cfg, HWND notify) {
     ensure_net();
     Session *s = xcalloc(1, sizeof *s);
     s->profile = *profile;
@@ -253,6 +313,43 @@ Session *session_create(const Profile *profile, const Config *cfg, HWND notify) 
     return s;
 }
 
+Session *session_create(const Profile *profile, const Config *cfg, HWND notify) {
+    return session_alloc(profile, cfg, notify);
+}
+
+Session *session_create_shared(Session *source, const Profile *profile, const Config *cfg, HWND notify) {
+    if (!source || !profile) return NULL;
+    SshShared *sh = NULL;
+    EnterCriticalSection(&source->cs);
+    SshShared *cand = source->shared;
+    if (cand && !InterlockedCompareExchange(&cand->dead, 0, 0)) {
+        InterlockedIncrement(&cand->refs);
+        sh = cand;
+    }
+    LeaveCriticalSection(&source->cs);
+    if (!sh) return NULL;
+    Session *s = session_alloc(profile, cfg, notify);
+    if (!s) {
+        shared_release(sh);
+        return NULL;
+    }
+    s->shared = sh;
+    s->shared_pre = true;
+    return s;
+}
+
+bool session_can_share(Session *s) {
+    if (!s) return false;
+    if (s->profile.protocol != PLEX_PROTO_SSH) return false;
+    if ((int)InterlockedCompareExchange(&s->state, 0, 0) != SS_CONNECTED) return false;
+    if (!InterlockedCompareExchange(&s->connected, 0, 0)) return false;
+    EnterCriticalSection(&s->cs);
+    SshShared *sh = s->shared;
+    bool ok = sh && !InterlockedCompareExchange(&sh->dead, 0, 0);
+    LeaveCriticalSection(&s->cs);
+    return ok;
+}
+
 static unsigned __stdcall worker_main(void *arg);
 
 void session_start(Session *s) {
@@ -280,6 +377,7 @@ void session_start(Session *s) {
 void session_disconnect(Session *s) {
     if (!s) return;
     SetEvent(s->cancel_event);
+    if (s->wake_event) SetEvent(s->wake_event);
     EnterCriticalSection(&s->cs);
     if (s->sock != INVALID_SOCKET) shutdown(s->sock, SD_BOTH);
     LeaveCriticalSection(&s->cs);
@@ -295,6 +393,11 @@ void session_disconnect(Session *s) {
 void session_destroy(Session *s) {
     if (!s) return;
     session_disconnect(s);
+    if (s->shared) {
+        SshShared *sh = s->shared;
+        s->shared = NULL;
+        shared_release(sh);
+    }
     SecureZeroMemory(s->pw_override, sizeof s->pw_override);
     term_destroy(s->term);
     logger_destroy(s->logger);
@@ -1422,11 +1525,96 @@ static void zm_process_stream(Session *s, const unsigned char *data, size_t len,
     }
 }
 
+static void shared_close_channel(SshShared *sh, LIBSSH2_CHANNEL *channel) {
+    if (!sh || !channel) return;
+    EnterCriticalSection(&sh->cs);
+    if (sh->ssh) {
+        libssh2_session_set_timeout(sh->ssh, 500);
+        libssh2_session_set_blocking(sh->ssh, 1);
+        DWORD short_to = 500;
+        if (sh->sock != INVALID_SOCKET) {
+            setsockopt(sh->sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&short_to, sizeof short_to);
+            setsockopt(sh->sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&short_to, sizeof short_to);
+        }
+        libssh2_channel_send_eof(channel);
+        libssh2_channel_close(channel);
+        libssh2_channel_free(channel);
+        if (!InterlockedCompareExchange(&sh->dead, 0, 0)) {
+            DWORD normal_to = 20000;
+            if (sh->sock != INVALID_SOCKET) {
+                setsockopt(sh->sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&normal_to, sizeof normal_to);
+                setsockopt(sh->sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&normal_to, sizeof normal_to);
+            }
+            libssh2_session_set_timeout(sh->ssh, 0);
+            libssh2_session_set_blocking(sh->ssh, 0);
+        }
+    }
+    LeaveCriticalSection(&sh->cs);
+}
+
+static LIBSSH2_CHANNEL *shared_open_channel(Session *s, SshShared *sh, char *err, size_t err_cap, int *end_state) {
+    LIBSSH2_CHANNEL *channel = NULL;
+    int trows = 0, tcols = 0;
+    term_get_size(s->term, &trows, &tcols);
+    EnterCriticalSection(&sh->cs);
+    if (InterlockedCompareExchange(&sh->dead, 0, 0)) {
+        *end_state = sh->dead_state ? sh->dead_state : SS_DISCONNECTED;
+        str_copy(err, err_cap, sh->dead_text[0] ? sh->dead_text : "连接已断开");
+        LeaveCriticalSection(&sh->cs);
+        return NULL;
+    }
+    LIBSSH2_SESSION *ssh = sh->ssh;
+    if (!ssh) {
+        *end_state = SS_DISCONNECTED;
+        str_copy(err, err_cap, "连接已断开");
+        LeaveCriticalSection(&sh->cs);
+        return NULL;
+    }
+    libssh2_session_set_timeout(ssh, 3000);
+    libssh2_session_set_blocking(ssh, 1);
+    channel = libssh2_channel_open_session(ssh);
+    if (!channel) {
+        char *em = ssh_errmsg(ssh);
+        *end_state = SS_FAILED;
+        snprintf(err, err_cap, "无法打开 SSH 会话通道: %s", em ? em : "未知错误");
+        free(em);
+        goto fail;
+    }
+    if (libssh2_channel_request_pty_ex(channel, "xterm-256color", (unsigned int)strlen("xterm-256color"), NULL, 0,
+                                       tcols, trows, 0, 0) != 0) {
+        char *em = ssh_errmsg(ssh);
+        *end_state = SS_FAILED;
+        snprintf(err, err_cap, "远端拒绝分配终端 (pty-req): %s", em ? em : "未知错误");
+        free(em);
+        goto fail_free;
+    }
+    if (libssh2_channel_shell(channel) != 0) {
+        char *em = ssh_errmsg(ssh);
+        *end_state = SS_FAILED;
+        snprintf(err, err_cap, "无法启动远端 shell: %s", em ? em : "未知错误");
+        free(em);
+        goto fail_free;
+    }
+    libssh2_session_set_timeout(ssh, 0);
+    libssh2_session_set_blocking(ssh, 0);
+    LeaveCriticalSection(&sh->cs);
+    return channel;
+fail_free:
+    libssh2_channel_free(channel);
+    channel = NULL;
+fail:
+    libssh2_session_set_timeout(ssh, 0);
+    libssh2_session_set_blocking(ssh, 0);
+    LeaveCriticalSection(&sh->cs);
+    return NULL;
+}
+
 static unsigned __stdcall worker_main(void *arg) {
     Session *s = (Session *)arg;
     LIBSSH2_SESSION *ssh = NULL;
     LIBSSH2_CHANNEL *channel = NULL;
     SOCKET sock = INVALID_SOCKET;
+    SshShared *sh = NULL;
     char err[768] = "";
     int end_state = SS_DISCONNECTED;
     char end_text[768] = "";
@@ -1434,6 +1622,31 @@ static unsigned __stdcall worker_main(void *arg) {
     StrBuf tmp = {0};
     sb_init(&tmp);
     char rbuf[32768];
+
+    if (s->shared_pre) {
+        /* Duplicated SSH channel on an existing shared connection. */
+        sh = s->shared;
+        if (!sh) {
+            end_state = SS_FAILED;
+            str_copy(end_text, sizeof end_text, "共享 SSH 连接不可用");
+            goto cleanup;
+        }
+        set_state(s, SS_OPENING, NULL);
+        channel = shared_open_channel(s, sh, err, sizeof err, &end_state);
+        if (!channel) {
+            str_copy(end_text, sizeof end_text, err);
+            goto cleanup;
+        }
+        if (is_cancelled(s)) {
+            end_state = SS_DISCONNECTED;
+            str_copy(end_text, sizeof end_text, "已断开连接");
+            goto cleanup;
+        }
+        InterlockedExchange(&s->connected, 1);
+        set_state(s, SS_CONNECTED, NULL);
+        start_auto_log(s);
+        goto connected;
+    }
 
     set_state(s, SS_CONNECTING, NULL);
     sock = tcp_connect(s, err, sizeof err);
@@ -1579,11 +1792,19 @@ static unsigned __stdcall worker_main(void *arg) {
 
     libssh2_session_set_blocking(ssh, 0);
     libssh2_keepalive_config(ssh, 1, 30);
+    sh = shared_create(ssh, sock);
+    sock = INVALID_SOCKET;
+    ssh = NULL;
+    publish_sock(s, INVALID_SOCKET);
+    EnterCriticalSection(&s->cs);
+    s->shared = sh;
+    LeaveCriticalSection(&s->cs);
     InterlockedExchange(&s->connected, 1);
     set_state(s, SS_CONNECTED, NULL);
 
     start_auto_log(s);
 
+connected:
     ZmodemIo zio;
     zio.s = s;
     zio.out = &out;
@@ -1599,34 +1820,81 @@ static unsigned __stdcall worker_main(void *arg) {
     while (!is_cancelled(s)) {
         bool progress = false;
 
+        {
+            bool dead = false;
+            int dstate = SS_DISCONNECTED;
+            char dtext[768] = "";
+            EnterCriticalSection(&sh->cs);
+            if (InterlockedCompareExchange(&sh->dead, 0, 0)) {
+                dead = true;
+                dstate = sh->dead_state ? sh->dead_state : SS_FAILED;
+                str_copy(dtext, sizeof dtext, sh->dead_text[0] ? sh->dead_text : "连接已断开");
+            }
+            LeaveCriticalSection(&sh->cs);
+            if (dead) {
+                end_state = dstate;
+                str_copy(end_text, sizeof end_text, dtext);
+                goto loop_done;
+            }
+        }
+
         /* 1. Drain remote output. */
         for (;;) {
-            ssize_t n = libssh2_channel_read(channel, rbuf, sizeof rbuf);
-            if (n > 0) {
+            ssize_t n = 0;
+            bool have_data = false;
+            int read_err = 0;
+            char err_text[768] = "";
+            EnterCriticalSection(&sh->cs);
+            if (InterlockedCompareExchange(&sh->dead, 0, 0)) {
+                read_err = 4;
+                end_state = sh->dead_state ? sh->dead_state : SS_FAILED;
+                str_copy(err_text, sizeof err_text, sh->dead_text[0] ? sh->dead_text : "连接已断开");
+            } else {
+                n = libssh2_channel_read(channel, rbuf, sizeof rbuf);
+                if (n > 0) {
+                    have_data = true;
+                } else if (n == LIBSSH2_ERROR_EAGAIN) {
+                    read_err = 0;
+                } else if (n == 0) {
+                    /* Non-blocking libssh2_channel_read() returns 0 once the remote
+                       sent EOF or closed the channel. Do not gate this on
+                       libssh2_channel_eof(): it masks EOF while any unread packet
+                       (for example EXTENDED_DATA/stderr) is still queued, which
+                       leaves the session stuck after the remote shell exits. */
+                    read_err = 1;
+                } else {
+                    read_err = 2;
+                    if (!is_cancelled(s)) {
+                        char *em = ssh_errmsg(sh->ssh);
+                        end_state = SS_FAILED;
+                        snprintf(err_text, sizeof err_text, "读取远端数据失败: %s", em ? em : "未知错误");
+                        free(em);
+                        shared_mark_dead_locked(sh, SS_FAILED, err_text);
+                    }
+                }
+            }
+            LeaveCriticalSection(&sh->cs);
+            if (have_data) {
                 progress = true;
                 zm_process_stream(s, (const unsigned char *)rbuf, (size_t)n, &tmp, &out, &zio);
                 if (out.len - out.off > 131072) break;
-                if ((size_t)n < sizeof rbuf) continue;
-            } else if (n == LIBSSH2_ERROR_EAGAIN) {
-                break;
-            } else if (n == 0) {
-                /* Non-blocking libssh2_channel_read() returns 0 once the remote
-                   sent EOF or closed the channel. Do not gate this on
-                   libssh2_channel_eof(): it masks EOF while any unread packet
-                   (for example EXTENDED_DATA/stderr) is still queued, which
-                   leaves the session stuck after the remote shell exits. */
+                continue;
+            }
+            if (read_err == 0) break;
+            if (read_err == 1) {
                 end_state = SS_DISCONNECTED;
                 str_copy(end_text, sizeof end_text, "远端已关闭连接");
                 goto loop_done;
-            } else {
-                if (!is_cancelled(s)) {
-                    char *em = ssh_errmsg(ssh);
-                    end_state = SS_FAILED;
-                    snprintf(end_text, sizeof end_text, "读取远端数据失败: %s", em ? em : "未知错误");
-                    free(em);
-                }
+            }
+            if (read_err == 4) {
+                str_copy(end_text, sizeof end_text, err_text);
                 goto loop_done;
             }
+            if (!is_cancelled(s)) {
+                end_state = SS_FAILED;
+                str_copy(end_text, sizeof end_text, err_text);
+            }
+            goto loop_done;
         }
 
         /* 1b. Drive outgoing ZMODEM data. */
@@ -1656,7 +1924,11 @@ static unsigned __stdcall worker_main(void *arg) {
         }
         LeaveCriticalSection(&s->cs);
         if (rp) {
-            int rr = libssh2_channel_request_pty_size_ex(channel, rcols, rrows, 0, 0);
+            int rr;
+            EnterCriticalSection(&sh->cs);
+            if (InterlockedCompareExchange(&sh->dead, 0, 0)) rr = LIBSSH2_ERROR_SOCKET_DISCONNECT;
+            else rr = libssh2_channel_request_pty_size_ex(channel, rcols, rrows, 0, 0);
+            LeaveCriticalSection(&sh->cs);
             if (rr == 0) {
                 EnterCriticalSection(&s->cs);
                 if (s->resize_gen == rgen) s->resize_pending = false;
@@ -1689,22 +1961,47 @@ static unsigned __stdcall worker_main(void *arg) {
             progress = true;
         }
         while (out.off < out.len) {
-            ssize_t wn = libssh2_channel_write(channel, out.data + out.off, out.len - out.off);
-            if (wn > 0) {
+            ssize_t wn = 0;
+            int wr = 0; /* 0 = EAGAIN/would block, 1 = wrote data, 2 = fatal */
+            char werr[768] = "";
+            EnterCriticalSection(&sh->cs);
+            if (InterlockedCompareExchange(&sh->dead, 0, 0)) {
+                wr = 2;
+                if (!is_cancelled(s)) {
+                    end_state = sh->dead_state ? sh->dead_state : SS_FAILED;
+                    str_copy(werr, sizeof werr, sh->dead_text[0] ? sh->dead_text : "连接已断开");
+                }
+            } else {
+                wn = libssh2_channel_write(channel, out.data + out.off, out.len - out.off);
+                if (wn > 0) {
+                    wr = 1;
+                } else if (wn == LIBSSH2_ERROR_EAGAIN || wn == 0) {
+                    wr = 0;
+                } else {
+                    wr = 2;
+                    if (!is_cancelled(s)) {
+                        char *em = ssh_errmsg(sh->ssh);
+                        end_state = SS_FAILED;
+                        snprintf(werr, sizeof werr, "发送数据失败: %s", em ? em : "未知错误");
+                        free(em);
+                        shared_mark_dead_locked(sh, SS_FAILED, werr);
+                    }
+                }
+            }
+            LeaveCriticalSection(&sh->cs);
+            if (wr == 1) {
                 out.off += (size_t)wn;
                 progress = true;
                 if (out.off == out.len) {
                     out.off = 0;
                     out.len = 0;
                 }
-            } else if (wn == LIBSSH2_ERROR_EAGAIN || wn == 0) {
+            } else if (wr == 0) {
                 break;
             } else {
                 if (!is_cancelled(s)) {
-                    char *em = ssh_errmsg(ssh);
                     end_state = SS_FAILED;
-                    snprintf(end_text, sizeof end_text, "发送数据失败: %s", em ? em : "未知错误");
-                    free(em);
+                    str_copy(end_text, sizeof end_text, werr[0] ? werr : "发送数据失败");
                 }
                 goto loop_done;
             }
@@ -1713,14 +2010,33 @@ static unsigned __stdcall worker_main(void *arg) {
         /* 4. Keepalive. */
         if (now_ms() - last_keepalive >= 1000) {
             last_keepalive = now_ms();
-            int next = 0;
-            int kr = libssh2_keepalive_send(ssh, &next);
-            if (kr < 0 && libssh2_session_last_errno(ssh) != LIBSSH2_ERROR_EAGAIN) {
-                if (!is_cancelled(s)) {
-                    end_state = SS_FAILED;
-                    str_copy(end_text, sizeof end_text, "连接已断开（Keepalive 失败）");
+            bool ka_dead = false;
+            bool ka_fail = false;
+            EnterCriticalSection(&sh->cs);
+            if (InterlockedCompareExchange(&sh->dead, 0, 0)) {
+                ka_dead = true;
+                end_state = sh->dead_state ? sh->dead_state : SS_FAILED;
+                str_copy(end_text, sizeof end_text, sh->dead_text[0] ? sh->dead_text : "连接已断开");
+            } else {
+                uint64_t now = now_ms();
+                if (now - sh->last_keepalive >= 1000) {
+                    sh->last_keepalive = now;
+                    int next = 0;
+                    int kr = libssh2_keepalive_send(sh->ssh, &next);
+                    if (kr < 0 && libssh2_session_last_errno(sh->ssh) != LIBSSH2_ERROR_EAGAIN) {
+                        ka_fail = true;
+                        if (!is_cancelled(s)) {
+                            end_state = SS_FAILED;
+                            str_copy(end_text, sizeof end_text, "连接已断开（Keepalive 失败）");
+                            shared_mark_dead_locked(sh, SS_FAILED, end_text);
+                        }
+                    }
                 }
-                goto loop_done;
+            }
+            LeaveCriticalSection(&sh->cs);
+            if (ka_dead) goto loop_done;
+            if (ka_fail) {
+                if (!is_cancelled(s)) goto loop_done;
             }
         }
 
@@ -1760,6 +2076,18 @@ cleanup:
     /* Notify the UI before the best-effort SSH teardown so a slow or
        half-closed server can never leave the window stuck in "connected". */
     set_state(s, end_state, end_text);
+    if (sh) {
+        shared_close_channel(sh, channel);
+        channel = NULL;
+        EnterCriticalSection(&s->cs);
+        if (s->shared == sh) s->shared = NULL;
+        LeaveCriticalSection(&s->cs);
+        publish_sock(s, INVALID_SOCKET);
+        shared_release(sh);
+        sh = NULL;
+        sock = INVALID_SOCKET;
+        ssh = NULL;
+    }
     if (ssh) {
         /* Bound blocking libssh2 waits (default timeout 0 waits forever). */
         libssh2_session_set_timeout(ssh, 500);

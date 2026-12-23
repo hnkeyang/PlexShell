@@ -219,6 +219,8 @@ const KeymapAction *keymap_actions(int *count) {
         {IDM_TAB_NEXT, "标签页", "下一个标签页"},
         {IDM_TAB_PREV, "标签页", "上一个标签页"},
         {IDM_TAB_GOTO, "标签页", "转到标签页"},
+        {IDM_TAB_DUPLICATE, "标签页", "复制当前终端"},
+        {IDM_TAB_DUPLICATE_CHANNEL, "标签页", "复制 SSH Channel"},
         {IDM_HELP_ABOUT, "帮助", "关于 PlexShell"},
     };
     if (count) *count = (int)(sizeof actions / sizeof actions[0]);

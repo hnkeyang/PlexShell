@@ -33,6 +33,8 @@
 #define IDM_TAB_PREV              1043
 #define IDM_TAB_GOTO              1044
 #define IDM_VIEW_ZOOM_RESET       1045
+#define IDM_TAB_DUPLICATE         1046
+#define IDM_TAB_DUPLICATE_CHANNEL 1047
 
 #define IDM_HELP_ABOUT            1050
 

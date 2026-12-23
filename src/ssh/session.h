@@ -66,6 +66,10 @@ typedef struct {
 typedef struct Session Session;
 
 Session *session_create(const Profile *profile, const Config *cfg, HWND notify);
+/* Create a new terminal session attached to the same SSH connection as
+   `source`, opening an additional SSH channel without re-authenticating. */
+Session *session_create_shared(Session *source, const Profile *profile, const Config *cfg, HWND notify);
+bool session_can_share(Session *s);
 void session_destroy(Session *s);
 
 void session_start(Session *s);

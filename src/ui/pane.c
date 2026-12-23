@@ -1196,9 +1196,7 @@ void pane_disconnect(Pane *p, bool user) {
     pane_invalidate(p);
 }
 
-void pane_connect(Pane *p, const Profile *profile) {
-    if (!p || !profile) return;
-    Profile prof = *profile;
+static void pane_reset_for_connect(Pane *p, const Profile *prof) {
     if (p->session) {
         session_destroy(p->session);
         p->session = NULL;
@@ -1209,7 +1207,7 @@ void pane_connect(Pane *p, const Profile *profile) {
     p->pw_retry_len = 0;
     local_reset_line(p);
     p->local_hist_pos = -1;
-    p->profile = prof;
+    p->profile = *prof;
     p->has_profile = true;
     App_ApplyPaneAppearance(p);
     p->state = SS_CONNECTING;
@@ -1231,9 +1229,12 @@ void pane_connect(Pane *p, const Profile *profile) {
     p->click_count = 0;
     pane_reset_frame(p);
     if (p->tab) App_SetPaneTitle(p, "");
-    p->session = session_create(&prof, g_app.cfg, p->hwnd);
+}
+
+static void pane_attach_session(Pane *p, Session *s, bool apply_override) {
+    p->session = s;
     if (p->session) {
-        if (p->pw_override_pending) session_set_password_override(p->session, p->pw_override);
+        if (apply_override && p->pw_override_pending) session_set_password_override(p->session, p->pw_override);
         p->pw_override_pending = false;
         SecureZeroMemory(p->pw_override, sizeof p->pw_override);
         Term *st = session_term(p->session);
@@ -1248,6 +1249,24 @@ void pane_connect(Pane *p, const Profile *profile) {
         if (p->local_term) local_return(p, "无法创建会话。");
     }
     pane_invalidate(p);
+}
+
+void pane_connect(Pane *p, const Profile *profile) {
+    if (!p || !profile) return;
+    Profile prof = *profile;
+    pane_reset_for_connect(p, &prof);
+    Session *ns = session_create(&prof, g_app.cfg, p->hwnd);
+    pane_attach_session(p, ns, true);
+}
+
+bool pane_connect_shared(Pane *p, const Profile *profile, Session *source) {
+    if (!p || !profile || !source) return false;
+    Profile prof = *profile;
+    Session *ns = session_create_shared(source, &prof, g_app.cfg, p->hwnd);
+    if (!ns) return false;
+    pane_reset_for_connect(p, &prof);
+    pane_attach_session(p, ns, false);
+    return true;
 }
 
 /* ---------------- selection ---------------- */

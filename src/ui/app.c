@@ -672,6 +672,35 @@ void App_ConnectPane(Pane *p, const Profile *profile) {
     if (p->hwnd) SetFocus(p->hwnd);
 }
 
+/* Duplicate the active terminal in a new tab. share_channel reuses the
+   current SSH connection for a new channel; otherwise a fresh connection is
+   made. Falls back to a fresh connection when sharing is unavailable. */
+void App_DuplicateActiveTab(bool share_channel) {
+    Tab *tab = App_ActiveTab();
+    Pane *src = tab ? tab->active : NULL;
+    if (!src || !src->has_profile) {
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+    Profile prof = src->profile;
+    Session *source_session = src->session;
+    if (share_channel && source_session && session_can_share(source_session)) {
+        Tab *nt = App_NewEmptyTab();
+        if (!nt) return;
+        if (nt->active && pane_connect_shared(nt->active, &prof, source_session)) {
+            App_SetPaneTitle(nt->active, "");
+            update_visuals();
+            App_RefreshChrome();
+            App_UpdateWindowTitle();
+            if (nt->active->hwnd) SetFocus(nt->active->hwnd);
+            return;
+        }
+        if (nt->active) App_ConnectPane(nt->active, &prof);
+        return;
+    }
+    App_NewTabWithProfile(&prof, true);
+}
+
 static bool pane_is_local_shell(Pane *p) {
     if (!p) return false;
     if (!p->session) return true;
