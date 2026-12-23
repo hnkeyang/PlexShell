@@ -50,6 +50,18 @@ struct Pane {
     bool logging;
     char log_path[1024];
     wchar_t remote_title[256];
+    bool zmodem_active;
+    wchar_t zmodem_status[160];
+    HWND zmodem_dlg;
+    bool zmodem_dlg_receiving;
+    bool zmodem_dlg_finished;
+    bool zmodem_dlg_success;
+    wchar_t zmodem_dlg_status[256];
+    wchar_t zmodem_dlg_name[260];
+    wchar_t zmodem_dlg_dir[1024];
+    uint64_t zmodem_dlg_done;
+    uint64_t zmodem_dlg_total;
+    uint64_t zmodem_dlg_speed;
 
     /* Local shell (shown before connecting and after disconnect/failure). */
     Term *local_term;
@@ -261,5 +273,14 @@ bool dialogs_browse_key(HWND parent, wchar_t *path, size_t cap);
 bool dialogs_browse_logfile(HWND parent, const wchar_t *initial, wchar_t *out, size_t cap);
 bool dialogs_browse_folder(HWND parent, wchar_t *path, size_t cap);
 bool dialogs_browse_folder_titled(HWND parent, const wchar_t *title, wchar_t *path, size_t cap);
+bool dialogs_browse_folder_initial(HWND parent, const wchar_t *title, const wchar_t *initial, wchar_t *path,
+                                   size_t cap);
+bool dialogs_browse_files_initial(HWND parent, const wchar_t *title, const wchar_t *initial_dir,
+                                  wchar_t ***paths_out, int *count_out);
+void dialogs_zmodem_start(Pane *p, bool receiving, const wchar_t *status, const wchar_t *dir);
+void dialogs_zmodem_update(Pane *p, bool receiving, const wchar_t *name, uint64_t done, uint64_t total,
+                           uint64_t speed, const wchar_t *dir);
+void dialogs_zmodem_done(Pane *p, bool success, const wchar_t *status, const wchar_t *dir);
+void dialogs_zmodem_close(Pane *p);
 
 #endif

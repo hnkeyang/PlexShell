@@ -32,7 +32,7 @@ cmake --build build
 ./build/plex_tests.exe
 ```
 
-- 期望测试输出：`plex_tests: 1720 checks, 0 failures`。
+- 期望测试输出：`plex_tests: 1781 checks, 0 failures`。
 - 构建产物：`build/PlexShell.exe`（主程序）、`build/plex_tests.exe`（单元测试）。
 - 首次配置前需安装 MSYS2 包：`mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,libssh2,openssl,libvterm,cjson}`。
 - Windows 下重建报 `cannot open output file PlexShell.exe: Permission denied` 时，先结束正在运行的 `PlexShell.exe` 再构建。
@@ -52,19 +52,20 @@ src/
     keymap.c/.h      按键组合解析/格式化/匹配、默认快捷键与菜单动作表
     known_hosts.c/.h 主机密钥指纹记录与校验
     logger.c/.h      TXT / HTML(ANSI 颜色+时间戳) 日志状态机
+    zmodem.c/.h      ZMODEM 协议：ZLIB 无关的 CRC16/CRC32、HEX/ZBIN/ZBIN32、子包、rz/sz 收发与取消
     style.h          经典浅色主题颜色、尺寸常量
   term/
     term.c/.h        libvterm 封装、滚动缓冲、快照、输入/鼠标编码、复制与选词、粘贴标记
   ssh/
-    session.c/.h     每会话 worker 线程：非阻塞 socket + 非阻塞 libssh2、认证、PTY、收发、日志
+    session.c/.h     每会话 worker 线程：非阻塞 socket + 非阻塞 libssh2、认证、PTY、收发、日志、ZMODEM 检测/接管
   ui/
     app.h/.c         全局 App 状态、标签页与分屏二叉树、焦点/标题、DPI、字号缩放
     pane.c           PlexPane 终端窗格：键盘/IME/鼠标/剪贴板/右键菜单/会话事件
     chrome.c         自绘控件：工具栏、标签栏、会话管理器、状态栏、TabView、分隔条
     render.c         Direct2D / DirectWrite 终端渲染（Consolas + 微软雅黑 CJK 回退）
-    dialogs.c        会话属性/快速连接/选项(常规/键盘和鼠标)/按键对应编辑/启动会话选择/密码提示/主机密钥确认/文件选择
+    dialogs.c        会话属性/快速连接/选项(常规/键盘和鼠标/ZMODEM)/按键对应编辑/启动会话选择/密码提示/主机密钥确认/文件选择(含多选)/目录选择
     resource.h、resources.rc、resources.manifest
-tests/test_main.c    单元测试（当前 1720 项检查）
+tests/test_main.c    单元测试（当前 1781 项检查）
 docs/design.md       第一阶段详细设计文档（13 章）
 README.md            使用说明、快捷键、配置路径与路线图
 ```
@@ -78,6 +79,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 - **持久化**：`%APPDATA%\PlexShell\sessions.json`、`settings.json`；`known_hosts` 位于 `%LOCALAPPDATA%\PlexShell\known_hosts`。写入使用原子写。
 - **终端**：libvterm 0.3.3 负责解析与屏幕状态；自研滚动缓冲、选区、软换行复制、宽字符（尾格 `chars[0]==0xFFFFFFFF`）、鼠标上报（SGR 1006）、bracketed paste、IME 内联组合。
 - **日志**：独立 ANSI-tap 状态机；TXT 使用 `\n` 行尾（`\r` 回退、`\n` 刷行）；HTML 使用 `<div class="line">` + `<span style>` + `.ts`；停止时刷行并闭合 `</body></html>`。
+- **ZMODEM**：`src/core/zmodem.c` 实现协议（CRC16 XMODEM 无补零 / CRC32 IEEE，HEX/ZBIN/ZBIN32，ZDLE 转义，子包，ZRQINIT→ZRINIT→ZFILE→ZRPOS→ZDATA→ZEOF→ZFIN 流程）；失败/取消的接收端进入 draining 模式继续吞掉远端剩余 ZMODEM 流（ZFILE→ZSKIP、ZEOF→ZRINIT、ZFIN→ZFIN，收到非 `O` 字节/ZCAN/超时结束），避免二进制数据泄漏到终端/日志；正常完成时若对端（lrzsz `sz` 的 `tcflush`）丢失末尾 `OO`，收到首个非 `O` 字节（如 shell 提示符）或 500 ms 超时也按成功结束且不消耗该字节；`session.c` 的 `zm_process_stream` 在 SSH/Telnet 收包路径扫描 `*+ ZDLE 'B' "00"`（ZRQINIT，下载）与 `*+ ZDLE 'B' "01"`（ZRINIT，上传）帧，触发时经 `prompt_request`（`PROMPT_ZMODEM_DIR` / `PROMPT_ZMODEM_FILES`）询问用户，之后字节全部交给 `zmodem_feed`/`zmodem_pump`，不进入终端/日志；进度与结果用 `SEV_ZMODEM` 事件（含 `zm_done/zm_total/zm_speed/zm_name/zm_dir`）刷新状态栏并驱动 `dialogs.c` 的 `PlexZmodemDlg` 非模态进度窗口（进度条、百分比/字节数/速度、取消/关闭、下载“打开所在文件夹”、“传输完成后自动关闭此窗口”复选框）；配置项 `zmodem_enabled`、`zmodem_close_on_done`（默认 false，由传输窗口内复选框切换并记住，为真时传输完成后自动关闭进度窗口）、`zmodem_dir`（默认 `文档\PlexShell\Downloads`）、`zmodem_upload_dir`（空=系统默认），下载与上传目录在各自对话框选择后分别写回并记忆。
 - **渲染**：Direct2D / DirectWrite，Consolas + 微软雅黑 CJK 回退；注意 MinGW 下 C 调用 COM 的方式：`b->lpVtbl->Base.Base.Release((IUnknown *)b)`、`rt->lpVtbl->EndDraw(rt, NULL, NULL)`。
 - **DPI**：Per-Monitor V2，运行时动态取 `SetProcessDpiAwarenessContext` 与 `GetDpiForWindow`；字体、尺寸按 DPI 缩放，`WM_DPICHANGED` 时重建并重排。
 - **资源脚本**：`resources.rc` 使用 `LANGUAGE 4, 2`；`resource.h` 中手动定义 `IDOK` / `IDCANCEL`（若未定义），windres 需 UTF-8 代码页参数。
@@ -93,8 +95,9 @@ README.md            使用说明、快捷键、配置路径与路线图
 
 ## 当前进度与验证状态
 
-- 第一阶段功能已实现并提交；单元测试 **1720/1720 通过**。
+- 第一阶段功能已实现并提交；单元测试 **1781/1781 通过**。
 - 已做 GUI 冒烟（窗口/菜单/工具栏/标签栏/会话管理器/状态栏、会话属性与快速连接对话框、左右与上下分屏、关闭窗格、多标签、面板显隐、状态栏列行变化、连接失败错误提示、干净退出）。
+- ZMODEM 已验证：`test_zmodem` 单元测试（CRC 向量/HEX 头/取消序列/内存回环双文件/失败后残留流排空/ZCAN 结束排空/对端丢失 `OO` 时由提示符或超时完成）、与真实 `lrzsz` 0.12.21 双向互操作、模拟 SSH 会话 GUI 端到端（`sz` 下载双文件、`rz` 上传、取消对话框发送 CAN 序列、进度窗口含百分比/速度/进度条、下载“打开所在文件夹”、上传/下载分别记住上次目录、传输窗口内“传输完成后自动关闭此窗口”复选框即时保存并生效，SHA-256 一致）；并在真实 SSH 服务器（Ubuntu 18.04，lrzsz 0.12.21rc）下载 100 MB 文件多次验证成功/自动关闭/取消排空/完成后 shell 可用。
 - **尚未验证，接手后优先补测**：
   - 真实 SSH 服务器的端到端登录（密码/公钥/键盘交互）、PTY 交互与断开重连。
   - Direct2D 终端画布在真实桌面的视觉效果及与 Xshell 5 的对照。
@@ -105,7 +108,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 ## 后续路线图（第二阶段候选，见 README）
 
 - 设置界面与主题（配色/字体/滚动缓冲可视化配置）
-- SFTP 文件传输、Zmodem、SSH 隧道/端口转发、代理支持
+- SFTP 文件传输、SSH 隧道/端口转发、代理支持
 - 自定义键盘映射、Xshell 会话导入
 - 标签拖拽重排/分离、查找、自动重连、同步输入
 - 本地 SSH 测试服务与端到端自动化验证

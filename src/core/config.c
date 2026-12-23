@@ -201,6 +201,27 @@ void config_effective_session_dir(const Config *cfg, char *out, size_t cap) {
     else config_default_session_dir(out, cap);
 }
 
+void config_default_zmodem_dir(char *out, size_t cap) {
+    wchar_t *docs = win_get_documents_dir();
+    wchar_t wpath[MAX_PATH];
+    _snwprintf(wpath, MAX_PATH, L"%ls\\PlexShell\\Downloads", docs && docs[0] ? docs : L".");
+    wpath[MAX_PATH - 1] = 0;
+    free(docs);
+    char *u = wide_to_utf8(wpath);
+    str_copy(out, cap, u ? u : "");
+    free(u);
+}
+
+void config_effective_zmodem_dir(const Config *cfg, char *out, size_t cap) {
+    if (cfg && cfg->zmodem_dir[0]) str_copy(out, cap, cfg->zmodem_dir);
+    else config_default_zmodem_dir(out, cap);
+}
+
+void config_effective_zmodem_upload_dir(const Config *cfg, char *out, size_t cap) {
+    if (cfg && cfg->zmodem_upload_dir[0]) str_copy(out, cap, cfg->zmodem_upload_dir);
+    else str_copy(out, cap, "");
+}
+
 void profile_init_defaults(Profile *p) {
     memset(p, 0, sizeof *p);
     p->port = 22;
@@ -236,6 +257,10 @@ void config_defaults(Config *cfg) {
     cfg->show_quick_cmd = true;
     cfg->window_maximized = false;
     cfg->session_dir[0] = 0;
+    cfg->zmodem_enabled = true;
+    cfg->zmodem_close_on_done = false;
+    cfg->zmodem_dir[0] = 0;
+    cfg->zmodem_upload_dir[0] = 0;
     cfg->startup_count = 0;
     cfg->mouse_middle = 0;
     cfg->mouse_right = 1;
@@ -427,6 +452,10 @@ bool config_load(Config *cfg) {
             if (cfg->cursor_style < 0 || cfg->cursor_style > 2) cfg->cursor_style = 0;
             jstr(root, "log_dir", cfg->log_dir, sizeof cfg->log_dir);
             jstr(root, "session_dir", cfg->session_dir, sizeof cfg->session_dir);
+            cfg->zmodem_enabled = jbool(root, "zmodem_enabled", cfg->zmodem_enabled);
+            cfg->zmodem_close_on_done = jbool(root, "zmodem_close_on_done", cfg->zmodem_close_on_done);
+            jstr(root, "zmodem_dir", cfg->zmodem_dir, sizeof cfg->zmodem_dir);
+            jstr(root, "zmodem_upload_dir", cfg->zmodem_upload_dir, sizeof cfg->zmodem_upload_dir);
             jstr(root, "last_profile", cfg->last_profile, sizeof cfg->last_profile);
             if (!cfg->log_dir[0]) config_default_log_dir(cfg->log_dir, sizeof cfg->log_dir);
             cfg->show_statusbar = jbool(root, "show_statusbar", cfg->show_statusbar);
@@ -597,6 +626,10 @@ bool config_save(const Config *cfg) {
     cJSON_AddNumberToObject(sroot, "cursor_style", cfg->cursor_style);
     cJSON_AddStringToObject(sroot, "log_dir", cfg->log_dir);
     cJSON_AddStringToObject(sroot, "session_dir", cfg->session_dir);
+    cJSON_AddBoolToObject(sroot, "zmodem_enabled", cfg->zmodem_enabled);
+    cJSON_AddBoolToObject(sroot, "zmodem_close_on_done", cfg->zmodem_close_on_done);
+    cJSON_AddStringToObject(sroot, "zmodem_dir", cfg->zmodem_dir);
+    cJSON_AddStringToObject(sroot, "zmodem_upload_dir", cfg->zmodem_upload_dir);
     cJSON_AddBoolToObject(sroot, "show_statusbar", cfg->show_statusbar);
     cJSON_AddBoolToObject(sroot, "show_quick_cmd", cfg->show_quick_cmd);
     cJSON_AddBoolToObject(sroot, "window_maximized", cfg->window_maximized);

@@ -1726,8 +1726,15 @@ static LRESULT CALLBACK status_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             draw_text_rect(dc, logtext, r3, logcol, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX, false);
 
             const wchar_t *hint = L"PlexShell 0.1";
+            COLORREF hintcol = RGB(130, 130, 130);
+            if (p && p->zmodem_status[0]) {
+                hint = p->zmodem_status;
+                if (p->zmodem_active) hintcol = RGB(30, 110, 200);
+                else if (wcsstr(p->zmodem_status, L"完成")) hintcol = RGB(30, 140, 70);
+                else hintcol = RGB(190, 80, 40);
+            }
             RECT r4 = {seg1 + seg2 + seg3 + pad, 0, w - pad, h};
-            draw_text_rect(dc, hint, r4, RGB(130, 130, 130), DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX, false);
+            draw_text_rect(dc, hint, r4, hintcol, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX, false);
             end_buffer(hwnd, &ps, dc, bmp, old, w, h);
             return 0;
         }

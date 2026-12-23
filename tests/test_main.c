@@ -8,6 +8,7 @@
 #include "ui/resource.h"
 #include "core/known_hosts.h"
 #include "core/logger.h"
+#include "core/zmodem.h"
 #include "term/term.h"
 #include <vterm_keycodes.h>
 
@@ -470,6 +471,8 @@ static void test_config_options(void) {
     cfg->mouse_middle = 2;
     cfg->mouse_right = 0;
     cfg->copy_on_select = true;
+    cfg->zmodem_close_on_done = true;
+    str_copy(cfg->zmodem_upload_dir, sizeof cfg->zmodem_upload_dir, alt_utf8);
     str_copy(cfg->word_delimiters, sizeof cfg->word_delimiters, ":");
     str_copy(cfg->keybinds[0].combo, sizeof cfg->keybinds[0].combo, "Ctrl+Shift+K");
     cfg->keybinds[0].type = PLEX_KB_TYPE_STRING;
@@ -511,6 +514,8 @@ static void test_config_options(void) {
     CHECK_STR_EQ(back->startup_sessions[1], "missing-id");
     CHECK(back->mouse_middle == 2 && back->mouse_right == 0);
     CHECK(back->copy_on_select);
+    CHECK(back->zmodem_close_on_done);
+    CHECK_STR_EQ(back->zmodem_upload_dir, alt_utf8);
     CHECK_STR_EQ(back->word_delimiters, ":");
     CHECK(back->keybind_count == 54);
     CHECK_STR_EQ(back->keybinds[0].combo, "Ctrl+Shift+K");
@@ -569,6 +574,364 @@ static void test_config_options(void) {
     free(cfg);
 }
 
+static void zm_test_emit(void *ctx, const char *data, size_t len) {
+    StrBuf *sb = (StrBuf *)ctx;
+    sb_append(sb, data, len);
+}
+
+static bool zm_test_write_file(const wchar_t *path, const unsigned char *data, size_t len) {
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    DWORD wr = 0;
+    bool ok = len == 0 ? true : (WriteFile(h, data, (DWORD)len, &wr, NULL) && wr == len);
+    CloseHandle(h);
+    return ok;
+}
+
+static unsigned char *zm_test_read_file(const wchar_t *path, size_t *len_out) {
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(h, &sz)) {
+        CloseHandle(h);
+        return NULL;
+    }
+    size_t len = (size_t)sz.QuadPart;
+    unsigned char *buf = xmalloc(len ? len : 1);
+    DWORD rd = 0;
+    bool ok = len == 0 ? true : (ReadFile(h, buf, (DWORD)len, &rd, NULL) && rd == len);
+    CloseHandle(h);
+    if (!ok) {
+        free(buf);
+        return NULL;
+    }
+    if (len_out) *len_out = len;
+    return buf;
+}
+
+static bool zm_test_loop(Zmodem *sender, StrBuf *stx, Zmodem *receiver, StrBuf *rtx) {
+    for (int step = 0; step < 200000; step++) {
+        bool moved = false;
+        if (!zmodem_finished(sender)) {
+            while (stx->len < 65536 && zmodem_pump(sender)) moved = true;
+        }
+        if (stx->len > 0 && !zmodem_finished(receiver)) {
+            size_t used = zmodem_feed(receiver, (const unsigned char *)stx->data, stx->len);
+            if (used >= stx->len) sb_clear(stx);
+            else {
+                memmove(stx->data, stx->data + used, stx->len - used);
+                stx->len -= used;
+                stx->data[stx->len] = 0;
+            }
+            moved = true;
+        }
+        if (rtx->len > 0 && !zmodem_finished(sender)) {
+            size_t used = zmodem_feed(sender, (const unsigned char *)rtx->data, rtx->len);
+            if (used >= rtx->len) sb_clear(rtx);
+            else {
+                memmove(rtx->data, rtx->data + used, rtx->len - used);
+                rtx->len -= used;
+                rtx->data[rtx->len] = 0;
+            }
+            moved = true;
+        }
+        if (zmodem_finished(sender) && zmodem_finished(receiver)) return true;
+        if (!moved) return false;
+    }
+    return false;
+}
+
+static void test_zmodem(void) {
+    unsigned char v1[] = {0x01, 0x00, 0x00, 0x00, 0x23};
+    unsigned char v2[] = {0x08, 0x00, 0x00, 0x00, 0x00};
+    unsigned char v3[] = {0x01, 0x00, 0x00, 0x00, 0x20};
+    CHECK(zmodem_crc16(v1, 5) == 0xbe50);
+    CHECK(zmodem_crc16(v2, 5) == 0x022d);
+    CHECK(zmodem_crc16(v3, 5) == 0x8e33);
+    CHECK(zmodem_crc32((const unsigned char *)"123456789", 9) == 0xcbf43926u);
+
+    char hdr[40];
+    unsigned char zero[4] = {0, 0, 0, 0};
+    size_t n = zmodem_build_hex_header(0, zero, hdr, sizeof hdr);
+    static const unsigned char exp0[] = {'*', '*', 0x18, 'B', '0', '0', '0', '0', '0', '0', '0',
+                                         '0', '0', '0', '0', '0', '0', '0', 0x0d, 0x8a, 0x11};
+    CHECK(n == sizeof exp0);
+    CHECK(memcmp(hdr, exp0, sizeof exp0) == 0);
+
+    unsigned char zrinit[4] = {0, 0, 0, 0x23};
+    n = zmodem_build_hex_header(1, zrinit, hdr, sizeof hdr);
+    static const unsigned char exp1[] = {'*', '*', 0x18, 'B', '0', '1', '0', '0', '0', '0', '0', '0',
+                                         '2', '3', 'b', 'e', '5', '0', 0x0d, 0x8a, 0x11};
+    CHECK(n == sizeof exp1);
+    CHECK(memcmp(hdr, exp1, sizeof exp1) == 0);
+
+    unsigned char cancel[ZMODEM_CANCEL_LEN];
+    zmodem_cancel_bytes(cancel);
+    bool cancel_ok = cancel[16] == 0x03;
+    for (int i = 0; i < 8; i++) {
+        if (cancel[i] != 0x18 || cancel[8 + i] != 0x08) cancel_ok = false;
+    }
+    CHECK(cancel_ok);
+
+    /* In-memory sender/receiver loopback with two files. */
+    wchar_t src_dir[MAX_PATH], dst_dir[MAX_PATH];
+    _snwprintf(src_dir, MAX_PATH, L"%ls\\zm_src", g_tmp);
+    _snwprintf(dst_dir, MAX_PATH, L"%ls\\zm_dst", g_tmp);
+    win_ensure_dir(src_dir);
+    win_ensure_dir(dst_dir);
+    const size_t big_len = 153600;
+    unsigned char *big = xmalloc(big_len);
+    for (size_t i = 0; i < big_len; i++) big[i] = (unsigned char)((i * 37u + 11u) & 0xFF);
+    const char *text = "ZMODEM 文本内容 test\r\nline2\n";
+    size_t text_len = strlen(text);
+    wchar_t src_big[MAX_PATH], src_txt[MAX_PATH], dst_big[MAX_PATH], dst_txt[MAX_PATH];
+    _snwprintf(src_big, MAX_PATH, L"%ls\\big.bin", src_dir);
+    _snwprintf(src_txt, MAX_PATH, L"%ls\\note.txt", src_dir);
+    _snwprintf(dst_big, MAX_PATH, L"%ls\\big.bin", dst_dir);
+    _snwprintf(dst_txt, MAX_PATH, L"%ls\\note.txt", dst_dir);
+    CHECK(zm_test_write_file(src_big, big, big_len));
+    CHECK(zm_test_write_file(src_txt, (const unsigned char *)text, text_len));
+
+    char *src_big_u = wide_to_utf8(src_big);
+    char *src_txt_u = wide_to_utf8(src_txt);
+    char *dst_dir_u = wide_to_utf8(dst_dir);
+
+    StrBuf stx, rtx;
+    sb_init(&stx);
+    sb_init(&rtx);
+    ZmodemCallbacks scb, rcb;
+    memset(&scb, 0, sizeof scb);
+    memset(&rcb, 0, sizeof rcb);
+    scb.ctx = &stx;
+    scb.emit = zm_test_emit;
+    Zmodem *sender = zmodem_sender_create(&scb, (const char *const[]){src_big_u, src_txt_u}, 2);
+    rcb.ctx = &rtx;
+    rcb.emit = zm_test_emit;
+    Zmodem *receiver = zmodem_receiver_create(&rcb, dst_dir_u);
+    CHECK(sender != NULL && receiver != NULL);
+
+    /* Seed the sender with a ZRINIT header as if the remote `rz` answered. */
+    n = zmodem_build_hex_header(1, zrinit, hdr, sizeof hdr);
+    zmodem_feed(sender, (const unsigned char *)hdr, n);
+    CHECK(zm_test_loop(sender, &stx, receiver, &rtx));
+    CHECK(zmodem_finished(sender) && zmodem_succeeded(sender));
+    CHECK(zmodem_finished(receiver) && zmodem_succeeded(receiver));
+    CHECK(zmodem_message(sender)[0] != 0 && zmodem_message(receiver)[0] != 0);
+    CHECK(strstr(zmodem_message(sender), "上传完成") != NULL);
+    CHECK(strstr(zmodem_message(receiver), "接收完成") != NULL);
+
+    size_t got_len = 0;
+    unsigned char *got = zm_test_read_file(dst_big, &got_len);
+    CHECK(got != NULL && got_len == big_len && memcmp(got, big, big_len) == 0);
+    free(got);
+    got = zm_test_read_file(dst_txt, &got_len);
+    CHECK(got != NULL && got_len == text_len && memcmp(got, text, text_len) == 0);
+    free(got);
+
+    zmodem_destroy(sender);
+    zmodem_destroy(receiver);
+    sb_free(&stx);
+    sb_free(&rtx);
+
+    /* Receiver ignores leading garbage before the first header. */
+    sb_init(&stx);
+    sb_init(&rtx);
+    ZmodemCallbacks cb2;
+    memset(&cb2, 0, sizeof cb2);
+    cb2.ctx = &rtx;
+    cb2.emit = zm_test_emit;
+    receiver = zmodem_receiver_create(&cb2, dst_dir_u);
+    const char *junk = "shell prompt $ rz junk\r\n";
+    zmodem_feed(receiver, (const unsigned char *)junk, strlen(junk));
+    CHECK(!zmodem_finished(receiver));
+    n = zmodem_build_hex_header(0, zero, hdr, sizeof hdr);
+    zmodem_feed(receiver, (const unsigned char *)hdr, n);
+    CHECK(!zmodem_finished(receiver));
+    CHECK(rtx.len > 0);
+    zmodem_destroy(receiver);
+    sb_free(&stx);
+    sb_free(&rtx);
+
+    /* Cancel from the peer fails the sender with a cancel message. */
+    sb_init(&stx);
+    cb2.ctx = &stx;
+    cb2.emit = zm_test_emit;
+    sender = zmodem_sender_create(&cb2, (const char *const[]){src_big_u}, 1);
+    n = zmodem_build_hex_header(1, zrinit, hdr, sizeof hdr);
+    zmodem_feed(sender, (const unsigned char *)hdr, n);
+    unsigned char zcan_data[4] = {0, 0, 0, 0};
+    char zcan[40];
+    size_t zn = zmodem_build_hex_header(16 /* ZCAN */, zcan_data, zcan, sizeof zcan);
+    zmodem_feed(sender, (const unsigned char *)zcan, zn);
+    CHECK(zmodem_finished(sender));
+    CHECK(!zmodem_succeeded(sender));
+    CHECK(strstr(zmodem_message(sender), "取消") != NULL);
+    zmodem_destroy(sender);
+    sb_free(&stx);
+    sb_free(&rtx);
+
+    /* Receiver failure must drain the rest of a streaming peer's ZMODEM
+       data (peer keeps sending after cancel) instead of returning it to the
+       terminal; drain ends cleanly after ZFIN/OO. */
+    wchar_t drain_dir[MAX_PATH];
+    _snwprintf(drain_dir, MAX_PATH, L"%ls\\zm_drain", g_tmp);
+    win_ensure_dir(drain_dir);
+    wchar_t drain_big[MAX_PATH];
+    _snwprintf(drain_big, MAX_PATH, L"%ls\\big.bin", drain_dir);
+    DeleteFileW(drain_big);
+    char *drain_dir_u = wide_to_utf8(drain_dir);
+
+    StrBuf stx2, rtx2;
+    sb_init(&stx2);
+    sb_init(&rtx2);
+    ZmodemCallbacks cb3, cb4;
+    memset(&cb3, 0, sizeof cb3);
+    memset(&cb4, 0, sizeof cb4);
+    cb3.ctx = &stx2;
+    cb3.emit = zm_test_emit;
+    cb4.ctx = &rtx2;
+    cb4.emit = zm_test_emit;
+    sender = zmodem_sender_create(&cb3, (const char *const[]){src_big_u}, 1);
+    receiver = zmodem_receiver_create(&cb4, drain_dir_u);
+    n = zmodem_build_hex_header(1, zrinit, hdr, sizeof hdr);
+    zmodem_feed(sender, (const unsigned char *)hdr, n);
+    zmodem_pump(sender);
+    CHECK(stx2.len > 0);
+    if (stx2.len > 0) {
+        zmodem_feed(receiver, (const unsigned char *)stx2.data, stx2.len);
+        sb_clear(&stx2);
+    }
+    CHECK(rtx2.len > 0);
+    if (rtx2.len > 0) {
+        zmodem_feed(sender, (const unsigned char *)rtx2.data, rtx2.len);
+        sb_clear(&rtx2);
+    }
+    zmodem_pump(sender);
+    CHECK(stx2.len > 0);
+    if (stx2.len > 0) {
+        zmodem_feed(receiver, (const unsigned char *)stx2.data, stx2.len);
+        sb_clear(&stx2);
+    }
+    sb_clear(&rtx2);
+    CHECK(!zmodem_finished(receiver));
+    CHECK(GetFileAttributesW(drain_big) != INVALID_FILE_ATTRIBUTES);
+    zmodem_abort(receiver, "模拟写入失败");
+    CHECK(zmodem_finished(receiver) && !zmodem_succeeded(receiver));
+    CHECK(zmodem_draining(receiver));
+    CHECK(strstr(zmodem_message(receiver), "模拟写入失败") != NULL);
+    /* Drop the cancel bytes: the peer ignores them and keeps streaming. */
+    sb_clear(&rtx2);
+    bool drain_consumed_all = true;
+    int drain_steps = 0;
+    while ((!zmodem_finished(sender) || zmodem_draining(receiver)) && drain_steps++ < 100000) {
+        bool moved = false;
+        if (!zmodem_finished(sender)) {
+            while (stx2.len < 65536 && zmodem_pump(sender)) moved = true;
+        }
+        if (stx2.len > 0) {
+            size_t used = zmodem_feed(receiver, (const unsigned char *)stx2.data, stx2.len);
+            if (zmodem_draining(receiver) && used != stx2.len) drain_consumed_all = false;
+            if (used >= stx2.len) sb_clear(&stx2);
+            else {
+                memmove(stx2.data, stx2.data + used, stx2.len - used);
+                stx2.len -= used;
+                stx2.data[stx2.len] = 0;
+            }
+            moved = true;
+        }
+        if (rtx2.len > 0 && !zmodem_finished(sender)) {
+            size_t used = zmodem_feed(sender, (const unsigned char *)rtx2.data, rtx2.len);
+            if (used >= rtx2.len) sb_clear(&rtx2);
+            else {
+                memmove(rtx2.data, rtx2.data + used, rtx2.len - used);
+                rtx2.len -= used;
+                rtx2.data[rtx2.len] = 0;
+            }
+            moved = true;
+        }
+        if (!moved) break;
+    }
+    CHECK(zmodem_finished(sender));
+    CHECK(!zmodem_draining(receiver));
+    CHECK(!zmodem_succeeded(receiver));
+    CHECK(drain_consumed_all);
+    CHECK(GetFileAttributesW(drain_big) == INVALID_FILE_ATTRIBUTES);
+    CHECK(strstr(zmodem_message(receiver), "模拟写入失败") != NULL);
+    zmodem_destroy(sender);
+    zmodem_destroy(receiver);
+    sb_free(&stx2);
+    sb_free(&rtx2);
+
+    /* ZCAN from the peer also terminates drain mode. */
+    sb_init(&stx2);
+    memset(&cb4, 0, sizeof cb4);
+    cb4.ctx = &stx2;
+    cb4.emit = zm_test_emit;
+    receiver = zmodem_receiver_create(&cb4, drain_dir_u);
+    zmodem_abort(receiver, "模拟失败2");
+    CHECK(zmodem_draining(receiver));
+    char zcan2[40];
+    size_t zc2 = zmodem_build_hex_header(16, zcan_data, zcan2, sizeof zcan2);
+    size_t used2 = zmodem_feed(receiver, (const unsigned char *)zcan2, zc2);
+    CHECK(used2 == zc2);
+    CHECK(!zmodem_draining(receiver) && zmodem_finished(receiver) && !zmodem_succeeded(receiver));
+    CHECK(strstr(zmodem_message(receiver), "模拟失败2") != NULL);
+    zmodem_destroy(receiver);
+    sb_free(&stx2);
+    free(drain_dir_u);
+
+    /* Peer ZFIN without the trailing "OO" (lrzsz `sz` flushes "OO" and then
+       tcflush()es on a pty, occasionally losing it): the next terminal byte
+       completes the receiver successfully and is left for the terminal. */
+    sb_init(&stx);
+    memset(&cb2, 0, sizeof cb2);
+    cb2.ctx = &stx;
+    cb2.emit = zm_test_emit;
+    receiver = zmodem_receiver_create(&cb2, dst_dir_u);
+    char zfin_hdr[40];
+    size_t zfin_n = zmodem_build_hex_header(8 /* ZFIN */, zero, zfin_hdr, sizeof zfin_hdr);
+    zmodem_feed(receiver, (const unsigned char *)zfin_hdr, zfin_n);
+    CHECK(zmodem_waiting_fin_oo(receiver));
+    CHECK(!zmodem_finished(receiver));
+    CHECK(stx.len == 20); /* receiver replied ZFIN */
+    static const char prompt[] = "\x1b]0;root@host: ~\x07root@host:~# ";
+    size_t prompt_used = zmodem_feed(receiver, (const unsigned char *)prompt, strlen(prompt));
+    CHECK(prompt_used == 0);
+    CHECK(zmodem_finished(receiver) && zmodem_succeeded(receiver));
+    CHECK(!zmodem_waiting_fin_oo(receiver));
+    CHECK(strstr(zmodem_message(receiver), "接收完成") != NULL);
+    zmodem_destroy(receiver);
+
+    /* A single stray 'O' does not complete the transfer; the next non-'O'
+       byte does (and is not consumed). */
+    sb_clear(&stx);
+    receiver = zmodem_receiver_create(&cb2, dst_dir_u);
+    zmodem_feed(receiver, (const unsigned char *)zfin_hdr, zfin_n);
+    size_t one_used = zmodem_feed(receiver, (const unsigned char *)"O", 1);
+    CHECK(one_used == 1);
+    CHECK(zmodem_waiting_fin_oo(receiver) && !zmodem_finished(receiver));
+    size_t x_used = zmodem_feed(receiver, (const unsigned char *)"X", 1);
+    CHECK(x_used == 0);
+    CHECK(zmodem_finished(receiver) && zmodem_succeeded(receiver));
+    zmodem_destroy(receiver);
+
+    /* Silent peer (no "OO" and no prompt): timeout path completes it. */
+    receiver = zmodem_receiver_create(&cb2, dst_dir_u);
+    zmodem_feed(receiver, (const unsigned char *)zfin_hdr, zfin_n);
+    CHECK(zmodem_waiting_fin_oo(receiver));
+    zmodem_finish_fin_oo(receiver);
+    CHECK(zmodem_finished(receiver) && zmodem_succeeded(receiver));
+    CHECK(!zmodem_waiting_fin_oo(receiver));
+    CHECK(strstr(zmodem_message(receiver), "接收完成") != NULL);
+    zmodem_destroy(receiver);
+    sb_free(&stx);
+
+    free(src_big_u);
+    free(src_txt_u);
+    free(dst_dir_u);
+    free(big);
+}
+
 int main(void) {
     init_tmp();
     test_util();
@@ -578,6 +941,7 @@ int main(void) {
     test_term();
     test_keymap();
     test_config_options();
+    test_zmodem();
     printf("plex_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

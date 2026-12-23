@@ -1680,6 +1680,8 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
             p->state = ev->state;
             str_copy(p->state_text, sizeof p->state_text, ev->text);
             if (ev->state == SS_CONNECTED && prev != SS_CONNECTED) {
+                p->zmodem_active = false;
+                p->zmodem_status[0] = 0;
                 p->scroll_offset = 0;
                 p->sb_base = 0;
                 p->sel_active = false;
@@ -1692,6 +1694,8 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
                 }
             }
             if (ev->state == SS_DISCONNECTED || ev->state == SS_FAILED) {
+                p->zmodem_active = false;
+                p->zmodem_status[0] = 0;
                 p->logging = p->session && session_log_active(p->session);
                 if (!p->logging) p->log_path[0] = 0;
                 p->mouse_report_down = false;
@@ -1721,13 +1725,91 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
             SessionPrompt sp;
             memset(&sp, 0, sizeof sp);
             if (!session_prompt_get(p->session, &sp)) break;
+            HWND owner = p->hwnd ? p->hwnd : g_app.main;
+            if (sp.kind == PROMPT_ZMODEM_DIR) {
+                wchar_t path[MAX_PATH];
+                path[0] = 0;
+                wchar_t *winit = sp.aux[0] ? utf8_to_wide(sp.aux) : NULL;
+                bool ok = dialogs_browse_folder_initial(owner, L"选择 ZMODEM 下载目录", winit, path, MAX_PATH);
+                free(winit);
+                if (ok) {
+                    char *ans = wide_to_utf8(path);
+                    if (ans && ans[0] && g_app.cfg) {
+                        char defdir[512];
+                        config_default_zmodem_dir(defdir, sizeof defdir);
+                        if (str_ieq(ans, defdir)) {
+                            if (g_app.cfg->zmodem_dir[0]) {
+                                g_app.cfg->zmodem_dir[0] = 0;
+                                App_SaveConfig();
+                            }
+                        } else if (!str_ieq(g_app.cfg->zmodem_dir, ans)) {
+                            str_copy(g_app.cfg->zmodem_dir, sizeof g_app.cfg->zmodem_dir, ans);
+                            App_SaveConfig();
+                        }
+                    }
+                    session_prompt_answer(p->session, true, false, ans ? ans : "");
+                    free(ans);
+                } else {
+                    session_prompt_answer(p->session, false, false, NULL);
+                }
+                pane_invalidate(p);
+                break;
+            }
+            if (sp.kind == PROMPT_ZMODEM_FILES) {
+                wchar_t **files = NULL;
+                int fcount = 0;
+                wchar_t *winit = sp.aux[0] ? utf8_to_wide(sp.aux) : NULL;
+                bool ok = dialogs_browse_files_initial(owner, L"选择要上传的文件（可多选）", winit, &files, &fcount);
+                free(winit);
+                if (ok && files && fcount > 0) {
+                    /* Remember the directory of the first selected file for the next upload. */
+                    if (g_app.cfg && files[0] && files[0][0]) {
+                        wchar_t dircopy[1024];
+                        wcsncpy(dircopy, files[0], 1023);
+                        dircopy[1023] = 0;
+                        wchar_t *s1 = wcsrchr(dircopy, L'\\');
+                        wchar_t *s2 = wcsrchr(dircopy, L'/');
+                        wchar_t *slash = (s2 && (!s1 || s2 > s1)) ? s2 : s1;
+                        if (slash) {
+                            if (slash == dircopy + 2 && dircopy[1] == L':') slash[1] = 0;
+                            else if (slash != dircopy) *slash = 0;
+                            char *diru = wide_to_utf8(dircopy);
+                            if (diru && diru[0] && !str_ieq(diru, g_app.cfg->zmodem_upload_dir)) {
+                                str_copy(g_app.cfg->zmodem_upload_dir, sizeof g_app.cfg->zmodem_upload_dir, diru);
+                                App_SaveConfig();
+                            }
+                            free(diru);
+                        }
+                    }
+                    StrBuf sb;
+                    sb_init(&sb);
+                    for (int i = 0; i < fcount; i++) {
+                        char *u = wide_to_utf8(files[i]);
+                        if (u) {
+                            if (i > 0) sb_append_c(&sb, '\n');
+                            sb_append_str(&sb, u);
+                            free(u);
+                        }
+                    }
+                    session_prompt_answer(p->session, true, false, sb.data ? sb.data : "");
+                    sb_free(&sb);
+                } else {
+                    session_prompt_answer(p->session, false, false, NULL);
+                }
+                if (files) {
+                    for (int i = 0; i < fcount; i++) free(files[i]);
+                    free(files);
+                }
+                pane_invalidate(p);
+                break;
+            }
             wchar_t *wt = utf8_to_wide(sp.title);
             wchar_t *wx = utf8_to_wide(sp.text);
             wchar_t answer[512];
             answer[0] = 0;
             bool ok;
-            if (sp.kind == PROMPT_HOSTKEY) ok = dialogs_ask_confirm(p->hwnd ? p->hwnd : g_app.main, wt, wx);
-            else ok = dialogs_ask_prompt(p->hwnd ? p->hwnd : g_app.main, wt, wx, sp.echo, answer, 512);
+            if (sp.kind == PROMPT_HOSTKEY) ok = dialogs_ask_confirm(owner, wt, wx);
+            else ok = dialogs_ask_prompt(owner, wt, wx, sp.echo, answer, 512);
             free(wt);
             free(wx);
             if (sp.kind == PROMPT_HOSTKEY) {
@@ -1744,6 +1826,23 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
             }
             SecureZeroMemory(answer, sizeof answer);
             pane_invalidate(p);
+            break;
+        }
+        case SEV_ZMODEM: {
+            utf8_to_wide_buf(ev->text, p->zmodem_status, sizeof p->zmodem_status / sizeof p->zmodem_status[0]);
+            p->zmodem_active = ev->code != PLEX_ZMODEM_EV_DONE;
+            wchar_t wname[260] = L"";
+            wchar_t wdir[1024] = L"";
+            if (ev->zm_name[0]) utf8_to_wide_buf(ev->zm_name, wname, sizeof wname / sizeof wname[0]);
+            if (ev->zm_dir[0]) utf8_to_wide_buf(ev->zm_dir, wdir, sizeof wdir / sizeof wdir[0]);
+            if (ev->code == PLEX_ZMODEM_EV_START) {
+                dialogs_zmodem_start(p, ev->state == 0, p->zmodem_status, wdir);
+            } else if (ev->code == PLEX_ZMODEM_EV_PROGRESS) {
+                dialogs_zmodem_update(p, ev->state == 0, wname, ev->zm_done, ev->zm_total, ev->zm_speed, wdir);
+            } else if (ev->code == PLEX_ZMODEM_EV_DONE) {
+                dialogs_zmodem_done(p, ev->state == 1, p->zmodem_status, wdir);
+            }
+            if (p->tab && p->tab->active == p) App_StatusRefresh();
             break;
         }
         case SEV_TITLE:
@@ -2327,6 +2426,7 @@ Pane *pane_create(Tab *tab, HWND parent, int pane_id) {
 
 void pane_destroy(Pane *p) {
     if (!p) return;
+    dialogs_zmodem_close(p);
     if (p->session) {
         session_destroy(p->session);
         p->session = NULL;

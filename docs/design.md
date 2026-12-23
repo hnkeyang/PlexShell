@@ -38,7 +38,7 @@ PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH / Tel
 | 复制粘贴 | 鼠标选区（单击/拖动/双击选词/三击选行）、复制/粘贴、全选、多行粘贴确认、bracketed paste |
 | 日志记录 | TXT / HTML 两种格式，自动或手动启停，可选时间戳 |
 
-不在第一阶段范围内（详见 §12）：SSH 端口转发 / SFTP / Zmodem / 代理 / 密钥管理 UI / 多语言 / 主题系统等。
+不在第一阶段范围内（详见 §12）：SSH 端口转发 / SFTP / 代理 / 密钥管理 UI / 多语言 / 主题系统等。
 
 ---
 
@@ -82,6 +82,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 │ theme.c       运行时配色方案预设与切换                                                             │
 │ known_hosts.c 主机密钥指纹、known_hosts 读写                                                        │
 │ logger.c      ANSI-tap 状态机驱动的 TXT/HTML 日志                                                   │
+│ zmodem.c      ZMODEM 协议实现（rz/sz 收发、校验、转义、文件管理）                                   │
 │ style.h       主题色、调色板、属性位、xterm-256 色表                                                │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -98,7 +99,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/ui/pane.c` | 终端窗格窗口类 `PlexPane`、本地 Shell 与行编辑、输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_display_term`、`pane_proc` |
 | `src/ui/chrome.c` | 八个自绘控件窗口类（工具栏、链接栏、标签栏、会话管理器、状态栏、快速命令栏、TabView、分隔条）、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
 | `src/ui/render.c` | Direct2D/DirectWrite 渲染器 | `renderer_create`、`renderer_paint`、`renderer_set_font` |
-| `src/ui/dialogs.c` | 资源对话框逻辑 | `dialogs_show_session`、`dialogs_show_quick`、`dialogs_show_options`（常规/键盘和鼠标选项卡、自定义按键对应编辑器、启动会话选择器）、`dialogs_ask_prompt`、`dialogs_ask_confirm`（主机密钥确认：隐藏输入框并收缩对话框） |
+| `src/ui/dialogs.c` | 资源对话框逻辑与自绘非模态窗口 | `dialogs_show_session`、`dialogs_show_quick`、`dialogs_show_options`（常规/键盘和鼠标选项卡、自定义按键对应编辑器、启动会话选择器、ZMODEM 开关与下载目录）、`dialogs_ask_prompt`、`dialogs_ask_confirm`（主机密钥确认：隐藏输入框并收缩对话框）、`dialogs_browse_folder_initial`、`dialogs_browse_files_initial`（多选文件，可指定初始目录）、`dialogs_zmodem_start/update/done/close`（ZMODEM 传输进度窗口：`PlexZmodemDlg` + `msctls_progress32` 进度条、文件名/字节数/百分比/速度、取消/关闭、下载“打开所在文件夹”、“传输完成后自动关闭此窗口”复选框，勾选状态写回 `Config.zmodem_close_on_done`） |
 | `src/ui/resources.rc` / `resource.h` / `resources.manifest` / `plexshell.ico` | 对话框资源、命令与控件 ID、应用图标（`IDI_APPICON`，16–256 px 多尺寸 ICO，窗口使用 `LoadImageW` 加载大/小图标）、清单（Common Controls v6、PerMonitorV2、longPathAware） | `IDD_*`、`IDC_*`、`IDM_*`、`IDI_APPICON` |
 | `assets/icons/` | 对外发布用图标资源集：`plexshell.ico`（16/20/24/32/40/48/64/128/256 px）、`plexshell.svg`（矢量源文件）、`plexshell-{16,24,32,48,64,128,256,512,1024}.png` | — |
 | `src/term/term.c` | libvterm 封装 | `Term`、`term_create`、`term_feed`、`term_snapshot`、`term_encode_*`、`term_mouse_*`、`term_copy_range` |
@@ -109,8 +110,9 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/core/theme.c` | 运行时配色方案预设 | `plex_theme_presets`、`plex_theme_find/set`、`g_theme` |
 | `src/core/known_hosts.c` | known_hosts 校验与写入 | `known_hosts_check`、`known_hosts_add` |
 | `src/core/logger.c` | 日志记录器 | `logger_start`、`logger_feed`、`logger_stop` |
+| `src/core/zmodem.c` / `zmodem.h` | ZMODEM 协议（XMODEM-CRC16 / CRC32 校验、HEX/ZBIN/ZBIN32 帧、ZDLE 转义、子包、接收端 ZRINIT/ZRPOS/ZACK/ZEOF/ZFIN 流程、发送端 ZSINIT/ZFILE/ZDATA/ZEOF/ZFIN 流程、文件重名与取消、失败后残留流排空） | `zmodem_receiver_create`、`zmodem_sender_create`、`zmodem_feed`、`zmodem_pump`、`zmodem_abort/cancel`、`zmodem_draining`、`zmodem_stop_drain`、`zmodem_waiting_fin_oo`、`zmodem_finish_fin_oo`、`zmodem_crc16/32`、`zmodem_build_hex_header` |
 | `src/core/style.h` | 主题与调色板 | `PLEX_THEME_*`、`PLEX_PALETTE`、`plex_xterm256` |
-| `tests/test_main.c` | 单元测试（1720 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_keymap`、`test_config_options` |
+| `tests/test_main.c` | 单元测试（1781 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_keymap`、`test_config_options`、`test_zmodem` |
 
 ---
 
@@ -223,7 +225,8 @@ worker 通过 `PostMessageW(s->notify, PLEX_WM_SESSION_EVENT, 0, (LPARAM)ev)` �
 | `type` | 含义 | 字段 | UI 处理 |
 | --- | --- | --- | --- |
 | `SEV_STATE` | 会话状态变化 | `state`、`text` | 更新窗格状态文本；连接成功重置滚动；断开/失败清理日志状态并将窗格退回本地 Shell（打印断开/失败原因与新提示符）；刷新工具栏/状态栏/菜单 |
-| `SEV_PROMPT` | 需要用户交互（认证/主机密钥） | `code` = `PromptKind` | 读取 `SessionPrompt`，密码/口令/键盘交互调用 `dialogs_ask_prompt`，主机密钥确认调用 `dialogs_ask_confirm`，再 `session_prompt_answer` |
+| `SEV_PROMPT` | 需要用户交互（认证/主机密钥/ZMODEM 选择） | `code` = `PromptKind` | 读取 `SessionPrompt`，密码/口令/键盘交互调用 `dialogs_ask_prompt`，主机密钥确认调用 `dialogs_ask_confirm`，ZMODEM 下载目录调用 `dialogs_browse_folder_initial`（`aux` 为上次下载目录；选择后将新目录写回 `Config.zmodem_dir` 并保存，默认目录则清空），ZMODEM 上传文件调用 `dialogs_browse_files_initial`（`aux` 为上次上传目录；多选以 `\n` 拼接 UTF-8 路径回答，并把首个文件所在目录写回 `Config.zmodem_upload_dir` 并保存），再 `session_prompt_answer` |
+| `SEV_ZMODEM` | ZMODEM 传输状态/进度/完成 | `code` = `PLEX_ZMODEM_EV_START/PROGRESS/DONE`；`state` 进度时为 1=上传/0=下载，完成时为 1=成功/0=失败/取消；`text` = 状态文本；`zm_done`/`zm_total`/`zm_speed` = 已传字节/总字节/瞬时速度（字节每秒）；`zm_name` = 当前文件基名；`zm_dir` = 下载目标目录 | 更新 `Pane.zmodem_active` 与 `Pane.zmodem_status`（状态栏第四段显示实时进度与速度；完成绿色、取消/失败橙色）；同时调用 `dialogs_zmodem_start/update/done` 刷新非模态进度窗口；若 `Config.zmodem_close_on_done` 为真且本次进度窗口处于活动状态，完成后自动关闭该窗口；传输不再投递 `SEV_TERM` 以避免终端抖动 |
 | `SEV_TITLE` | 远端设置了窗口标题（OSC 0/2） | `text` | `App_SetPaneTitle` 更新标签页与主窗口标题 |
 | `SEV_BELL` | BEL | — | `MessageBeep(MB_OK)` |
 | `SEV_TERM` | 终端内容已更新（合并投递） | — | 调整滚动/选区锚点，`session_ack_update`，`InvalidateRect` |
@@ -237,6 +240,7 @@ worker 通过 `PostMessageW(s->notify, PLEX_WM_SESSION_EVENT, 0, (LPARAM)ev)` �
 2. worker 等待 `{prompt_event, cancel_event}`；
 3. UI 收到 `SEV_PROMPT` 后以模态对话框收集输入，调用 `session_prompt_answer(s, ok, trust, answer)`：写入 `prompt_answer`、`SetEvent(prompt_event)`；
 4. worker 被唤醒，拷贝答案并在临界区内清零内部缓冲；若期间会话被断开（`cancel_event` 触发），`prompt_request` 立即返回 false。
+5. 同一同步机制复用于 ZMODEM：`PROMPT_ZMODEM_DIR`（`aux` 为默认下载目录，答案为所选目录，取消则发送取消序列）与 `PROMPT_ZMODEM_FILES`（答案为 `\n` 分隔的多个 UTF-8 文件路径，取消/空选择则发送取消序列）。`prompt_answer` 扩至 16 KB 以容纳多选路径。
 
 ### 5.4 UI → worker 输入与唤醒
 
@@ -635,6 +639,17 @@ JSON 读写使用 UTF-8（读取时剥离 BOM），写入采用 `win_atomic_writ
 - 文件名清洗：会话名中的非法字符替换为 `_`，空名使用 `session`。
 - 模板与显式路径：`logger_expand_template` 展开 `%n/%Y/%m/%d/%t/%%`；`logger_start_path` 按显式路径创建（自动建目录，`overwrite` 决定覆盖或追加序号），`logger_format_from_path` 按扩展名决定 TXT/HTML；`include_raw` 为真时原样写入终端字节流（“包括终端代码”），HTML 包裹在 `<pre>` 中，可选时间戳仍按行首添加；旧 `logger_start` 保留供测试与兼容使用。
 
+### 10.4 ZMODEM 文件传输（`src/core/zmodem.c` + `src/ssh/session.c`）
+
+- **协议实现**：纯 C17，无第三方依赖。CRC16 使用 XMODEM 多项式 `0x1021`（初值 0，无补零字节，用于 HEX 头与 CRC16 子包）；CRC32 为 IEEE（初值 `0xFFFFFFFF`、结果取反，用于 ZBIN32 头与子包）。支持 HEX/ZBIN/ZBIN32 帧、`ZDLE` 转义（`0x18`、`0x10`、`0x90`、`0x11/0x13` 及其 `|0x80` 形式、`@` 后的 `\r/\n`）、子包结束符 `ZCRCE/ZCRCG/ZCRCQ/ZCRCW`、16 位与 32 位子包 CRC、`CAN` 取消序列（8×`ZDLE` + 8×`0x08` + `0x03`）。
+- **接收端（远端 `sz`）**：收到 ZRQINIT 后回 ZRINIT（flags 含 `CANFC32|CANFDX|CANOVIO`）；处理 ZSINIT 注意串、ZFILE 元数据子包（`文件名\0大小 mtime mode ... \0`）、ZDATA 偏移校验（错位回 ZRPOS 重传）、连续子包写入目标文件（支持 ZCRCQ/ZCRCW 回 ZACK）、ZEOF 校验长度并回 ZRINIT、ZFIN 回 ZFIN 后等待 `OO` 结束；`lrzsz` 的 `sz` 在回 `OO` 后会立即 `tcflush(TCIOFLUSH)`，在 pty 上偶发把 `OO` 冲掉，因此收到首个非 `O` 字节（通常是 shell 提示符）或 500 ms 超时（`zmodem_finish_fin_oo`）也按成功完成，且该非 `O` 字节不消耗、原样交还终端流；文件在用户所选目录以 `CREATE_NEW` 创建，重名自动追加 ` (1)`、` (2)`…，失败/取消删除不完整文件；路径基名会清洗非法字符。
+- **发送端（远端 `rz`）**：由 ZRINIT 触发，回 ZFILE（`data = {0,0,ZF1_ZMCLOB,ZCBIN}`，覆盖远端同名文件）与元数据子包，等待 ZRPOS 后按 8 KB 分块发送（末块 ZCRCE）并附 ZEOF，所有文件后发 ZFIN，收到对方 ZFIN 后发 `OO` 结束；读文件失败时发送取消序列。`zmodem_pump` 每次最多生成约 16 KB 输出，由会话层在 `out` 缓冲低于 128 KB 时持续驱动，形成背压。
+- **会话层接入**：SSH 与 Telnet 收包路径将远端字节先经 `zm_process_stream` 扫描；检测器以状态机识别 `*+ ZDLE 'B' "00"`（ZRQINIT）与 `*+ ZDLE 'B' "01"`（ZRINIT），可跨多次 `read` 保持候选前缀，未命中部分照常进入终端/日志。命中后通过 `prompt_request` 询问保存目录或待上传文件，创建对应 `Zmodem` 实例并把该帧起的字节全部喂给协议层；传输期间字节不进入终端与日志，键盘输入被丢弃，`Ctrl+C` 通过 `zmodem_abort` 发送取消序列并结束传输；完成后投递 `SEV_ZMODEM` 完成事件，协议结束后的剩余字节（如 shell 提示符）重新回到终端流。取消后 1.5 秒内忽略新的触发帧，避免远端重发 ZRQINIT/ZRINIT 再次弹窗。
+- **失败/取消后的排空（draining）**：接收端因写盘失败或用户取消而中止时，`zm_finish` 立即置 `finished` 并置 `draining=true`（不设置 `P_DONE`），会话层立刻投递失败 DONE 事件，但保留 `Zmodem` 实例继续吞掉远端仍在发送的 ZMODEM 字节：对 ZFILE 回 ZSKIP、对 ZEOF 回 ZRINIT、对 ZFIN 回 ZFIN；在 ZFIN 后的等待 `OO` 阶段遇到非 `O` 字节或收到 ZCAN/ZABORT/5 个连续 CAN 时结束排空，若对端停止发送则 2 秒后由 `zmodem_stop_drain` 强制结束；排空期间字节不会进入终端与日志。断线/取消/销毁（`session_disconnect`、`session_destroy`、worker `cleanup`）会中止并释放活动的 `Zmodem`（若正处于等待 `OO` 则按成功完成）。
+- **进度与速度**：传输期间协议层约每 100 ms 回调一次进度（`ZmodemCallbacks.progress`），会话层 `zm_cb_progress` 以 100 ms 窗口计算瞬时速率并做 EMA 平滑（`speed = speed*0.6 + inst*0.4`），格式化 `"ZMODEM 下载/上传 <文件>  <百分比>%  <速度>"` 后通过 `post_zmodem_event` 投递 `SEV_ZMODEM`（附带 `zm_done`/`zm_total`/`zm_speed`/`zm_name`/`zm_dir`）；状态栏显示该文本，UI 同时在 `PlexZmodemDlg` 非模态进度窗口中更新 `msctls_progress32` 进度条、文件名、已传/总量与速度。窗口内“传输完成后自动关闭此窗口(C)”复选框（`IDC_ZM_AUTOCLOSE`）在 `WM_COMMAND/BN_CLICKED` 时立即更新 `Config.zmodem_close_on_done` 并 `App_SaveConfig()`，窗口创建时按配置回显勾选状态；进度窗口的“取消”按钮向会话发送 `\x03`（与会话层 `Ctrl+C` 中止路径一致），完成后变为“关闭”；下载时显示“打开所在文件夹”，用 `ShellExecuteW` 调用 `explorer.exe` 打开 `zm_dir`。
+- **配置**：`Config.zmodem_enabled`（默认 `true`）、`Config.zmodem_close_on_done`（默认 `false`，由传输窗口内复选框切换并保存，为真时传输完成后自动关闭进度窗口）、`Config.zmodem_dir`（空表示默认 `文档\PlexShell\Downloads`，由 `config_default_zmodem_dir` / `config_effective_zmodem_dir` 解析；接收前自动 `win_ensure_dir` 创建目录）、`Config.zmodem_upload_dir`（空表示系统默认位置，`config_effective_zmodem_upload_dir` 解析）；两者分别在 `PROMPT_ZMODEM_DIR` / `PROMPT_ZMODEM_FILES` 选择成功后由 `pane.c` 写回 `settings.json`，实现上传与下载分别记住上次目录。选项对话框“常规”页的“ZMODEM 文件传输”分组可开关自动识别并修改下载目录。
+- **验证**：单元测试 `test_zmodem` 覆盖 CRC 向量、HEX 头字节、取消序列、发送/接收端内存回环（150 KB 二进制 + 中文文本双文件，逐字节比对）、对端取消、接收失败后继续排空远端数据流（文件删除且不泄漏字节）、ZCAN 结束排空，以及对端丢失 `OO` 时由提示符字节（不消耗）或超时完成；互操作与端到端验证使用真实 `lrzsz` 0.12.21（`lsz`/`lrz`）通过限速模拟 SSH shell 完成 `sz` 双文件下载、`rz` 上传、取消对话框、进度窗口（百分比/速度/进度条/完成状态）、下载“打开所在文件夹”、下载/上传分别记住上次目录（`zmodem_dir`/`zmodem_upload_dir` 写回并下次生效）以及传输窗口内勾选/取消“传输完成后自动关闭此窗口”后配置即时持久化、勾选时完成后自动关闭、取消勾选时保持窗口等场景（校验 SHA-256 一致，取消时远端收到 17 字节取消序列）；并在真实 SSH 服务器上以 100 MB 文件多次验证下载成功、自动关闭、取消排空无乱码与完成后 shell 继续可用。
+
 ---
 
 ## 11. 构建、运行与测试
@@ -666,7 +681,7 @@ cmake --build build
 
 ### 11.4 测试
 
-`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **1720 项检查全部通过**：
+`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **1781 项检查全部通过**：
 
 | 测试函数 | 覆盖内容 |
 | --- | --- |
@@ -677,8 +692,9 @@ cmake --build build
 | `test_term` | 颜色与真彩色、256 色调色板、CJK 宽字符与尾格、滚动缓冲与回滚、软换行复制、备用屏、应用光标/粘贴/鼠标编码、选词与自定义分隔符 |
 | `test_keymap` | 组合键解析/格式化/匹配、非法组合键拒绝、默认 54 条绑定（含菜单 Alt 快捷键与 Ctrl+F1…F12 快速命令）、菜单动作表查询 |
 | `test_config_options` | 选项默认值（含默认分隔符）、`session_dir`/`startup_sessions`/`mouse_*`/`word_delimiters`/`keybindings` 读写往返、版本 1 配置补齐新默认按键、按会话文件夹重载档案 |
+| `test_zmodem` | CRC16 向量（`01 00 00 00 23`→`0xbe50`、`08 00 00 00 00`→`0x022d`、`01 00 00 00 20`→`0x8e33`）、CRC32 标准向量、ZRQINIT/ZRINIT HEX 头输出、17 字节取消序列、发送/接收内存回环双文件传输（二进制 + UTF-8 文本，逐字节比对与成功消息）、接收端忽略头部垃圾字节、远端 ZCAN 取消发送端 |
 
-GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速连接对话框渲染与保存、会话管理器分组显示、快速连接失败路径（状态栏错误提示与按钮禁用状态）、左右/上下分屏与关闭窗格、新建/关闭标签页、面板显隐切换、Direct2D 渲染目标创建与 `EndDraw` 成功、经 `WM_CLOSE` 正常退出。
+GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速连接对话框渲染与保存、会话管理器分组显示、快速连接失败路径（状态栏错误提示与按钮禁用状态）、左右/上下分屏与关闭窗格、新建/关闭标签页、面板显隐切换、Direct2D 渲染目标创建与 `EndDraw` 成功、经 `WM_CLOSE` 正常退出。ZMODEM 端到端验证：模拟 SSH 服务器经 shell 通道运行真实 `lrzsz` 的 `lsz`/`lrz`，PlexShell 界面自动化完成 `sz` 下载（目录选择框默认选中配置目录）、`rz` 上传（文件对话框输入路径）与取消目录选择，校验落盘文件 SHA-256 与取消序列，状态栏显示“ZMODEM 接收完成：2 个文件”“ZMODEM 上传完成：1 个文件”。
 
 **尚未验证**：真实 SSH 服务器端到端登录（认证、主机密钥弹窗、远端输出显示、回滚、复制粘贴、日志文件生成）；Direct2D 终端画布的实际视觉效果（开发环境无桌面捕获，仅能确认渲染调用成功）以及与本机 Xshell 5 的逐项视觉比对；IME 输入法的实机输入体验；鼠标上报在远端应用（如 vim/htop）中的实际表现。
 
@@ -701,7 +717,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 ### 12.2 第二阶段候选
 
 1. 完整设置界面（滚动缓冲/粘贴行为/日志默认目录）与用户自定义配色主题。
-2. 远程文件传输（SFTP 侧栏、拖拽上传下载）与 Zmodem。
+2. 远程文件传输（SFTP 侧栏、拖拽上传下载）。
 3. SSH 隧道/端口转发、跳板机、SOCKS/HTTP 代理、`ProxyCommand`。
 4. 更完整的键盘映射编辑器、Xshell 会话导入（`.xsh`/`.xcs`）。
 5. 外观打磨：标签拖拽重排与分离、窗格标题栏、同步输入、查找（Ctrl+F）、选中即复制默认项。

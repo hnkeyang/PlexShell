@@ -89,6 +89,10 @@ typedef struct {
     int cursor_style; /* 0 = block, 1 = underline, 2 = bar */
     char log_dir[512];
     char session_dir[512]; /* Empty means the default data directory. */
+    bool zmodem_enabled;
+    bool zmodem_close_on_done; /* Auto-close the ZMODEM progress window on completion. */
+    char zmodem_dir[512];        /* Empty means Documents\PlexShell\Downloads. */
+    char zmodem_upload_dir[512]; /* Last used upload folder; empty means system default. */
     char last_profile[PLEX_PROFILE_ID_LEN];
     bool show_statusbar;
     bool show_quick_cmd;
@@ -114,6 +118,9 @@ void config_default_log_dir(char *out, size_t cap);
 void config_effective_log_dir(const Config *cfg, const Profile *p, char *out, size_t cap);
 void config_default_session_dir(char *out, size_t cap);
 void config_effective_session_dir(const Config *cfg, char *out, size_t cap);
+void config_default_zmodem_dir(char *out, size_t cap);
+void config_effective_zmodem_dir(const Config *cfg, char *out, size_t cap);
+void config_effective_zmodem_upload_dir(const Config *cfg, char *out, size_t cap);
 bool config_load_sessions_from_dir(Config *cfg, const char *dir_utf8);
 
 void profile_init_defaults(Profile *p);

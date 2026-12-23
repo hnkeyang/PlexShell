@@ -24,15 +24,22 @@ typedef enum {
     SEV_TITLE,
     SEV_BELL,
     SEV_TERM,
-    SEV_LOG
+    SEV_LOG,
+    SEV_ZMODEM
 } SessionEventType;
+
+#define PLEX_ZMODEM_EV_START 0
+#define PLEX_ZMODEM_EV_PROGRESS 1
+#define PLEX_ZMODEM_EV_DONE 2
 
 typedef enum {
     PROMPT_NONE = 0,
     PROMPT_HOSTKEY,
     PROMPT_PASSWORD,
     PROMPT_PASSPHRASE,
-    PROMPT_KBDINT
+    PROMPT_KBDINT,
+    PROMPT_ZMODEM_DIR,
+    PROMPT_ZMODEM_FILES
 } PromptKind;
 
 typedef struct {
@@ -40,6 +47,12 @@ typedef struct {
     int state;
     int code;
     char text[1024];
+    /* ZMODEM details (SEV_ZMODEM): counts are bytes, speed is bytes/second. */
+    uint64_t zm_done;
+    uint64_t zm_total;
+    uint64_t zm_speed;
+    char zm_name[512]; /* current file base name (UTF-8) */
+    char zm_dir[1024]; /* download destination directory (UTF-8) */
 } SessionEvent;
 
 typedef struct {
@@ -47,7 +60,7 @@ typedef struct {
     bool echo;
     char title[128];
     char text[1024];
-    char aux[256];
+    char aux[1024];
 } SessionPrompt;
 
 typedef struct Session Session;

@@ -125,6 +125,17 @@
 #define IDC_OPT_COPY_SELECT       430
 #define IDC_OPT_WORD_DELIM        431
 #define IDC_OPT_DELIM_RESET       432
+#define IDC_OPT_ZMODEM_ENABLE     433
+#define IDC_OPT_ZMODEM_DIR        434
+#define IDC_OPT_ZMODEM_BROWSE     435
+
+/* ZMODEM progress window controls */
+#define IDC_ZM_OPEN               470
+#define IDC_ZM_CANCEL             471
+#define IDC_ZM_TITLE              472
+#define IDC_ZM_PROGRESS           473
+#define IDC_ZM_DETAIL             474
+#define IDC_ZM_AUTOCLOSE          475
 
 /* Keymap editor controls */
 #define IDC_KM_LIST               440

@@ -8,6 +8,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shlobj.h>
+#include <shellapi.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -985,7 +986,7 @@ static INT_PTR CALLBACK options_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             d = (OptionsDlg *)lp;
             SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)d);
             center_dialog(dlg);
-            RECT pr = {12, 24, 12 + 278, 24 + 176};
+            RECT pr = {12, 24, 12 + 278, 24 + 232};
             MapDialogRect(dlg, &pr);
             static const int page_res[OPT_PAGE_COUNT] = {IDD_PAGE_OPT_GEN, IDD_PAGE_OPT_KEYS};
             for (int i = 0; i < OPT_PAGE_COUNT; i++) {
@@ -1011,6 +1012,15 @@ static INT_PTR CALLBACK options_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             config_effective_session_dir(g_app.cfg, dir, sizeof dir);
             hwnd_set_utf8(opt_ctl(d, dlg, IDC_OPT_DIR), dir);
             opt_fill_startup_list(d, dlg);
+
+            char zdir[512];
+            config_effective_zmodem_dir(g_app.cfg, zdir, sizeof zdir);
+            hwnd_set_utf8(opt_ctl(d, dlg, IDC_OPT_ZMODEM_DIR), zdir);
+            HWND zchk = opt_ctl(d, dlg, IDC_OPT_ZMODEM_ENABLE);
+            if (zchk) {
+                bool ze = !g_app.cfg || g_app.cfg->zmodem_enabled;
+                SendMessageW(zchk, BM_SETCHECK, ze ? BST_CHECKED : BST_UNCHECKED, 0);
+            }
 
             HWND mid = opt_ctl(d, dlg, IDC_OPT_MOUSE_MID);
             HWND right = opt_ctl(d, dlg, IDC_OPT_MOUSE_RIGHT);
@@ -1054,6 +1064,17 @@ static INT_PTR CALLBACK options_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 char def[512];
                 config_default_session_dir(def, sizeof def);
                 hwnd_set_utf8(opt_ctl(d, dlg, IDC_OPT_DIR), def);
+                return TRUE;
+            }
+            if (id == IDC_OPT_ZMODEM_BROWSE) {
+                HWND h = opt_ctl(d, dlg, IDC_OPT_ZMODEM_DIR);
+                wchar_t path[MAX_PATH];
+                path[0] = 0;
+                wchar_t init[MAX_PATH];
+                init[0] = 0;
+                if (h) GetWindowTextW(h, init, MAX_PATH);
+                if (dialogs_browse_folder_initial(dlg, L"选择 ZMODEM 下载目录", init[0] ? init : NULL, path, MAX_PATH))
+                    SetWindowTextW(h, path);
                 return TRUE;
             }
             if (id == IDC_OPT_STARTUP_ADD) {
@@ -1141,6 +1162,16 @@ static INT_PTR CALLBACK options_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 char delims[128] = "";
                 hwnd_get_utf8(opt_ctl(d, dlg, IDC_OPT_WORD_DELIM), delims, sizeof delims);
                 str_copy(cfg->word_delimiters, sizeof cfg->word_delimiters, delims);
+
+                HWND zchk2 = opt_ctl(d, dlg, IDC_OPT_ZMODEM_ENABLE);
+                cfg->zmodem_enabled = zchk2 && SendMessageW(zchk2, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                char ztyped[512] = "";
+                char zdef[512] = "";
+                hwnd_get_utf8(opt_ctl(d, dlg, IDC_OPT_ZMODEM_DIR), ztyped, sizeof ztyped);
+                trim_inplace(ztyped);
+                config_default_zmodem_dir(zdef, sizeof zdef);
+                if (ztyped[0] && !str_ieq(ztyped, zdef)) str_copy(cfg->zmodem_dir, sizeof cfg->zmodem_dir, ztyped);
+                else cfg->zmodem_dir[0] = 0;
 
                 cfg->startup_count = 0;
                 for (int i = 0; i < d->startup_count && i < PLEX_MAX_STARTUP_SESSIONS; i++) {
@@ -1738,12 +1769,25 @@ bool dialogs_browse_logfile(HWND parent, const wchar_t *initial, wchar_t *out, s
     return true;
 }
 
-bool dialogs_browse_folder_titled(HWND parent, const wchar_t *title, wchar_t *path, size_t cap) {
+static int CALLBACK browse_init_cb(HWND hwnd, UINT msg, LPARAM lp, LPARAM data) {
+    (void)lp;
+    if (msg == BFFM_INITIALIZED && data) {
+        SendMessageW(hwnd, BFFM_SETSELECTIONW, TRUE, data);
+    }
+    return 0;
+}
+
+bool dialogs_browse_folder_initial(HWND parent, const wchar_t *title, const wchar_t *initial, wchar_t *path,
+                                   size_t cap) {
     BROWSEINFOW bi;
     memset(&bi, 0, sizeof bi);
     bi.hwndOwner = parent;
     bi.lpszTitle = title ? title : L"选择文件夹";
     bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
+    if (initial && initial[0]) {
+        bi.lpfn = browse_init_cb;
+        bi.lParam = (LPARAM)initial;
+    }
     PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
     if (!pidl) return false;
     wchar_t buf[MAX_PATH];
@@ -1755,6 +1799,379 @@ bool dialogs_browse_folder_titled(HWND parent, const wchar_t *title, wchar_t *pa
     return true;
 }
 
+bool dialogs_browse_folder_titled(HWND parent, const wchar_t *title, wchar_t *path, size_t cap) {
+    return dialogs_browse_folder_initial(parent, title, NULL, path, cap);
+}
+
 bool dialogs_browse_folder(HWND parent, wchar_t *path, size_t cap) {
     return dialogs_browse_folder_titled(parent, L"选择日志目录", path, cap);
+}
+
+bool dialogs_browse_files_initial(HWND parent, const wchar_t *title, const wchar_t *initial_dir, wchar_t ***paths_out,
+                                  int *count_out) {
+    if (!paths_out || !count_out) return false;
+    *paths_out = NULL;
+    *count_out = 0;
+    const size_t cap = 65536;
+    wchar_t *buf = xcalloc(cap, sizeof(wchar_t));
+    OPENFILENAMEW ofn;
+    memset(&ofn, 0, sizeof ofn);
+    ofn.lStructSize = sizeof ofn;
+    ofn.hwndOwner = parent;
+    ofn.lpstrFilter = L"所有文件 (*.*)\0*.*\0\0";
+    ofn.lpstrFile = buf;
+    ofn.nMaxFile = (DWORD)cap;
+    ofn.lpstrTitle = title ? title : L"选择文件";
+    ofn.lpstrInitialDir = (initial_dir && initial_dir[0]) ? initial_dir : NULL;
+    ofn.Flags = OFN_ALLOWMULTISELECT | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    if (!GetOpenFileNameW(&ofn)) {
+        free(buf);
+        return false;
+    }
+    wchar_t **list = NULL;
+    int n = 0;
+    size_t first = wcslen(buf);
+    if (first + 1 >= cap || buf[first + 1] == 0) {
+        list = xcalloc(1, sizeof(wchar_t *));
+        list[0] = _wcsdup(buf);
+        n = 1;
+    } else {
+        const wchar_t *dir = buf;
+        const wchar_t *p = buf + first + 1;
+        while (*p) {
+            size_t fl = wcslen(p);
+            bool need_sep = first > 0 && dir[first - 1] != L'\\' && dir[first - 1] != L'/';
+            size_t total = first + (need_sep ? 1 : 0) + fl + 1;
+            wchar_t *full = xcalloc(total, sizeof(wchar_t));
+            wcscpy(full, dir);
+            if (need_sep) wcscat(full, L"\\");
+            wcscat(full, p);
+            wchar_t **nl = xrealloc(list, (size_t)(n + 1) * sizeof(wchar_t *));
+            list = nl;
+            list[n++] = full;
+            p += fl + 1;
+            if ((size_t)(p - buf) >= cap) break;
+        }
+    }
+    free(buf);
+    if (n == 0) {
+        free(list);
+        return false;
+    }
+    *paths_out = list;
+    *count_out = n;
+    return true;
+}
+
+/* ---------------- ZMODEM transfer progress window ---------------- */
+
+static const wchar_t *ZMODEM_DLG_CLASS = L"PlexZmodemDlg";
+static bool g_zm_class_registered = false;
+
+static int zm_scale(int v) {
+    int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
+    return MulDiv(v, dpi, 96);
+}
+
+static void zm_format_bytes(uint64_t bytes, wchar_t *out, size_t cap) {
+    if (bytes >= 1073741824ULL) _snwprintf(out, cap, L"%.2f GB", (double)bytes / 1073741824.0);
+    else if (bytes >= 1048576ULL) _snwprintf(out, cap, L"%.2f MB", (double)bytes / 1048576.0);
+    else if (bytes >= 1024ULL) _snwprintf(out, cap, L"%.1f KB", (double)bytes / 1024.0);
+    else _snwprintf(out, cap, L"%llu B", (unsigned long long)bytes);
+    if (cap) out[cap - 1] = 0;
+}
+
+static void zm_format_speed_w(uint64_t bps, wchar_t *out, size_t cap) {
+    if (bps >= 1048576ULL) _snwprintf(out, cap, L"%.2f MB/s", (double)bps / 1048576.0);
+    else if (bps >= 1024ULL) _snwprintf(out, cap, L"%.2f KB/s", (double)bps / 1024.0);
+    else _snwprintf(out, cap, L"%llu B/s", (unsigned long long)bps);
+    if (cap) out[cap - 1] = 0;
+}
+
+static void zm_wcopy(wchar_t *dst, size_t cap, const wchar_t *src) {
+    if (!dst || cap == 0) return;
+    if (!src) src = L"";
+    wcsncpy(dst, src, cap - 1);
+    dst[cap - 1] = 0;
+}
+
+static void zm_ellipsize_path(const wchar_t *path, wchar_t *out, size_t cap, size_t max_chars) {
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    if (!path) return;
+    size_t n = wcslen(path);
+    if (n <= max_chars || max_chars < 8) {
+        zm_wcopy(out, cap, path);
+        return;
+    }
+    size_t head = (max_chars - 3) / 2;
+    size_t tail = max_chars - 3 - head;
+    size_t o = 0;
+    for (size_t i = 0; i < head && o + 1 < cap; i++) out[o++] = path[i];
+    for (int i = 0; i < 3 && o + 1 < cap; i++) out[o++] = L'.';
+    for (size_t i = n - tail; i < n && o + 1 < cap; i++) out[o++] = path[i];
+    out[o] = 0;
+}
+
+static void zm_open_folder(HWND owner, const wchar_t *dir) {
+    if (!dir || !dir[0]) return;
+    wchar_t args[1200];
+    _snwprintf(args, 1200, L"\"%ls\"", dir);
+    args[1199] = 0;
+    INT_PTR r = (INT_PTR)ShellExecuteW(owner, L"open", L"explorer.exe", args, NULL, SW_SHOWNORMAL);
+    if (r <= 32) ShellExecuteW(owner, L"open", dir, NULL, NULL, SW_SHOWNORMAL);
+}
+
+static void zm_dlg_refresh(Pane *p, HWND hwnd) {
+    if (!p || !hwnd) return;
+    HWND st = GetDlgItem(hwnd, IDC_ZM_TITLE);
+    HWND pb = GetDlgItem(hwnd, IDC_ZM_PROGRESS);
+    HWND dt = GetDlgItem(hwnd, IDC_ZM_DETAIL);
+    HWND openb = GetDlgItem(hwnd, IDC_ZM_OPEN);
+    HWND cancelb = GetDlgItem(hwnd, IDC_ZM_CANCEL);
+    wchar_t buf[512];
+    if (st) {
+        if (p->zmodem_dlg_finished) {
+            buf[0] = 0;
+            zm_wcopy(buf, 512, p->zmodem_dlg_status[0] ? p->zmodem_dlg_status : L"ZMODEM 传输结束");
+        } else if (p->zmodem_dlg_name[0]) {
+            _snwprintf(buf, 512, L"ZMODEM %ls：%ls", p->zmodem_dlg_receiving ? L"下载" : L"上传",
+                       p->zmodem_dlg_name);
+            buf[511] = 0;
+        } else {
+            buf[0] = 0;
+            zm_wcopy(buf, 512, p->zmodem_dlg_status[0] ? p->zmodem_dlg_status : L"ZMODEM 传输");
+        }
+        SetWindowTextW(st, buf);
+    }
+    if (pb) {
+        if (p->zmodem_dlg_finished) {
+            SendMessageW(pb, PBM_SETPOS, p->zmodem_dlg_success ? 1000 : 0, 0);
+        } else if (p->zmodem_dlg_total > 0) {
+            uint64_t pos = p->zmodem_dlg_done * 1000ULL / p->zmodem_dlg_total;
+            if (pos > 1000) pos = 1000;
+            SendMessageW(pb, PBM_SETPOS, (WPARAM)pos, 0);
+        } else {
+            SendMessageW(pb, PBM_SETPOS, 0, 0);
+        }
+    }
+    if (dt) {
+        if (p->zmodem_dlg_finished) {
+            if (p->zmodem_dlg_success && p->zmodem_dlg_receiving && p->zmodem_dlg_dir[0]) {
+                wchar_t shown[128];
+                zm_ellipsize_path(p->zmodem_dlg_dir, shown, 128, 46);
+                _snwprintf(buf, 512, L"保存位置：%ls", shown);
+                buf[511] = 0;
+            } else {
+                buf[0] = 0;
+            }
+        } else {
+            wchar_t speed[48] = L"";
+            if (p->zmodem_dlg_speed > 0) zm_format_speed_w(p->zmodem_dlg_speed, speed, 48);
+            if (p->zmodem_dlg_total > 0) {
+                wchar_t donebuf[48], totbuf[48];
+                zm_format_bytes(p->zmodem_dlg_done, donebuf, 48);
+                zm_format_bytes(p->zmodem_dlg_total, totbuf, 48);
+                uint64_t pct = p->zmodem_dlg_done * 100ULL / p->zmodem_dlg_total;
+                if (pct > 100) pct = 100;
+                _snwprintf(buf, 512, L"%ls / %ls  (%llu%%)  %ls", donebuf, totbuf, (unsigned long long)pct, speed);
+            } else if (p->zmodem_dlg_done > 0) {
+                wchar_t donebuf[48];
+                zm_format_bytes(p->zmodem_dlg_done, donebuf, 48);
+                _snwprintf(buf, 512, L"已传输 %ls  %ls", donebuf, speed);
+            } else {
+                _snwprintf(buf, 512, L"正在准备传输...  %ls", speed);
+            }
+            buf[511] = 0;
+        }
+        SetWindowTextW(dt, buf);
+    }
+    if (openb) {
+        bool show = p->zmodem_dlg_receiving && p->zmodem_dlg_dir[0] != 0;
+        ShowWindow(openb, show ? SW_SHOW : SW_HIDE);
+        EnableWindow(openb, show);
+    }
+    if (cancelb) {
+        SetWindowTextW(cancelb, p->zmodem_dlg_finished ? L"关闭" : L"取消");
+        EnableWindow(cancelb, TRUE);
+    }
+}
+
+static LRESULT CALLBACK zmodem_dlg_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    Pane *p = (Pane *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    switch (msg) {
+        case WM_CREATE: {
+            CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
+            p = (Pane *)cs->lpCreateParams;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)p);
+            HINSTANCE inst = g_app.inst ? g_app.inst : cs->hInstance;
+            int pad = zm_scale(14);
+            int cw = zm_scale(396);
+            HWND st = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, pad,
+                                      zm_scale(10), cw, zm_scale(22), hwnd, (HMENU)(INT_PTR)IDC_ZM_TITLE, inst, NULL);
+            HWND pb = CreateWindowExW(0, PROGRESS_CLASSW, L"",
+                                      WS_CHILD | WS_VISIBLE | PBS_SMOOTH, pad, zm_scale(38), cw, zm_scale(20), hwnd,
+                                      (HMENU)(INT_PTR)IDC_ZM_PROGRESS, inst, NULL);
+            HWND dt = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, pad,
+                                      zm_scale(66), cw, zm_scale(22), hwnd, (HMENU)(INT_PTR)IDC_ZM_DETAIL, inst, NULL);
+            HWND autob = CreateWindowExW(0, L"BUTTON", L"传输完成后自动关闭此窗口(C)",
+                                         WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP, pad, zm_scale(92), cw,
+                                         zm_scale(16), hwnd, (HMENU)(INT_PTR)IDC_ZM_AUTOCLOSE, inst, NULL);
+            if (autob) {
+                bool zc = g_app.cfg && g_app.cfg->zmodem_close_on_done;
+                SendMessageW(autob, BM_SETCHECK, zc ? BST_CHECKED : BST_UNCHECKED, 0);
+            }
+            HWND openb = CreateWindowExW(0, L"BUTTON", L"打开所在文件夹",
+                                         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP, pad, zm_scale(124),
+                                         zm_scale(124), zm_scale(28), hwnd, (HMENU)(INT_PTR)IDC_ZM_OPEN, inst, NULL);
+            HWND cancelb = CreateWindowExW(0, L"BUTTON", L"取消",
+                                           WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
+                                           pad + cw - zm_scale(88), zm_scale(124), zm_scale(88), zm_scale(28), hwnd,
+                                           (HMENU)(INT_PTR)IDC_ZM_CANCEL, inst, NULL);
+            HWND ctrls[6] = {st, pb, dt, autob, openb, cancelb};
+            if (g_app.font) {
+                for (int i = 0; i < 6; i++) {
+                    if (ctrls[i]) SendMessageW(ctrls[i], WM_SETFONT, (WPARAM)g_app.font, TRUE);
+                }
+            }
+            if (pb) SendMessageW(pb, PBM_SETRANGE32, 0, 1000);
+            if (p) zm_dlg_refresh(p, hwnd);
+            return 0;
+        }
+        case WM_CTLCOLORSTATIC: {
+            HDC dc = (HDC)wp;
+            SetBkMode(dc, TRANSPARENT);
+            return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            if (id == IDC_ZM_AUTOCLOSE && HIWORD(wp) == BN_CLICKED) {
+                HWND cb = GetDlgItem(hwnd, IDC_ZM_AUTOCLOSE);
+                if (cb && g_app.cfg) {
+                    g_app.cfg->zmodem_close_on_done =
+                        SendMessageW(cb, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                    App_SaveConfig();
+                }
+                return 0;
+            }
+            if (id == IDC_ZM_OPEN && p) {
+                if (p->zmodem_dlg_dir[0]) zm_open_folder(hwnd, p->zmodem_dlg_dir);
+                return 0;
+            }
+            if (id == IDC_ZM_CANCEL && p) {
+                if (p->zmodem_dlg_finished) {
+                    DestroyWindow(hwnd);
+                } else if (p->session) {
+                    session_send(p->session, "\x03", 1);
+                    HWND st = GetDlgItem(hwnd, IDC_ZM_TITLE);
+                    if (st) SetWindowTextW(st, L"正在取消 ZMODEM 传输...");
+                    HWND cb = GetDlgItem(hwnd, IDC_ZM_CANCEL);
+                    if (cb) EnableWindow(cb, FALSE);
+                }
+                return 0;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_DESTROY:
+            if (p && p->zmodem_dlg == hwnd) p->zmodem_dlg = NULL;
+            return 0;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static bool zm_dlg_ensure_class(void) {
+    if (g_zm_class_registered) return true;
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = zmodem_dlg_proc;
+    wc.hInstance = g_app.inst;
+    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.lpszClassName = ZMODEM_DLG_CLASS;
+    if (RegisterClassExW(&wc)) g_zm_class_registered = true;
+    else if (GetLastError() == ERROR_CLASS_ALREADY_EXISTS) g_zm_class_registered = true;
+    return g_zm_class_registered;
+}
+
+void dialogs_zmodem_start(Pane *p, bool receiving, const wchar_t *status, const wchar_t *dir) {
+    if (!p) return;
+    dialogs_zmodem_close(p);
+    p->zmodem_dlg_receiving = receiving;
+    p->zmodem_dlg_finished = false;
+    p->zmodem_dlg_success = false;
+    zm_wcopy(p->zmodem_dlg_status, sizeof p->zmodem_dlg_status / sizeof p->zmodem_dlg_status[0],
+             status ? status : (receiving ? L"ZMODEM 下载中..." : L"ZMODEM 上传中..."));
+    p->zmodem_dlg_name[0] = 0;
+    p->zmodem_dlg_dir[0] = 0;
+    if (dir) zm_wcopy(p->zmodem_dlg_dir, sizeof p->zmodem_dlg_dir / sizeof p->zmodem_dlg_dir[0], dir);
+    p->zmodem_dlg_done = 0;
+    p->zmodem_dlg_total = 0;
+    p->zmodem_dlg_speed = 0;
+    if (!zm_dlg_ensure_class()) return;
+
+    RECT pr;
+    if (!g_app.main || !GetWindowRect(g_app.main, &pr)) {
+        pr.left = 0;
+        pr.top = 0;
+        pr.right = 960;
+        pr.bottom = 640;
+    }
+    int cw = zm_scale(424), ch = zm_scale(166);
+    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    RECT rc = {0, 0, cw, ch};
+    AdjustWindowRectEx(&rc, style, FALSE, 0);
+    int ww = rc.right - rc.left, wh = rc.bottom - rc.top;
+    int x = pr.left + ((pr.right - pr.left) - ww) / 2;
+    int y = pr.top + ((pr.bottom - pr.top) - wh) / 2;
+    wchar_t title[64];
+    zm_wcopy(title, 64, receiving ? L"ZMODEM 下载" : L"ZMODEM 上传");
+    HWND dlg = CreateWindowExW(WS_EX_DLGMODALFRAME, ZMODEM_DLG_CLASS, title, style, x, y, ww, wh, g_app.main, NULL,
+                               g_app.inst, p);
+    if (!dlg) return;
+    p->zmodem_dlg = dlg;
+    ShowWindow(dlg, SW_SHOWNOACTIVATE);
+    UpdateWindow(dlg);
+}
+
+void dialogs_zmodem_update(Pane *p, bool receiving, const wchar_t *name, uint64_t done, uint64_t total,
+                           uint64_t speed, const wchar_t *dir) {
+    if (!p) return;
+    p->zmodem_dlg_receiving = receiving;
+    if (name) zm_wcopy(p->zmodem_dlg_name, sizeof p->zmodem_dlg_name / sizeof p->zmodem_dlg_name[0], name);
+    p->zmodem_dlg_done = done;
+    p->zmodem_dlg_total = total;
+    p->zmodem_dlg_speed = speed;
+    if (dir && dir[0]) zm_wcopy(p->zmodem_dlg_dir, sizeof p->zmodem_dlg_dir / sizeof p->zmodem_dlg_dir[0], dir);
+    if (p->zmodem_dlg) zm_dlg_refresh(p, p->zmodem_dlg);
+}
+
+void dialogs_zmodem_done(Pane *p, bool success, const wchar_t *status, const wchar_t *dir) {
+    if (!p) return;
+    bool had_active = p->zmodem_dlg && !p->zmodem_dlg_finished;
+    p->zmodem_dlg_finished = true;
+    p->zmodem_dlg_success = success;
+    if (status && status[0]) {
+        zm_wcopy(p->zmodem_dlg_status, sizeof p->zmodem_dlg_status / sizeof p->zmodem_dlg_status[0], status);
+    }
+    if (dir && dir[0]) zm_wcopy(p->zmodem_dlg_dir, sizeof p->zmodem_dlg_dir / sizeof p->zmodem_dlg_dir[0], dir);
+    if (!p->zmodem_dlg) return;
+    if (had_active && g_app.cfg && g_app.cfg->zmodem_close_on_done) {
+        dialogs_zmodem_close(p);
+        return;
+    }
+    zm_dlg_refresh(p, p->zmodem_dlg);
+}
+
+void dialogs_zmodem_close(Pane *p) {
+    if (!p || !p->zmodem_dlg) return;
+    HWND h = p->zmodem_dlg;
+    p->zmodem_dlg = NULL;
+    DestroyWindow(h);
 }

@@ -1,6 +1,7 @@
 #include "ssh/session.h"
 #include "core/logger.h"
 #include "core/known_hosts.h"
+#include "core/zmodem.h"
 
 #include <libssh2.h>
 #include <process.h>
@@ -59,7 +60,19 @@ struct Session {
     bool prompt_waiting;
     bool prompt_ok;
     bool prompt_trust;
-    char prompt_answer[512];
+    char prompt_answer[16384];
+
+    /* ZMODEM file transfer state (worker thread only). */
+    Zmodem *zm;
+    bool zm_scanning;
+    int zm_scan_state;
+    unsigned char zm_scan_buf[32];
+    size_t zm_scan_len;
+    uint64_t zm_suppress_until;
+    char zm_dir[1024]; /* download destination directory (UTF-8) */
+    bool zm_done_posted;
+    uint64_t zm_drain_last_ms;
+    uint64_t zm_fin_oo_since;
 
     /* One-shot password supplied by the UI (local shell retry prompt). */
     char pw_override[512];
@@ -90,6 +103,24 @@ static void post_event(Session *s, int type, int state, int code, const char *te
     ev->state = state;
     ev->code = code;
     if (text) str_copy(ev->text, sizeof ev->text, text);
+    if (!PostMessageW(s->notify, PLEX_WM_SESSION_EVENT, 0, (LPARAM)ev)) {
+        free(ev);
+    }
+}
+
+static void post_zmodem_event(Session *s, int code, int state, const char *text, const char *name, uint64_t done,
+                              uint64_t total, uint64_t speed) {
+    if (!s->notify) return;
+    SessionEvent *ev = xcalloc(1, sizeof *ev);
+    ev->type = SEV_ZMODEM;
+    ev->state = state;
+    ev->code = code;
+    if (text) str_copy(ev->text, sizeof ev->text, text);
+    ev->zm_done = done;
+    ev->zm_total = total;
+    ev->zm_speed = speed;
+    if (name) str_copy(ev->zm_name, sizeof ev->zm_name, name);
+    str_copy(ev->zm_dir, sizeof ev->zm_dir, s->zm_dir);
     if (!PostMessageW(s->notify, PLEX_WM_SESSION_EVENT, 0, (LPARAM)ev)) {
         free(ev);
     }
@@ -791,6 +822,22 @@ static void tel_handle_sb(OutBuf *o, const unsigned char *sb, int len) {
     }
 }
 
+typedef struct {
+    Session *s;
+    OutBuf *out;
+    uint64_t last_progress_ms;
+    uint64_t speed_last_ms;
+    uint64_t speed_last_done;
+    double speed_bps;
+} ZmodemIo;
+
+static void zm_reset_scan(Session *s);
+static void zm_finish_and_notify(Session *s);
+static bool zm_settle_finished(Session *s);
+static void zm_check_fin_timeout(Session *s);
+static void zm_process_stream(Session *s, const unsigned char *data, size_t len, StrBuf *tmp, OutBuf *out,
+                              ZmodemIo *io);
+
 static void tel_emit(Session *s, const char *data, size_t n, OutBuf *out, StrBuf *tmp) {
     if (!n) return;
     logger_feed(s->logger, data, n);
@@ -837,6 +884,19 @@ static void run_telnet(Session *s, SOCKET sock, int *end_state, char *end_text, 
     InterlockedExchange(&s->connected, 1);
     set_state(s, SS_CONNECTED, NULL);
     start_auto_log(s);
+    ZmodemIo zio;
+    zio.s = s;
+    zio.out = &out;
+    zio.last_progress_ms = 0;
+    zio.speed_last_ms = 0;
+    zio.speed_last_done = 0;
+    zio.speed_bps = 0.0;
+    s->zm_scanning = true;
+    zm_reset_scan(s);
+    s->zm_suppress_until = 0;
+    s->zm_done_posted = false;
+    s->zm_drain_last_ms = 0;
+    s->zm_fin_oo_since = 0;
 
     char rbuf[16384];
     char data[4096];
@@ -858,7 +918,7 @@ static void run_telnet(Session *s, SOCKET sock, int *end_state, char *end_text, 
                                 data[dlen++] = (char)b;
                                 if (dlen == (int)sizeof data) {
                                     if (tp.state == 0) {
-                                        tel_emit(s, data, (size_t)dlen, &out, &tmp);
+                                        zm_process_stream(s, (const unsigned char *)data, (size_t)dlen, &tmp, &out, &zio);
                                         dlen = 0;
                                     }
                                 }
@@ -868,7 +928,7 @@ static void run_telnet(Session *s, SOCKET sock, int *end_state, char *end_text, 
                             if (b == TEL_IAC) {
                                 data[dlen++] = (char)TEL_IAC;
                                 if (dlen == (int)sizeof data) {
-                                    tel_emit(s, data, (size_t)dlen, &out, &tmp);
+                                    zm_process_stream(s, (const unsigned char *)data, (size_t)dlen, &tmp, &out, &zio);
                                     dlen = 0;
                                 }
                                 tp.state = 0;
@@ -909,14 +969,15 @@ static void run_telnet(Session *s, SOCKET sock, int *end_state, char *end_text, 
                             break;
                     }
                     if (dlen == (int)sizeof data) {
-                        tel_emit(s, data, (size_t)dlen, &out, &tmp);
+                        zm_process_stream(s, (const unsigned char *)data, (size_t)dlen, &tmp, &out, &zio);
                         dlen = 0;
                     }
                 }
                 if (dlen) {
-                    tel_emit(s, data, (size_t)dlen, &out, &tmp);
+                    zm_process_stream(s, (const unsigned char *)data, (size_t)dlen, &tmp, &out, &zio);
                     dlen = 0;
                 }
+                if (out.len - out.off > 131072) break;
                 continue;
             }
             if (n == 0) {
@@ -931,6 +992,17 @@ static void run_telnet(Session *s, SOCKET sock, int *end_state, char *end_text, 
             snprintf(end_text, end_cap, "读取远端数据失败 (Winsock 错误 %d)", e);
             goto done;
         }
+
+        if (s->zm && zmodem_role(s->zm) == 1) {
+            while (out.len - out.off < 131072 && zmodem_pump(s->zm)) {}
+            zm_settle_finished(s);
+        }
+        if (s->zm && zmodem_draining(s->zm) && s->zm_drain_last_ms &&
+            now_ms() - s->zm_drain_last_ms >= 2000) {
+            zmodem_stop_drain(s->zm);
+            zm_settle_finished(s);
+        }
+        zm_check_fin_timeout(s);
 
         bool rp = false;
         int rcols = 0, rrows = 0;
@@ -948,12 +1020,22 @@ static void run_telnet(Session *s, SOCKET sock, int *end_state, char *end_text, 
             tel_send_naws(&out, cols, rows);
         }
 
+        bool zm_abort_req = false;
         EnterCriticalSection(&s->cs);
         if (s->input_len) {
-            tel_append(&out, (const unsigned char *)s->input, s->input_len);
-            s->input_len = 0;
+            if (s->zm) {
+                if (memchr(s->input, 0x03, s->input_len)) zm_abort_req = true;
+                s->input_len = 0;
+            } else {
+                tel_append(&out, (const unsigned char *)s->input, s->input_len);
+                s->input_len = 0;
+            }
         }
         LeaveCriticalSection(&s->cs);
+        if (zm_abort_req && s->zm && !zmodem_finished(s->zm)) {
+            zmodem_abort(s->zm, "已取消 ZMODEM 传输");
+            zm_settle_finished(s);
+        }
 
         while (out.off < out.len) {
             size_t rem = out.len - out.off;
@@ -974,18 +1056,370 @@ static void run_telnet(Session *s, SOCKET sock, int *end_state, char *end_text, 
                 goto done;
             }
         }
-        WaitForSingleObject(s->wake_event, out.off < out.len ? 2 : 12);
+        WaitForSingleObject(s->wake_event, (out.off < out.len || (s->zm && zmodem_role(s->zm) == 1)) ? 2 : 12);
     }
     *end_state = SS_DISCONNECTED;
     str_copy(end_text, end_cap, "已断开连接");
 
 done:
+    if (s->zm) {
+        if (zmodem_waiting_fin_oo(s->zm)) zmodem_finish_fin_oo(s->zm);
+        if (!zmodem_finished(s->zm)) zmodem_abort(s->zm, "连接已关闭，ZMODEM 传输已中止");
+        Zmodem *z = s->zm;
+        s->zm = NULL;
+        if (!s->zm_done_posted) {
+            post_zmodem_event(s, PLEX_ZMODEM_EV_DONE, zmodem_succeeded(z) ? 1 : 0, zmodem_message(z), NULL, 0, 0, 0);
+        }
+        s->zm_done_posted = false;
+        s->zm_drain_last_ms = 0;
+        s->zm_fin_oo_since = 0;
+        zmodem_destroy(z);
+    }
     if (is_cancelled(s) && *end_state == SS_FAILED) {
         *end_state = SS_DISCONNECTED;
         str_copy(end_text, end_cap, "已断开连接");
     }
     free(out.data);
     sb_free(&tmp);
+}
+
+/* ---------------- ZMODEM integration ---------------- */
+
+static void zm_cb_emit(void *ctx, const char *data, size_t len) {
+    ZmodemIo *io = (ZmodemIo *)ctx;
+    if (io && io->out) ob_append(io->out, data, len);
+}
+
+static const char *zm_short_name(const char *path) {
+    const char *base = path ? path : "";
+    for (const char *p = base; *p; p++) {
+        if (*p == '/' || *p == '\\') base = p + 1;
+    }
+    return base;
+}
+
+static void zm_format_speed(char *out, size_t cap, double bps) {
+    if (bps >= 1048576.0) _snprintf(out, cap, "%.2f MB/s", bps / 1048576.0);
+    else if (bps >= 1024.0) _snprintf(out, cap, "%.2f KB/s", bps / 1024.0);
+    else _snprintf(out, cap, "%.0f B/s", bps);
+    out[cap - 1] = 0;
+}
+
+static void zm_cb_progress(void *ctx, const char *filename, uint64_t done, uint64_t total, int sending) {
+    ZmodemIo *io = (ZmodemIo *)ctx;
+    if (!io || !io->s) return;
+    uint64_t now = now_ms();
+    if (done < io->speed_last_done) {
+        io->speed_last_done = 0;
+        io->speed_bps = 0.0;
+        io->speed_last_ms = now;
+    }
+    if (io->speed_last_ms == 0) {
+        io->speed_last_ms = now;
+        io->speed_last_done = done;
+    }
+    uint64_t dt = now - io->speed_last_ms;
+    if (dt >= 100) {
+        uint64_t db = done >= io->speed_last_done ? done - io->speed_last_done : 0;
+        double inst = (double)db * 1000.0 / (double)dt;
+        if (io->speed_bps <= 0.0) io->speed_bps = inst;
+        else io->speed_bps = io->speed_bps * 0.6 + inst * 0.4;
+        io->speed_last_ms = now;
+        io->speed_last_done = done;
+    }
+    bool at_end = total == 0 || done >= total;
+    if (!at_end && now - io->last_progress_ms < 100) return;
+    io->last_progress_ms = now;
+    const char *base = zm_short_name(filename);
+    if (!base[0]) base = "file";
+    int pct = total ? (int)((done * 100ULL) / total) : 100;
+    if (pct > 100) pct = 100;
+    char spd[32];
+    zm_format_speed(spd, sizeof spd, io->speed_bps);
+    char message[256];
+    _snprintf(message, sizeof message, "ZMODEM %s %s  %d%%  %s", sending ? "上传" : "下载", base, pct, spd);
+    message[sizeof message - 1] = 0;
+    post_zmodem_event(io->s, PLEX_ZMODEM_EV_PROGRESS, sending ? 1 : 0, message, base, done, total,
+                      (uint64_t)io->speed_bps);
+}
+
+static void zm_post_done(Session *s, Zmodem *z) {
+    bool ok = zmodem_succeeded(z);
+    const char *msg = zmodem_message(z);
+    if (!msg || !msg[0]) msg = ok ? "ZMODEM 传输完成" : "ZMODEM 传输失败";
+    post_zmodem_event(s, PLEX_ZMODEM_EV_DONE, ok ? 1 : 0, msg, NULL, 0, 0, 0);
+}
+
+static void zm_reset_scan(Session *s) {
+    s->zm_scan_state = 0;
+    s->zm_scan_len = 0;
+}
+
+static void zm_notify_done_once(Session *s) {
+    if (!s->zm || s->zm_done_posted) return;
+    s->zm_done_posted = true;
+    zm_post_done(s, s->zm);
+}
+
+static void zm_finish_and_notify(Session *s) {
+    if (!s->zm) return;
+    zm_notify_done_once(s);
+    Zmodem *z = s->zm;
+    s->zm = NULL;
+    s->zm_done_posted = false;
+    s->zm_drain_last_ms = 0;
+    s->zm_fin_oo_since = 0;
+    zmodem_destroy(z);
+}
+
+/* Called after the receiver/sender reports finished. A failed receiver keeps
+   draining the remaining peer ZMODEM bytes instead of releasing them to the
+   terminal; the DONE event is still posted immediately. */
+static bool zm_settle_finished(Session *s) {
+    if (!s->zm || !zmodem_finished(s->zm)) return false;
+    if (zmodem_draining(s->zm)) {
+        zm_notify_done_once(s);
+        s->zm_drain_last_ms = now_ms();
+        return false;
+    }
+    zm_finish_and_notify(s);
+    return true;
+}
+
+/* A receiver that replied ZFIN waits for the peer's final "OO". lrzsz `sz`
+   flushes "OO" and immediately tcflush()es on a pty, occasionally dropping
+   it; do not leave the transfer pending forever if it never arrives. */
+static void zm_check_fin_timeout(Session *s) {
+    if (!s->zm) {
+        s->zm_fin_oo_since = 0;
+        return;
+    }
+    if (!zmodem_waiting_fin_oo(s->zm)) {
+        s->zm_fin_oo_since = 0;
+        return;
+    }
+    uint64_t now = now_ms();
+    if (!s->zm_fin_oo_since) {
+        s->zm_fin_oo_since = now;
+    } else if (now - s->zm_fin_oo_since >= 500) {
+        zmodem_finish_fin_oo(s->zm);
+        zm_settle_finished(s);
+    }
+}
+
+static void ssh_emit_term(Session *s, const char *data, size_t len, StrBuf *tmp, OutBuf *out) {
+    if (!len) return;
+    logger_feed(s->logger, data, len);
+    term_feed(s->term, data, len);
+    char title[512];
+    if (term_take_title(s->term, title, sizeof title)) post_event(s, SEV_TITLE, 0, 0, title);
+    if (term_take_bell(s->term)) post_event(s, SEV_BELL, 0, 0, NULL);
+    term_drain_output(s->term, tmp);
+    if (tmp->len) {
+        ob_append(out, tmp->data, tmp->len);
+        sb_clear(tmp);
+    }
+    mark_dirty(s);
+}
+
+static void zm_send_cancel_now(Session *s, OutBuf *out) {
+    unsigned char cancel[ZMODEM_CANCEL_LEN];
+    zmodem_cancel_bytes(cancel);
+    ob_append(out, (const char *)cancel, sizeof cancel);
+    s->zm_suppress_until = now_ms() + 1500;
+}
+
+static void zm_start_transfer(Session *s, int kind, const unsigned char *frame, size_t frame_len, StrBuf *tmp,
+                              OutBuf *out, ZmodemIo *io) {
+    /* kind: 0 = ZRQINIT (peer sends files to us), 1 = ZRINIT (peer wants our files). */
+    zm_reset_scan(s);
+    if (s->cfg && !s->cfg->zmodem_enabled) {
+        ssh_emit_term(s, (const char *)frame, frame_len, tmp, out);
+        return;
+    }
+    if (now_ms() < s->zm_suppress_until) return;
+    s->zm_dir[0] = 0;
+    char answer[8192];
+    answer[0] = 0;
+    bool ok = false;
+    if (kind == 0) {
+        char defdir[512];
+        if (s->cfg) config_effective_zmodem_dir(s->cfg, defdir, sizeof defdir);
+        else config_default_zmodem_dir(defdir, sizeof defdir);
+        wchar_t *wdef = utf8_to_wide(defdir);
+        if (wdef) {
+            win_ensure_dir(wdef);
+            free(wdef);
+        }
+        char text[1024];
+        _snprintf(text, sizeof text, "远端正在发送文件，请选择保存目录（取消将拒绝传输）：\n%s", defdir);
+        text[sizeof text - 1] = 0;
+        ok = prompt_request(s, PROMPT_ZMODEM_DIR, "ZMODEM 下载", text, defdir, false, answer, sizeof answer, NULL);
+        if (ok) {
+            if (!answer[0]) str_copy(answer, sizeof answer, defdir);
+            wchar_t *wdir = utf8_to_wide(answer);
+            if (wdir) {
+                win_ensure_dir(wdir);
+                free(wdir);
+            }
+        }
+    } else {
+        char updef[512] = "";
+        if (s->cfg) config_effective_zmodem_upload_dir(s->cfg, updef, sizeof updef);
+        ok = prompt_request(s, PROMPT_ZMODEM_FILES, "ZMODEM 上传",
+                            "远端正在等待接收文件，请选择要上传的本地文件（可多选）：", updef, false, answer,
+                            sizeof answer, NULL);
+    }
+    if (is_cancelled(s)) return;
+    if (!ok) {
+        zm_send_cancel_now(s, out);
+        post_zmodem_event(s, PLEX_ZMODEM_EV_DONE, 0, "已取消 ZMODEM 传输", NULL, 0, 0, 0);
+        return;
+    }
+    ZmodemCallbacks cb;
+    memset(&cb, 0, sizeof cb);
+    cb.ctx = io;
+    cb.emit = zm_cb_emit;
+    cb.progress = zm_cb_progress;
+    io->last_progress_ms = 0;
+    io->speed_last_ms = 0;
+    io->speed_last_done = 0;
+    io->speed_bps = 0.0;
+    if (kind == 0) {
+        str_copy(s->zm_dir, sizeof s->zm_dir, answer);
+        s->zm = zmodem_receiver_create(&cb, answer);
+        s->zm_done_posted = false;
+        s->zm_drain_last_ms = 0;
+        s->zm_fin_oo_since = 0;
+        post_zmodem_event(s, PLEX_ZMODEM_EV_START, 0, "ZMODEM 下载中...", NULL, 0, 0, 0);
+    } else {
+        char *paths[256];
+        int count = 0;
+        char *p = answer;
+        while (*p && count < 256) {
+            char *nl = strchr(p, '\n');
+            if (nl) *nl = 0;
+            if (*p) paths[count++] = p;
+            if (!nl) break;
+            p = nl + 1;
+        }
+        if (count == 0) {
+            zm_send_cancel_now(s, out);
+            post_zmodem_event(s, PLEX_ZMODEM_EV_DONE, 0, "未选择文件，已取消 ZMODEM 传输", NULL, 0, 0, 0);
+            return;
+        }
+        s->zm = zmodem_sender_create(&cb, (const char *const *)paths, count);
+        s->zm_done_posted = false;
+        s->zm_drain_last_ms = 0;
+        s->zm_fin_oo_since = 0;
+        post_zmodem_event(s, PLEX_ZMODEM_EV_START, 1, "ZMODEM 上传中...", NULL, 0, 0, 0);
+    }
+    if (!s->zm) {
+        post_zmodem_event(s, PLEX_ZMODEM_EV_DONE, 0, "无法启动 ZMODEM 传输", NULL, 0, 0, 0);
+        return;
+    }
+    zmodem_feed(s->zm, frame, frame_len);
+    zm_settle_finished(s);
+}
+
+static void zm_process_stream(Session *s, const unsigned char *data, size_t len, StrBuf *tmp, OutBuf *out,
+                              ZmodemIo *io) {
+    size_t i = 0;
+    while (i < len) {
+        if (s->zm) {
+            size_t used = zmodem_feed(s->zm, data + i, len - i);
+            i += used;
+            if (zmodem_draining(s->zm)) s->zm_drain_last_ms = now_ms();
+            if (zm_settle_finished(s)) continue; /* leftover belongs to the terminal stream */
+            if (zmodem_role(s->zm) == 1) {
+                while (out->len - out->off < 131072 && zmodem_pump(s->zm)) {}
+                zm_settle_finished(s);
+            }
+            if (i < len && used == 0) break; /* defensive: never spin */
+            continue;
+        }
+        if (!s->zm_scanning) {
+            ssh_emit_term(s, (const char *)(data + i), len - i, tmp, out);
+            return;
+        }
+        unsigned char b = data[i];
+        bool reprocess = false;
+        switch (s->zm_scan_state) {
+            case 0:
+                if (b == '*') {
+                    s->zm_scan_buf[0] = b;
+                    s->zm_scan_len = 1;
+                    s->zm_scan_state = 1;
+                    i++;
+                } else {
+                    ssh_emit_term(s, (const char *)(data + i), 1, tmp, out);
+                    i++;
+                }
+                break;
+            case 1: /* one or more '*' */
+                if (b == '*') {
+                    if (s->zm_scan_len < sizeof s->zm_scan_buf) s->zm_scan_buf[s->zm_scan_len++] = b;
+                    i++;
+                } else if (b == 0x18) {
+                    if (s->zm_scan_len < sizeof s->zm_scan_buf) s->zm_scan_buf[s->zm_scan_len++] = b;
+                    s->zm_scan_state = 2;
+                    i++;
+                } else {
+                    reprocess = true;
+                }
+                break;
+            case 2: /* after ZDLE */
+                if (b == 'B') {
+                    if (s->zm_scan_len < sizeof s->zm_scan_buf) s->zm_scan_buf[s->zm_scan_len++] = b;
+                    s->zm_scan_state = 3;
+                    i++;
+                } else {
+                    reprocess = true;
+                }
+                break;
+            case 3: /* after 'B' */
+                if (b == '0') {
+                    if (s->zm_scan_len < sizeof s->zm_scan_buf) s->zm_scan_buf[s->zm_scan_len++] = b;
+                    s->zm_scan_state = 4;
+                    i++;
+                } else {
+                    reprocess = true;
+                }
+                break;
+            case 4: /* after "B0": expect '0' (ZRQINIT) or '1' (ZRINIT) */
+                if (b == '0' || b == '1') {
+                    if (s->zm_scan_len < sizeof s->zm_scan_buf) s->zm_scan_buf[s->zm_scan_len++] = b;
+                    int kind = (b == '1') ? 1 : 0;
+                    unsigned char frame[sizeof s->zm_scan_buf];
+                    size_t frame_len = s->zm_scan_len;
+                    memcpy(frame, s->zm_scan_buf, frame_len);
+                    zm_reset_scan(s);
+                    zm_start_transfer(s, kind, frame, frame_len, tmp, out, io);
+                    i++;
+                    continue;
+                }
+                reprocess = true;
+                break;
+            default:
+                zm_reset_scan(s);
+                break;
+        }
+        if (reprocess) {
+            if (s->zm_scan_len) {
+                ssh_emit_term(s, (const char *)s->zm_scan_buf, s->zm_scan_len, tmp, out);
+                s->zm_scan_len = 0;
+            }
+            s->zm_scan_state = 0;
+            if (b == '*') {
+                s->zm_scan_buf[0] = b;
+                s->zm_scan_len = 1;
+                s->zm_scan_state = 1;
+            } else {
+                ssh_emit_term(s, (const char *)(data + i), 1, tmp, out);
+            }
+            i++;
+        }
+    }
 }
 
 static unsigned __stdcall worker_main(void *arg) {
@@ -1150,6 +1584,17 @@ static unsigned __stdcall worker_main(void *arg) {
 
     start_auto_log(s);
 
+    ZmodemIo zio;
+    zio.s = s;
+    zio.out = &out;
+    zio.last_progress_ms = 0;
+    zio.speed_last_ms = 0;
+    zio.speed_last_done = 0;
+    zio.speed_bps = 0.0;
+    s->zm_scanning = true;
+    zm_reset_scan(s);
+    s->zm_suppress_until = 0;
+
     uint64_t last_keepalive = now_ms();
     while (!is_cancelled(s)) {
         bool progress = false;
@@ -1159,19 +1604,8 @@ static unsigned __stdcall worker_main(void *arg) {
             ssize_t n = libssh2_channel_read(channel, rbuf, sizeof rbuf);
             if (n > 0) {
                 progress = true;
-                logger_feed(s->logger, rbuf, (size_t)n);
-                term_feed(s->term, rbuf, (size_t)n);
-                char title[512];
-                if (term_take_title(s->term, title, sizeof title)) {
-                    post_event(s, SEV_TITLE, 0, 0, title);
-                }
-                if (term_take_bell(s->term)) post_event(s, SEV_BELL, 0, 0, NULL);
-                term_drain_output(s->term, &tmp);
-                if (tmp.len) {
-                    ob_append(&out, tmp.data, tmp.len);
-                    sb_clear(&tmp);
-                }
-                mark_dirty(s);
+                zm_process_stream(s, (const unsigned char *)rbuf, (size_t)n, &tmp, &out, &zio);
+                if (out.len - out.off > 131072) break;
                 if ((size_t)n < sizeof rbuf) continue;
             } else if (n == LIBSSH2_ERROR_EAGAIN) {
                 break;
@@ -1194,6 +1628,20 @@ static unsigned __stdcall worker_main(void *arg) {
                 goto loop_done;
             }
         }
+
+        /* 1b. Drive outgoing ZMODEM data. */
+        if (s->zm && zmodem_role(s->zm) == 1) {
+            while (out.len - out.off < 131072 && zmodem_pump(s->zm)) progress = true;
+            zm_settle_finished(s);
+        }
+
+        /* 1c. Stop discarding if remote stopped sending mid-drain. */
+        if (s->zm && zmodem_draining(s->zm) && s->zm_drain_last_ms &&
+            now_ms() - s->zm_drain_last_ms >= 2000) {
+            zmodem_stop_drain(s->zm);
+            zm_settle_finished(s);
+        }
+        zm_check_fin_timeout(s);
 
         /* 2. Queue resize requests. */
         bool rp = false;
@@ -1221,14 +1669,25 @@ static unsigned __stdcall worker_main(void *arg) {
             }
         }
 
-        /* 3. Send queued input. */
+        /* 3. Send queued input (suppressed while ZMODEM is active). */
+        bool zm_abort_req = false;
         EnterCriticalSection(&s->cs);
         if (s->input_len) {
-            ob_append(&out, s->input, s->input_len);
-            s->input_len = 0;
-            progress = true;
+            if (s->zm) {
+                if (memchr(s->input, 0x03, s->input_len)) zm_abort_req = true;
+                s->input_len = 0;
+            } else {
+                ob_append(&out, s->input, s->input_len);
+                s->input_len = 0;
+                progress = true;
+            }
         }
         LeaveCriticalSection(&s->cs);
+        if (zm_abort_req && s->zm && !zmodem_finished(s->zm)) {
+            zmodem_abort(s->zm, "已取消 ZMODEM 传输");
+            zm_settle_finished(s);
+            progress = true;
+        }
         while (out.off < out.len) {
             ssize_t wn = libssh2_channel_write(channel, out.data + out.off, out.len - out.off);
             if (wn > 0) {
@@ -1265,7 +1724,7 @@ static unsigned __stdcall worker_main(void *arg) {
             }
         }
 
-        bool pending_out = out.off < out.len || rp;
+        bool pending_out = out.off < out.len || rp || (s->zm && zmodem_role(s->zm) == 1);
         (void)progress;
         WaitForSingleObject(s->wake_event, pending_out ? 2 : 12);
     }
@@ -1282,6 +1741,19 @@ loop_done:
 cleanup:
     InterlockedExchange(&s->connected, 0);
     if (end_text[0] == 0) str_copy(end_text, sizeof end_text, "已断开连接");
+    if (s->zm) {
+        if (zmodem_waiting_fin_oo(s->zm)) zmodem_finish_fin_oo(s->zm);
+        if (!zmodem_finished(s->zm)) zmodem_abort(s->zm, "连接已关闭，ZMODEM 传输已中止");
+        Zmodem *z = s->zm;
+        s->zm = NULL;
+        if (!s->zm_done_posted) {
+            post_zmodem_event(s, PLEX_ZMODEM_EV_DONE, zmodem_succeeded(z) ? 1 : 0, zmodem_message(z), NULL, 0, 0, 0);
+        }
+        s->zm_done_posted = false;
+        s->zm_drain_last_ms = 0;
+        s->zm_fin_oo_since = 0;
+        zmodem_destroy(z);
+    }
     logger_stop(s->logger);
     free(out.data);
     sb_free(&tmp);
