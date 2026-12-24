@@ -34,17 +34,15 @@ BEGIN
     GROUPBOX        "常规", -1, 0, 14, 202, 112
     LTEXT           "名称(N):", -1, 8, 29, 52, 9
     EDITTEXT        IDC_NAME, 64, 26, 130, 12, ES_AUTOHSCROLL
-    LTEXT           "文件夹(F):", -1, 8, 42, 52, 9
-    EDITTEXT        IDC_FOLDER, 64, 39, 130, 12, ES_AUTOHSCROLL
-    LTEXT           "协议(P):", -1, 8, 55, 52, 9
-    COMBOBOX        IDC_PROTO, 64, 52, 130, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "主机(H):", -1, 8, 68, 52, 9
-    EDITTEXT        IDC_HOST, 64, 65, 130, 12, ES_AUTOHSCROLL
-    LTEXT           "端口号(O):", -1, 8, 81, 52, 9
-    EDITTEXT        IDC_PORT, 64, 78, 52, 12, ES_AUTOHSCROLL | ES_NUMBER
-    CONTROL         "", IDC_PORT_SPIN, "msctls_updown32", UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 117, 78, 9, 12
-    LTEXT           "说明(D):", -1, 8, 95, 52, 9
-    EDITTEXT        IDC_DESC, 64, 92, 130, 28, ES_MULTILINE | ES_AUTOVSCROLL
+    LTEXT           "协议(P):", -1, 8, 42, 52, 9
+    COMBOBOX        IDC_PROTO, 64, 39, 130, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "主机(H):", -1, 8, 55, 52, 9
+    EDITTEXT        IDC_HOST, 64, 52, 130, 12, ES_AUTOHSCROLL
+    LTEXT           "端口号(O):", -1, 8, 68, 52, 9
+    EDITTEXT        IDC_PORT, 64, 65, 52, 12, ES_AUTOHSCROLL | ES_NUMBER
+    CONTROL         "", IDC_PORT_SPIN, "msctls_updown32", UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 117, 65, 9, 12
+    LTEXT           "说明(D):", -1, 8, 82, 52, 9
+    EDITTEXT        IDC_DESC, 64, 79, 130, 40, ES_MULTILINE | ES_AUTOVSCROLL
 END
 
 IDD_PAGE_AUTH DIALOGEX 0, 0, 202, 130

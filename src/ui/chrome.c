@@ -128,7 +128,6 @@ typedef struct {
 
 static const ToolbarItem g_tb_items[] = {
     {IDM_FILE_NEW_SESSION, L"新建", L"新建会话 (Alt+N)", false},
-    {IDM_FILE_QUICK_CONNECT, L"快速连接", L"快速连接 (Alt+Q)", false},
     {IDM_VIEW_PANEL, L"会话管理器", L"会话管理器 (Alt+O)", true},
     {IDM_VIEW_SPLIT_H, L"左右分屏", L"左右分屏 (Alt+H)", true},
     {IDM_VIEW_SPLIT_V, L"上下分屏", L"上下分屏 (Alt+V)", false},
@@ -141,7 +140,9 @@ static const ToolbarItem g_tb_items[] = {
 
 static RECT g_tb_rc[TB_COUNT];
 static RECT g_tb_tip_rc[TB_COUNT];
+static RECT g_tb_arrow_rc;
 static int g_tb_hover = -1;
+static bool g_tb_arrow_hover = false;
 static bool g_tb_tracking = false;
 static HWND g_tb_tip = NULL;
 static int g_tb_tip_count = 0;
@@ -176,6 +177,8 @@ static void toolbar_calc(HWND hwnd) {
     select_ui_font(dc, false, &old);
     int x = 4;
     int isz = toolbar_icon_size();
+    int arrow_w = MulDiv(14, g_app.dpi, 96);
+    SetRectEmpty(&g_tb_arrow_rc);
     for (int i = 0; i < TB_COUNT; i++) {
         if (g_tb_items[i].sep_before) x += 8;
         SIZE sz;
@@ -186,6 +189,13 @@ static void toolbar_calc(HWND hwnd) {
         g_tb_rc[i].right = x + w;
         g_tb_rc[i].bottom = chrome_toolbar_height() - 2;
         x += w;
+        if (g_tb_items[i].id == IDM_VIEW_PANEL) {
+            g_tb_arrow_rc.left = x;
+            g_tb_arrow_rc.top = 2;
+            g_tb_arrow_rc.right = x + arrow_w;
+            g_tb_arrow_rc.bottom = g_tb_rc[i].bottom;
+            x += arrow_w;
+        }
     }
     SelectObject(dc, old);
     ReleaseDC(hwnd, dc);
@@ -418,6 +428,127 @@ static void draw_tool_icon_scaled(HDC dc, int id, int x, int y, int size, bool d
     free(dst);
 }
 
+typedef struct {
+    char (*items)[128];
+    int count;
+    int cap;
+} ToolbarFolders;
+
+static void toolbar_add_folder(ToolbarFolders *fl, const char *folder) {
+    if (!folder || !folder[0]) return;
+    for (int i = 0; i < fl->count; i++) {
+        if (str_ieq(fl->items[i], folder)) return;
+    }
+    if (fl->count >= fl->cap) return;
+    str_copy(fl->items[fl->count], 128, folder);
+    fl->count++;
+    const char *slash = strrchr(folder, '/');
+    if (slash && slash != folder) {
+        char parent[128];
+        size_t n = (size_t)(slash - folder);
+        if (n >= sizeof parent) n = sizeof parent - 1;
+        memcpy(parent, folder, n);
+        parent[n] = 0;
+        toolbar_add_folder(fl, parent);
+    }
+}
+
+static bool toolbar_folder_child(const char *f, const char *parent, const char **leaf) {
+    if (!parent[0]) {
+        if (strchr(f, '/')) return false;
+        if (leaf) *leaf = f;
+        return true;
+    }
+    size_t n = strlen(parent);
+    if (_strnicmp(f, parent, n) != 0) return false;
+    if (f[n] != '/') return false;
+    const char *rest = f + n + 1;
+    if (!rest[0] || strchr(rest, '/')) return false;
+    if (leaf) *leaf = rest;
+    return true;
+}
+
+static int toolbar_menu_populate(HMENU m, ToolbarFolders *fl, const char *folder) {
+    int child_count = 0, sess_count = 0;
+    for (int i = 0; i < fl->count; i++) {
+        if (toolbar_folder_child(fl->items[i], folder, NULL)) child_count++;
+    }
+    for (int i = 0; i < g_app.cfg->profile_count; i++) {
+        if (str_ieq(g_app.cfg->profiles[i].folder, folder)) sess_count++;
+    }
+    for (int i = 0; i < fl->count; i++) {
+        const char *leaf = NULL;
+        if (!toolbar_folder_child(fl->items[i], folder, &leaf)) continue;
+        HMENU sub = CreatePopupMenu();
+        if (!sub) continue;
+        toolbar_menu_populate(sub, fl, fl->items[i]);
+        wchar_t *wl = utf8_to_wide(leaf);
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, wl);
+        free(wl);
+    }
+    if (child_count > 0 && sess_count > 0) AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    for (int i = 0; i < g_app.cfg->profile_count; i++) {
+        if (!str_ieq(g_app.cfg->profiles[i].folder, folder)) continue;
+        const char *nm = g_app.cfg->profiles[i].name[0] ? g_app.cfg->profiles[i].name : "（未命名）";
+        wchar_t *wn = utf8_to_wide(nm);
+        AppendMenuW(m, MF_STRING, (UINT_PTR)(100 + i), wn);
+        free(wn);
+    }
+    if (child_count == 0 && sess_count == 0 && folder[0]) {
+        AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"（空）");
+    }
+    return child_count + sess_count;
+}
+
+static void toolbar_open_session_menu(HWND hwnd) {
+    if (!g_app.cfg) return;
+    HMENU m = CreatePopupMenu();
+    if (!m) return;
+    AppendMenuW(m, MF_STRING, 1, L"打开(&O)...\tAlt+O");
+    AppendMenuW(m, MF_STRING, 2, L"本地Shell(&L)");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    ToolbarFolders fl;
+    memset(&fl, 0, sizeof fl);
+    fl.cap = PLEX_MAX_PROFILES;
+    fl.items = xcalloc((size_t)fl.cap, 128);
+    if (fl.items) {
+        for (int i = 0; i < g_app.cfg->session_folder_count; i++) {
+            toolbar_add_folder(&fl, g_app.cfg->session_folders[i]);
+        }
+        for (int i = 0; i < g_app.cfg->profile_count; i++) {
+            toolbar_add_folder(&fl, g_app.cfg->profiles[i].folder);
+        }
+        toolbar_menu_populate(m, &fl, "");
+        free(fl.items);
+    }
+    if (g_app.cfg->profile_count == 0) {
+        AppendMenuW(m, MF_STRING | MF_GRAYED, 0, L"（无会话）");
+    }
+    RECT ar = g_tb_arrow_rc;
+    POINT pt = {ar.left, ar.bottom};
+    ClientToScreen(hwnd, &pt);
+    SetForegroundWindow(g_app.main);
+    int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0,
+                                  g_app.main, NULL);
+    DestroyMenu(m);
+    PostMessageW(g_app.main, WM_NULL, 0, 0);
+    if (cmd == 1) {
+        if (!g_app.show_panel) {
+            g_app.show_panel = true;
+            App_Layout();
+            App_UpdateMenuChecks();
+            App_RefreshChrome();
+        }
+    } else if (cmd == 2) {
+        PostMessageW(g_app.main, WM_COMMAND, (WPARAM)IDM_TAB_NEW, 0);
+    } else if (cmd >= 100) {
+        int idx = cmd - 100;
+        if (idx >= 0 && idx < g_app.cfg->profile_count) {
+            App_ConnectInActivePaneOrNewTab(&g_app.cfg->profiles[idx], true);
+        }
+    }
+}
+
 static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CREATE:
@@ -490,6 +621,34 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                                !en ? CLR_TEXT_DIS : (log_active ? RGB(25, 110, 55) : CLR_TEXT),
                                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS, false);
             }
+            if (!IsRectEmpty(&g_tb_arrow_rc)) {
+                RECT ar = g_tb_arrow_rc;
+                int aw = ar.right - ar.left;
+                int ah = ar.bottom - ar.top;
+                if (g_tb_arrow_hover) {
+                    fill_col(dc, ar.left, ar.top, aw, ah, CLR_HOVER_BG);
+                    frame_col(dc, ar.left, ar.top, aw, ah, CLR_HOVER_BORDER, 1);
+                } else if (g_app.show_panel) {
+                    fill_col(dc, ar.left, ar.top, aw, ah, RGB(226, 236, 248));
+                    frame_col(dc, ar.left, ar.top, aw, ah, RGB(180, 200, 225), 1);
+                }
+                int cx = (ar.left + ar.right) / 2;
+                int cy = (ar.top + ar.bottom) / 2;
+                int hw = MulDiv(4, g_app.dpi, 96);
+                if (hw < 3) hw = 3;
+                int hh = MulDiv(2, g_app.dpi, 96);
+                if (hh < 2) hh = 2;
+                POINT tri[3] = {{cx - hw, cy - hh}, {cx + hw, cy - hh}, {cx, cy + hh}};
+                HBRUSH tb = CreateSolidBrush(RGB(60, 60, 60));
+                HPEN tp = CreatePen(PS_SOLID, 1, RGB(60, 60, 60));
+                HGDIOBJ ob = SelectObject(dc, tb);
+                HGDIOBJ op = SelectObject(dc, tp);
+                Polygon(dc, tri, 3);
+                SelectObject(dc, op);
+                SelectObject(dc, ob);
+                DeleteObject(tp);
+                DeleteObject(tb);
+            }
             end_buffer(hwnd, &ps, dc, bmp, old, w, h);
             return 0;
         }
@@ -507,8 +666,10 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                     break;
                 }
             }
-            if (hit != g_tb_hover) {
+            bool arrow_hit = !IsRectEmpty(&g_tb_arrow_rc) && PtInRect(&g_tb_arrow_rc, pt);
+            if (hit != g_tb_hover || arrow_hit != g_tb_arrow_hover) {
                 g_tb_hover = hit;
+                g_tb_arrow_hover = arrow_hit;
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
@@ -516,10 +677,15 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
         case WM_MOUSELEAVE:
             g_tb_tracking = false;
             g_tb_hover = -1;
+            g_tb_arrow_hover = false;
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         case WM_LBUTTONDOWN: {
             POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            if (!IsRectEmpty(&g_tb_arrow_rc) && PtInRect(&g_tb_arrow_rc, pt)) {
+                toolbar_open_session_menu(hwnd);
+                return 0;
+            }
             for (int i = 0; i < TB_COUNT; i++) {
                 if (PtInRect(&g_tb_rc[i], pt)) {
                     if (toolbar_enabled(g_tb_items[i].id)) {

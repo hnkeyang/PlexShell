@@ -201,19 +201,12 @@ static void session_set_checked(HWND dlg, int id, bool on) {
     if (h) SendMessageW(h, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0);
 }
 
-static void session_choose_default_name(char *out, size_t cap) {
+static void session_choose_default_name(char *out, size_t cap, const char *folder) {
     for (int n = 1; n < 10000; n++) {
         char cand[128];
         if (n == 1) snprintf(cand, sizeof cand, "新建会话");
         else snprintf(cand, sizeof cand, "新建会话 %d", n);
-        bool exists = false;
-        for (int i = 0; i < g_app.cfg->profile_count; i++) {
-            if (str_ieq(g_app.cfg->profiles[i].name, cand)) {
-                exists = true;
-                break;
-            }
-        }
-        if (!exists) {
+        if (config_find_profile_by_name_in_folder(g_app.cfg, cand, folder ? folder : "") < 0) {
             str_copy(out, cap, cand);
             return;
         }
@@ -319,11 +312,10 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             d->cur_page = -1;
 
             if (d->index < 0 && !d->p.name[0]) {
-                session_choose_default_name(d->p.name, sizeof d->p.name);
+                session_choose_default_name(d->p.name, sizeof d->p.name, d->prefill_folder);
             }
 
             session_set_text(dlg, IDC_NAME, d->p.name);
-            session_set_text(dlg, IDC_FOLDER, d->index < 0 && d->prefill_folder[0] ? d->prefill_folder : d->p.folder);
             session_set_text(dlg, IDC_HOST, d->p.host);
             char num[16];
             snprintf(num, sizeof num, "%d", d->p.port > 0 ? d->p.port : 22);
@@ -354,7 +346,7 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(auth, CB_SETCURSEL, (WPARAM)am, 0);
 
             session_set_text(dlg, IDC_PASSWORD, d->password);
-            session_set_checked(dlg, IDC_REMEMBER, d->p.remember_password);
+            session_set_checked(dlg, IDC_REMEMBER, d->index < 0 ? true : d->p.remember_password);
             session_set_text(dlg, IDC_KEYFILE, d->p.key_path);
             session_set_text(dlg, IDC_PASSPHRASE, d->passphrase);
             session_set_checked(dlg, IDC_REMEMBER_PASS, d->p.remember_passphrase);
@@ -444,15 +436,17 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             if (id == IDOK) {
                 Profile np = d->p;
                 session_get_text(dlg, IDC_NAME, np.name, sizeof np.name);
-                session_get_text(dlg, IDC_FOLDER, np.folder, sizeof np.folder);
                 session_get_text(dlg, IDC_HOST, np.host, sizeof np.host);
                 session_get_text(dlg, IDC_DESC, np.description, sizeof np.description);
                 session_get_text(dlg, IDC_USER, np.username, sizeof np.username);
                 trim_inplace(np.name);
-                trim_inplace(np.folder);
                 trim_inplace(np.host);
                 trim_inplace(np.description);
                 trim_inplace(np.username);
+                if (d->index < 0) {
+                    str_copy(np.folder, sizeof np.folder, d->prefill_folder);
+                    trim_inplace(np.folder);
+                }
                 xsh_normalize_folder(np.folder, sizeof np.folder);
                 BOOL ok = FALSE;
                 unsigned port = GetDlgItemInt(d->pages[SESSION_PAGE_CONN], IDC_PORT, &ok, FALSE);
