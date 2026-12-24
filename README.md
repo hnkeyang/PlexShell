@@ -11,6 +11,20 @@
 
 完整设计说明见 [`docs/design.md`](docs/design.md)。
 
+## 界面截图
+
+主界面（左本地 Shell、右侧上下分屏，右下分组含两个标签，底部为快速命令栏与状态栏）：
+
+![主界面](docs/screenshots/main.png)
+
+会话管理器：
+
+![会话管理器](docs/screenshots/sessions.png)
+
+选项（常规页）：
+
+![选项](docs/screenshots/options.png)
+
 ## 功能特性
 
 - **连接管理**
