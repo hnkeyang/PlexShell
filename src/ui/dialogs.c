@@ -227,6 +227,39 @@ static void session_update_auth_controls(HWND dlg, int method) {
     EnableWindow(session_ctl(dlg, IDC_REMEMBER_PASS), key);
 }
 
+static int serial_enum_available(wchar_t ports[][32], int max) {
+    int n = 0;
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DEVICEMAP\\SERIALCOMM", 0, KEY_READ, &key) != ERROR_SUCCESS) {
+        return 0;
+    }
+    for (DWORD i = 0; i < 128 && n < max; i++) {
+        wchar_t vname[64];
+        DWORD vnlen = 64;
+        wchar_t data[32];
+        DWORD dlen = sizeof data;
+        DWORD type = 0;
+        LONG r = RegEnumValueW(key, i, vname, &vnlen, NULL, &type, (LPBYTE)data, &dlen);
+        if (r == ERROR_NO_MORE_ITEMS) break;
+        if (r != ERROR_SUCCESS || type != REG_SZ || dlen < sizeof(wchar_t)) continue;
+        data[31] = 0;
+        bool dup = false;
+        for (int k = 0; k < n; k++) {
+            if (_wcsicmp(ports[k], data) == 0) {
+                dup = true;
+                break;
+            }
+        }
+        if (!dup) {
+            wcsncpy(ports[n], data, 31);
+            ports[n][31] = 0;
+            n++;
+        }
+    }
+    RegCloseKey(key);
+    return n;
+}
+
 static void session_update_proto_controls(HWND dlg) {
     int sel = (int)SendMessageW(session_ctl(dlg, IDC_PROTO), CB_GETCURSEL, 0, 0);
     BOOL ser = sel == 2;
@@ -364,14 +397,13 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
 
             {
                 HWND cbPort = session_ctl(dlg, IDC_SERIAL_PORT);
-                for (int i = 1; i <= 32; i++) {
-                    wchar_t pbuf[16];
-                    _snwprintf(pbuf, 16, L"COM%d", i);
-                    pbuf[15] = 0;
-                    SendMessageW(cbPort, CB_ADDSTRING, 0, (LPARAM)pbuf);
+                wchar_t avail[64][32];
+                int navail = serial_enum_available(avail, 64);
+                for (int i = 0; i < navail; i++) {
+                    SendMessageW(cbPort, CB_ADDSTRING, 0, (LPARAM)avail[i]);
                 }
                 wchar_t wport[128];
-                utf8_to_wide_buf(d->p.serial_port[0] ? d->p.serial_port : "COM1", wport, 128);
+                utf8_to_wide_buf(d->p.serial_port[0] ? d->p.serial_port : (navail > 0 ? "" : "COM1"), wport, 128);
                 SetWindowTextW(cbPort, wport);
 
                 HWND cbBaud = session_ctl(dlg, IDC_SERIAL_BAUD);
