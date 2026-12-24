@@ -575,7 +575,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 ### 9.8 标签页
 
 - 标题来源：连接时默认取 `profile.name`；远端通过 OSC 0/2 设置标题后由 `App_SetPaneTitle` 记录在窗格的 `remote_title`，但标签页始终优先使用会话名（仅在窗格没有关联档案时才使用远端标题）；一个标签内有多个窗格时，标签标题跟随当前活动窗格。标签栏绘制时统一格式化为 `"%d %ls"`（序号 + 标题）。
-- 状态圆点：标签栏在每个标签编号左侧绘制一个直径 9px（按 DPI 缩放）的圆点，颜色取自该标签活动窗格（`tab->active`）的会话状态（`tab_status_color`）：已连接 `SS_CONNECTED` 为绿色、`SS_CONNECTING`/`SS_HANDSHAKING` 为橙色、`SS_HOSTKEY`/`SS_AUTHENTICATING`/`SS_OPENING` 为蓝色、无会话/`SS_DISCONNECTED`/`SS_FAILED` 等其他状态为红色。标签宽度计算会为圆点额外预留约 14px（最小/最大宽度同步加宽）。`SEV_STATE` 触发的 `App_RefreshChrome` 会重绘标签栏，圆点随连接状态实时更新。
+- 状态圆点：标签栏在每个标签编号左侧绘制一个直径 9px（按 DPI 缩放）的圆点，颜色取自该标签活动窗格（`tab->active`）的会话状态（`tab_status_color`）：已连接 `SS_CONNECTED` 为绿色、`SS_CONNECTING`/`SS_HANDSHAKING` 为橙色、`SS_HOSTKEY`/`SS_AUTHENTICATING`/`SS_OPENING` 为蓝色、无会话/`SS_DISCONNECTED`/`SS_FAILED` 等其他状态为红色。标签宽度计算会为圆点额外预留约 14px（最小/最大宽度同步加宽），宽度公式为 `文字宽度 + 30 + 圆点预留`（最小 `58 + 圆点预留`，最大 `210 + 圆点预留`），文字右侧留白约 2px，关闭按钮宽 16px、距右边缘和文字各 2px。`SEV_STATE` 触发的 `App_RefreshChrome` 会重绘标签栏，圆点随连接状态实时更新。
 - 未读输出提示：`Tab.unread_output` 记录非当前标签是否收到过远端输出。`pane_handle_event` 处理 `SEV_TERM` 时若所属标签不是 `App_ActiveTab()` 则置位并刷新标签栏；标签栏对非活动且 `unread_output` 为真的标签绘制略大的蓝底白色叹号徽标（`draw_tab_notify_badge`，直径 11px 按 DPI 缩放）替代状态圆点。切换到该标签（`App_SetActiveTab` / `App_OnPaneFocused`）时清除标记，徽标恢复为连接状态圆点。
 - 关闭：标签栏 `X` 或 `Ctrl+W`/菜单/右键；若含活动连接弹确认框。
 - 右键与双击：标签栏 `WM_RBUTTONUP` 命中的标签先设为活动标签，再弹出包含“复制”和“复制 SSH Channel”的菜单（SSH 未连接或非 SSH 时后者置灰）；双击标签页（`WM_LBUTTONDBLCLK`，不包含关闭按钮区域）复制当前终端，SSH 已连接时优先通过共享连接打开新通道，否则复用当前窗格的 `profile` 建立新的连接（详见 6.8）。
@@ -600,7 +600,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 - 约定：`Profile.folder` 等于 `Links`（不区分大小写）的会话即 Xshell 的 Links 目录会话，即磁盘上位于 `<会话目录>\Links\` 下的 `.xsh` 文件，会显示在主窗口工具栏下方、标签栏上方的链接栏（`PlexLinkBar`，高 28px 按 DPI 缩放）。会话管理器中仍按 `Links` 文件夹分组显示。
 - 添加：链接栏最左侧的按钮为 Xshell 风格图标（线框小窗口 + 右下实心右箭头），鼠标悬停时高亮并弹出 tooltip“添加到链接栏”；点击调用 `App_AddActiveSessionToLinks()`：活动窗格已关联已保存会话时调用 `App_AddProfileToLinks` → `sessions_add_to_links` 把对应 `.xsh` 移动到 `Links\`（原目录不再保留该会话，`Links\` 下已有同名会话时自动追加 ` (2)` 等序号）；临时会话（如 `ssh host port`）则先在 `Links\` 新建 `.xsh` 并加入 `profiles`；随后刷新会话管理器与链接栏，不再整份重写配置。无活动会话时按钮置灰，点击发出提示音。会话管理器会话右键菜单的“添加到链接栏”复用同一逻辑。
-- 交互：链接项以书签轮廓图标加会话名显示；单击链接项在新标签页中连接该会话；右键单击链接项弹出上下文菜单（`WM_RBUTTONUP` → `linkbar_hit` → `linkbar_profile_menu` → `TrackPopupMenu(TPM_RETURNCMD)`）：`在新选项卡中打开(&T)`（`App_NewTabWithProfile(..., true)`）、`在新窗口中打开(&W)`（`ShellExecuteW` 以 `-profile <id>` 启动新进程）、`删除(&D)`（`App_DeleteProfile`，带确认并删除 `Links\` 中的 `.xsh` 文件）、`属性(&P)...`（`App_ShowSessionDialog`）；按住并左右拖动超过 4px 进入拖动排序，显示插入位置竖线，松开后由 `App_MoveLinkSession(from, to)` 在 `profiles` 数组中重排 `Links` 会话的槽位（仅运行期内存顺序，不写回文件，重启后按扫描顺序显示）；悬停高亮、`WM_MOUSELEAVE` 清除悬停。无链接时显示提示“点击左侧按钮将当前会话添加到链接栏”。
+- 交互：链接项以书签轮廓图标加会话名显示；单击链接项在新标签页中连接该会话；右键单击链接项弹出上下文菜单（`WM_RBUTTONUP` → `linkbar_hit` → `linkbar_profile_menu` → `TrackPopupMenu(TPM_RETURNCMD)`）：`在新选项卡中打开(&T)`（`App_NewTabWithProfile(..., true)`）、`在新窗口中打开(&W)`（`ShellExecuteW` 以 `-profile <id>` 启动新进程）、`删除(&D)`（`App_DeleteProfile`，带确认并删除 `Links\` 中的 `.xsh` 文件）、`属性(&P)...`（`App_ShowSessionDialog`）；按住并左右拖动超过 4px 进入拖动排序，显示插入位置竖线，松开后由 `App_MoveLinkSession(from, to)` 在 `profiles` 数组中重排 `Links` 会话的槽位（仅运行期内存顺序，不写回文件，重启后按扫描顺序显示）；悬停高亮、`WM_MOUSELEAVE` 清除悬停。无链接时显示提示“点击左侧按钮将当前会话添加到链接栏”。链接项总宽度超出链接栏可用宽度（为右侧按钮预留 20px）时，只排布能放下的前若干项，右侧末端绘制一个小三角按钮（悬停高亮）；点击弹出由 `TrackPopupMenu` 构成的菜单列出其余未显示的会话，选择后调用 `App_NewTabWithProfile` 在新标签页打开。`LinkBarGeom` 用 `count` 表示可见项数、`total`/`all_profile` 保存全部链接顺序，`has_more`/`more_rc` 记录溢出按钮。
 
 ### 9.11 命令行启动（Xshell 5 兼容）
 

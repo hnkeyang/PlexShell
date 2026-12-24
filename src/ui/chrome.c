@@ -773,8 +773,8 @@ static void tabbar_calc(HWND hwnd) {
         wchar_t disp[300];
         tab_display_title(i, disp, 300);
         GetTextExtentPoint32W(dc, disp, (int)wcslen(disp), &sz);
-        int w = sz.cx + 46 + dot_extra;
-        if (w < 108 + dot_extra) w = 108 + dot_extra;
+        int w = sz.cx + 30 + dot_extra;
+        if (w < MulDiv(58, g_app.dpi, 96) + dot_extra) w = MulDiv(58, g_app.dpi, 96) + dot_extra;
         if (w > 210 + dot_extra) w = 210 + dot_extra;
         widths[i] = w;
         total += w;
@@ -811,9 +811,10 @@ static void tabbar_calc(HWND hwnd) {
         if (rc.right > 0 && rc.left < avail) {
             g_tabgeom.rc[i] = rc;
             g_tabgeom.vis_index[g_tabgeom.visible_count++] = i;
-            int cw_close = MulDiv(18, g_app.dpi, 96);
-            RECT cl = {rc.right - cw_close - 4, rc.top + (rc.bottom - rc.top - cw_close) / 2,
-                       rc.right - 4, rc.top + (rc.bottom - rc.top - cw_close) / 2 + cw_close};
+            int cw_close = MulDiv(16, g_app.dpi, 96);
+            int cr = MulDiv(2, g_app.dpi, 96);
+            RECT cl = {rc.right - cw_close - cr, rc.top + (rc.bottom - rc.top - cw_close) / 2, rc.right - cr,
+                       rc.top + (rc.bottom - rc.top - cw_close) / 2 + cw_close};
             g_tabgeom.close_rc[i] = cl;
         } else {
             SetRectEmpty(&g_tabgeom.rc[i]);
@@ -893,7 +894,8 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     fill_col(dc, rc.left, rc.top, 1, rc.bottom - rc.top, RGB(190, 190, 190));
                 }
                 fill_col(dc, rc.right - 1, rc.top, 1, rc.bottom - rc.top, RGB(190, 190, 190));
-                int dot_cx = rc.left + 8 + dot_d / 2;
+                int dot_x = rc.left + MulDiv(8, g_app.dpi, 96);
+                int dot_cx = dot_x + dot_d / 2;
                 int dot_cy = (rc.top + rc.bottom) / 2;
                 Tab *tabp = (i >= 0 && i < g_app.tab_count) ? g_app.tabs[i] : NULL;
                 if (!active && tabp && tabp->unread_output) {
@@ -901,7 +903,7 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 } else {
                     fill_circle(dc, dot_cx, dot_cy, dot_d, tab_status_color(i));
                 }
-                RECT tr = {rc.left + 8 + dot_d + dot_gap, rc.top, rc.right - 26, rc.bottom};
+                RECT tr = {dot_x + dot_d + dot_gap, rc.top, rc.right - MulDiv(20, g_app.dpi, 96), rc.bottom};
                 HFONT f = active && g_app.font_bold ? g_app.font_bold : g_app.font;
                 HFONT of = (HFONT)SelectObject(dc, f ? f : (HFONT)GetStockObject(DEFAULT_GUI_FONT));
                 SetBkMode(dc, TRANSPARENT);
@@ -1084,14 +1086,19 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 typedef struct {
     int count;
+    int total;
     int profile[PLEX_MAX_PROFILES];
+    int all_profile[PLEX_MAX_PROFILES];
     RECT rc[PLEX_MAX_PROFILES];
     RECT add_rc;
+    RECT more_rc;
+    bool has_more;
 } LinkBarGeom;
 
 static LinkBarGeom g_linkgeom;
 static int g_link_hover = -1;
 static bool g_link_hover_add = false;
+static bool g_link_hover_more = false;
 static bool g_link_tracking = false;
 static int g_link_drag = -1;
 static bool g_link_dragging = false;
@@ -1118,6 +1125,7 @@ static void linkbar_calc(HWND hwnd) {
     memset(&g_linkgeom, 0, sizeof g_linkgeom);
     RECT crc;
     GetClientRect(hwnd, &crc);
+    int cw = crc.right - crc.left;
     int ch = crc.bottom - crc.top;
     int dpi = g_app.dpi;
     int add_w = MulDiv(30, dpi, 96);
@@ -1125,11 +1133,18 @@ static void linkbar_calc(HWND hwnd) {
     linkbar_update_tip(hwnd);
     Config *cfg = g_app.cfg;
     if (!cfg) return;
+    int gap = MulDiv(2, dpi, 96);
+    int start_x = add_w + MulDiv(6, dpi, 96);
+    int more_w = MulDiv(20, dpi, 96);
+    int idxs[PLEX_MAX_PROFILES];
+    int widths[PLEX_MAX_PROFILES];
+    int n = 0;
+    int total_w = 0;
+
     HDC dc = GetDC(hwnd);
     HFONT old;
     select_ui_font(dc, false, &old);
-    int x = add_w + MulDiv(6, dpi, 96);
-    for (int i = 0; i < cfg->profile_count && g_linkgeom.count < PLEX_MAX_PROFILES; i++) {
+    for (int i = 0; i < cfg->profile_count && n < PLEX_MAX_PROFILES; i++) {
         if (!str_ieq(cfg->profiles[i].folder, "Links")) continue;
         const char *nm = cfg->profiles[i].name[0] ? cfg->profiles[i].name : "会话";
         wchar_t *wn = utf8_to_wide(nm);
@@ -1141,13 +1156,33 @@ static void linkbar_calc(HWND hwnd) {
         if (tw < MulDiv(24, dpi, 96)) tw = MulDiv(24, dpi, 96);
         if (tw > MulDiv(200, dpi, 96)) tw = MulDiv(200, dpi, 96);
         int iw = MulDiv(11, dpi, 96) + MulDiv(5, dpi, 96) + tw + MulDiv(14, dpi, 96);
-        int pos = g_linkgeom.count++;
-        g_linkgeom.profile[pos] = i;
-        SetRect(&g_linkgeom.rc[pos], x, MulDiv(2, dpi, 96), x + iw, ch - MulDiv(2, dpi, 96));
-        x += iw + MulDiv(2, dpi, 96);
+        idxs[n] = i;
+        widths[n] = iw;
+        total_w += iw + gap;
+        n++;
     }
     SelectObject(dc, old);
     ReleaseDC(hwnd, dc);
+    if (n > 0) total_w -= gap;
+
+    bool overflow = start_x + total_w > cw;
+    int limit = overflow ? cw - more_w : cw;
+    if (limit < start_x) limit = start_x;
+    int x = start_x;
+    for (int k = 0; k < n; k++) {
+        if (x + widths[k] > limit) break;
+        int pos = g_linkgeom.count++;
+        g_linkgeom.profile[pos] = idxs[k];
+        SetRect(&g_linkgeom.rc[pos], x, MulDiv(2, dpi, 96), x + widths[k], ch - MulDiv(2, dpi, 96));
+        x += widths[k] + gap;
+    }
+    for (int k = 0; k < n; k++) g_linkgeom.all_profile[k] = idxs[k];
+    g_linkgeom.total = n;
+    if (g_linkgeom.count < n) {
+        g_linkgeom.has_more = true;
+        SetRect(&g_linkgeom.more_rc, cw - more_w, MulDiv(2, dpi, 96), cw - MulDiv(2, dpi, 96),
+                ch - MulDiv(2, dpi, 96));
+    }
 }
 
 static int linkbar_hit(int x, int y) {
@@ -1170,6 +1205,49 @@ static int linkbar_drop_at(int x) {
 #define LB_MENU_OPEN_WIN 2
 #define LB_MENU_DELETE   3
 #define LB_MENU_PROPS    4
+
+static void linkbar_more_menu(HWND hwnd) {
+    if (!g_app.cfg || !g_linkgeom.has_more || g_linkgeom.count >= g_linkgeom.total) return;
+    int hidden_pi[PLEX_MAX_PROFILES];
+    int hn = 0;
+    for (int k = g_linkgeom.count; k < g_linkgeom.total && hn < PLEX_MAX_PROFILES; k++) {
+        hidden_pi[hn++] = g_linkgeom.all_profile[k];
+    }
+    if (hn == 0) return;
+    HMENU m = CreatePopupMenu();
+    if (!m) return;
+    for (int k = 0; k < hn; k++) {
+        int pi = hidden_pi[k];
+        const char *nm = (pi >= 0 && pi < g_app.cfg->profile_count && g_app.cfg->profiles[pi].name[0])
+                             ? g_app.cfg->profiles[pi].name
+                             : "会话";
+        wchar_t *wn = utf8_to_wide(nm);
+        wchar_t safe[300];
+        size_t j = 0;
+        if (wn) {
+            for (const wchar_t *q = wn; *q && j + 2 < 300; q++) {
+                if (*q == L'&') safe[j++] = L'&';
+                safe[j++] = *q;
+            }
+            free(wn);
+        }
+        safe[j] = 0;
+        AppendMenuW(m, MF_STRING, (UINT)(k + 1), safe);
+    }
+    RECT mr = g_linkgeom.more_rc;
+    POINT pt = {mr.left, mr.bottom};
+    ClientToScreen(hwnd, &pt);
+    SetForegroundWindow(g_app.main);
+    int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0,
+                                  hwnd, NULL);
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+    DestroyMenu(m);
+    if (cmd > 0 && cmd <= hn && g_app.cfg) {
+        int pi = hidden_pi[cmd - 1];
+        if (pi >= 0 && pi < g_app.cfg->profile_count) App_NewTabWithProfile(&g_app.cfg->profiles[pi], true);
+    }
+    if (IsWindow(hwnd)) InvalidateRect(hwnd, NULL, FALSE);
+}
 
 static void linkbar_open_new_window(int pi) {
     if (!g_app.cfg || pi < 0 || pi >= g_app.cfg->profile_count) return;
@@ -1343,7 +1421,7 @@ static LRESULT CALLBACK linkbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             }
             linkbar_draw_add_icon(dc, ar, can_add ? RGB(52, 52, 52) : RGB(170, 170, 170), dpi);
             fill_col(dc, ar.right - 1, MulDiv(5, dpi, 96), 1, h - MulDiv(10, dpi, 96), RGB(205, 205, 205));
-            if (g_linkgeom.count == 0) {
+            if (g_linkgeom.count == 0 && !g_linkgeom.has_more) {
                 RECT hr = {ar.right + MulDiv(8, dpi, 96), 0, w - MulDiv(8, dpi, 96), h};
                 draw_text_rect(dc, L"点击左侧按钮将当前会话添加到链接栏", hr, RGB(145, 145, 145),
                                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX, false);
@@ -1377,6 +1455,20 @@ static LRESULT CALLBACK linkbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                           DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
                 free(wn);
             }
+            if (g_linkgeom.has_more) {
+                RECT mr = g_linkgeom.more_rc;
+                if (g_link_hover_more) {
+                    fill_col(dc, mr.left, mr.top, mr.right - mr.left, mr.bottom - mr.top, CLR_HOVER_BG);
+                    frame_col(dc, mr.left, mr.top, mr.right - mr.left, mr.bottom - mr.top, CLR_HOVER_BORDER, 1);
+                }
+                int mx = (mr.left + mr.right) / 2;
+                int my = (mr.top + mr.bottom) / 2;
+                int d = MulDiv(4, dpi, 96);
+                if (d < 3) d = 3;
+                COLORREF mc = g_link_hover_more ? CLR_ACCENT : RGB(70, 70, 70);
+                line_col(dc, mx - d, my - d / 2, mx, my + d / 2, mc, 2);
+                line_col(dc, mx, my + d / 2, mx + d, my - d / 2, mc, 2);
+            }
             if (g_link_dragging && g_link_drop >= 0) {
                 int lx;
                 if (g_link_drop < g_linkgeom.count) lx = g_linkgeom.rc[g_link_drop].left - 2;
@@ -1409,9 +1501,11 @@ static LRESULT CALLBACK linkbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             }
             POINT pt = {x, y};
             bool hova = PtInRect(&g_linkgeom.add_rc, pt) != 0;
-            int nh = linkbar_hit(x, y);
-            if (hova != g_link_hover_add || nh != g_link_hover) {
+            bool hovm = g_linkgeom.has_more && PtInRect(&g_linkgeom.more_rc, pt) != 0;
+            int nh = (hova || hovm) ? -1 : linkbar_hit(x, y);
+            if (hova != g_link_hover_add || hovm != g_link_hover_more || nh != g_link_hover) {
                 g_link_hover_add = hova;
+                g_link_hover_more = hovm;
                 g_link_hover = nh;
                 InvalidateRect(hwnd, NULL, FALSE);
             }
@@ -1422,6 +1516,7 @@ static LRESULT CALLBACK linkbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             if (g_link_drag < 0) {
                 g_link_hover = -1;
                 g_link_hover_add = false;
+                g_link_hover_more = false;
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
@@ -1430,6 +1525,10 @@ static LRESULT CALLBACK linkbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             linkbar_calc(hwnd);
             if (PtInRect(&g_linkgeom.add_rc, pt)) {
                 App_AddActiveSessionToLinks();
+                return 0;
+            }
+            if (g_linkgeom.has_more && PtInRect(&g_linkgeom.more_rc, pt)) {
+                linkbar_more_menu(hwnd);
                 return 0;
             }
             int hit = linkbar_hit(pt.x, pt.y);
