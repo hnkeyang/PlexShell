@@ -55,7 +55,6 @@ PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH / Tel
 | SSH | libssh2 1.11.1 + OpenSSL 4 | Windows 上成熟、支持密码/公钥/键盘交互、非阻塞模式 |
 | Telnet | 内置 RFC 854 实现（`src/ssh/session.c`） | 协议简单，直接复用非阻塞 socket、终端与日志管线，不引入额外依赖 |
 | 串口 | Win32 原生串口/命名管道（`src/ssh/session.c` `run_serial`） | `CreateFileW` + `DCB` + overlapped I/O，复用终端、日志与 ZMODEM 管线，不引入额外依赖 |
-| JSON | cJSON 1.7.19 | 体积小、单文件；仅用于读取并迁移旧 `settings.json`/`sessions.json` |
 | INI | 自研 `src/core/ini.c` + `src/core/xsh.c` | 行级保留未知节/键/注释的 `.xsh`/`settings.ini` 读写，兼容 Xshell 会话目录 |
 | 加密 | Windows DPAPI（`CryptProtectData`，内存态凭据）、BCrypt SHA-256、Xshell 兼容 RC4+校验（`.xsh` 密码） | 不引入额外运行时即可安全保存密码/口令与主机指纹，并读写 Xshell `.xsh` 会话目录 |
 
@@ -109,7 +108,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/term/term.c` | libvterm 封装 | `Term`、`term_create`、`term_feed`、`term_snapshot`、`term_encode_*`、`term_mouse_*`、`term_copy_range` |
 | `src/ssh/session.c` | SSH / Telnet / 串口会话 worker 线程与事件上报（含 Telnet 选项协商与串口 I/O） | `Session`、`session_create`、`session_start`、`session_prompt_get/answer`、`run_telnet`、`run_serial` |
 | `src/core/util.c` | 基础工具 | `StrBuf`、`xmalloc`、`utf8_*`、`win_atomic_write` |
-| `src/core/config.c` | 配置加载/保存（`settings.ini`）、`.xsh` 会话目录扫描/迁移、文件夹与 Links 文件操作、Profile 管理、旧 JSON 迁移 | `config_load/save`、`config_load_sessions_from_dir`、`config_effective_session_dir`、`profile_add/update/delete`、`config_profile_path_utf8`、`sessions_create_folder/rename_folder/delete_folder/move_profile/add_to_links`、`secret_protect_b64` |
+| `src/core/config.c` | 配置加载/保存（`settings.ini`）、`.xsh` 会话目录扫描/迁移、文件夹与 Links 文件操作、Profile 管理 | `config_load/save`、`config_load_sessions_from_dir`、`config_effective_session_dir`、`profile_add/update/delete`、`config_profile_path_utf8`、`sessions_create_folder/rename_folder/delete_folder/move_profile/add_to_links`、`secret_protect_b64` |
 | `src/core/ini.c` / `ini.h` | 行级 INI 文档模型：解析/查询/修改/删除/序列化，保留未知节/键/注释/顺序，可选值转义（`\\`/`\n`/`\r`） | `ini_parse`、`ini_get`、`ini_set`、`ini_remove`、`ini_has_section`、`ini_serialize` |
 | `src/core/xsh.c` / `xsh.h` | Xshell `.xsh` 读写：编码识别（UTF-8/CP_ACP）、模板、字段映射、未知键保留、Xshell 兼容密码加解密（RC4+SHA256，兼容 5.1–7.1/旧版）、名称与文件夹校验 | `xsh_profile_load`、`xsh_profile_write`、`xsh_password_encrypt/decrypt/decrypt_with`、`xsh_name_is_valid`、`xsh_folder_is_valid`、`xsh_normalize_folder` |
 | `src/core/keymap.c` | 按键组合解析/格式化/匹配、默认绑定与菜单动作表 | `keymap_parse_combo`、`keymap_match`、`keymap_format_combo`、`keymap_set_defaults`、`keymap_actions`、`keymap_find_action` |
@@ -118,7 +117,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/core/logger.c` | 日志记录器 | `logger_start`、`logger_feed`、`logger_stop` |
 | `src/core/zmodem.c` / `zmodem.h` | ZMODEM 协议（XMODEM-CRC16 / CRC32 校验、HEX/ZBIN/ZBIN32 帧、ZDLE 转义、子包、接收端 ZRINIT/ZRPOS/ZACK/ZEOF/ZFIN 流程、发送端 ZSINIT/ZFILE/ZDATA/ZEOF/ZFIN 流程、文件重名与取消、失败后残留流排空） | `zmodem_receiver_create`、`zmodem_sender_create`、`zmodem_feed`、`zmodem_pump`、`zmodem_abort/cancel`、`zmodem_draining`、`zmodem_stop_drain`、`zmodem_waiting_fin_oo`、`zmodem_finish_fin_oo`、`zmodem_crc16/32`、`zmodem_build_hex_header` |
 | `src/core/style.h` | 主题与调色板 | `PLEX_THEME_*`、`PLEX_PALETTE`、`plex_xterm256` |
-| `tests/test_main.c` | 单元测试（2325 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem` |
+| `tests/test_main.c` | 单元测试（641 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem` |
 
 ---
 
@@ -655,7 +654,7 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
   - `IDD_KEYMAP_EDIT`（标题“按键对应”，290×168 DLU）：组合键编辑框 `IDC_KM_COMBO` 被子类化（`km_combo_subclass`），`WM_GETDLGCODE` 请求全部按键，`WM_KEYDOWN`/`WM_SYSKEYDOWN` 时根据 `GetKeyState` 读取 Ctrl/Shift/Alt 并用 `keymap_format_combo` 生成组合键文本（忽略单独的修饰键，不拦截 Enter），`WM_CHAR`/`WM_SYSCHAR` 吞掉；类型下拉为“菜单功能/发送字符串”：菜单类型从 `keymap_actions()` 列出全部菜单动作（`KeymapAction { cmd, category, name }`），`IDM_TAB_GOTO` 的参数为 1–32 的标签号；字符串类型参数为待发送文本。确定时校验 `keymap_parse_combo` 可解析且组合键不与其他绑定重复（不区分大小写）。
   - “鼠标”分组：`IDC_OPT_MOUSE_MID`（中间按钮）与 `IDC_OPT_MOUSE_RIGHT`（右按钮）为 `CBS_DROPDOWNLIST`，选项为 不执行任何操作 / 打开弹出菜单 / 粘贴剪贴板内容，分别对应 `mouse_middle`/`mouse_right` 的 0/1/2。
   - “选择”分组：`IDC_OPT_COPY_SELECT` 复选框对应 `copy_on_select`；`IDC_OPT_WORD_DELIM` 编辑框对应 `word_delimiters`，“重置”恢复 `PLEX_WORD_DELIM_DEFAULT`。
-- **持久化**：上述字段均保存在 `settings.ini`（`[General] SessionDir/MouseMiddle/MouseRight/WordDelimiters/CopyOnSelect`、`[StartupSession.N] Id`、`[KeyBinding.N] Combo/Type/Action/Param`、`[Zmodem] Enabled/CloseOnDone/Dir/UploadDir`），加载时校验取值范围与节项（`Mouse*` 限制 0..2；`KeyBinding.N` 跳过空 `Combo`、非菜单类型缺少 `Action` 的项）。`[General] Version` 仍为 2；读取旧 `settings.json`（v1/v2）时自动迁移为 `settings.ini` 并把原文件改名为 `settings.json.migrated`，version 1 且含 `keybindings` 时会把不在旧列表中的默认按键（菜单 `Alt` 快捷键、`Ctrl+F1`…`Ctrl+F12` 快速命令）追加进去，不覆盖已有自定义绑定。
+- **持久化**：上述字段均保存在 `settings.ini`（`[General] SessionDir/MouseMiddle/MouseRight/WordDelimiters/CopyOnSelect`、`[StartupSession.N] Id`、`[KeyBinding.N] Combo/Type/Action/Param`、`[Zmodem] Enabled/CloseOnDone/Dir/UploadDir`），加载时校验取值范围与节项（`Mouse*` 限制 0..2；`KeyBinding.N` 跳过空 `Combo`、非菜单类型缺少 `Action` 的项）。`[General] Version` 仍为 2；不再读取旧版 `settings.json`（该文件保留在磁盘上但不解析、不迁移）。
 
 ### 9.14 窗口状态保存与启动会话恢复
 
@@ -687,7 +686,7 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts`（可用 `PLEXSHELL_KNOWN_HOSTS` 覆盖） | 每行 `host algo base64key`，非 22 端口 `[host]:port` |
 | 日志文件 | 默认 `[程序目录]\logs\` | 文件名默认模板 `%n_%Y-%m-%d_%t.log`（`%n` 会话名称、`%Y` 年、`%m` 月、`%d` 日、`%t` 时间 `HHMMSS`）；模板含路径分隔符/盘符时视为完整路径；扩展名 `.html`/`.htm` 决定 HTML 格式，否则 TXT；`log_overwrite` 为真时覆盖，否则同名自动追加 `_1`、`_2`… |
 
-所有文本配置使用 `win_atomic_write`（临时文件 + 替换，降低崩溃写坏配置的风险）。`settings.ini` 随会话目录存放：`config_load` 先看默认目录的 `session_dir.txt` 指针，无指针则读默认目录 `settings.ini`（或旧 `settings.json`），若其中 `SessionDir` 指向其他目录则把配置搬移到该目录 `settings.ini`、写指针并删除默认目录旧副本（会话目录已有 `settings.ini` 时以会话目录为准）；选项对话框切换会话目录成功后用 `config_delete_settings_in_dir` 删除旧目录的 `settings.ini`。首次加载若存在旧 `settings.json` 或会话目录下的 `sessions.json`，会自动迁移为 `settings.ini` 与每会话一个 `.xsh`（重名追加 ` (2)` 等序号），并把旧文件改名为 `settings.json.migrated` / `sessions.json.migrated`；迁移时旧 DPAPI 密码解密后按 Xshell 加密写入 `Password=`/`Passphrase=`。
+所有文本配置使用 `win_atomic_write`（临时文件 + 替换，降低崩溃写坏配置的风险）。`settings.ini` 随会话目录存放：`config_load` 先看默认目录的 `session_dir.txt` 指针，无指针则读默认目录 `settings.ini`，若其中 `SessionDir` 指向其他目录则把配置搬移到该目录 `settings.ini`、写指针并删除默认目录旧副本（会话目录已有 `settings.ini` 时以会话目录为准）；选项对话框切换会话目录成功后用 `config_delete_settings_in_dir` 删除旧目录的 `settings.ini`。旧版 `settings.json` / `sessions.json` 不再读取也不再迁移。
 
 ### 10.2 凭据保护（DPAPI 内存态 + Xshell 兼容密文）
 
@@ -723,8 +722,8 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 ### 11.1 依赖与工具链
 
 - MSYS2 UCRT64（GCC 16.2、CMake 4.5.2、Ninja、windres）
-- 包：`mingw-w64-ucrt-x86_64-libssh2`、`openssl`、`libvterm`、`cjson`
-- 链接库：`ws2_32 d2d1 dwrite d3d11 dxgi dcomp comctl32 comdlg32 imm32 dwmapi shlwapi gdi32 user32 shell32 ole32 uuid` + `crypt32 bcrypt advapi32`（core）+ `libvterm` / `libssh2` / `cjson`
+- 包：`mingw-w64-ucrt-x86_64-libssh2`、`openssl`、`libvterm`
+- 链接库：`ws2_32 d2d1 dwrite d3d11 dxgi dcomp comctl32 comdlg32 imm32 dwmapi shlwapi gdi32 user32 shell32 ole32 uuid` + `crypt32 bcrypt advapi32`（core）+ `libvterm` / `libssh2`
 
 ### 11.2 配置与构建
 
@@ -737,7 +736,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
 cmake --build build
 ```
 
-- `CMakeLists.txt` 中 `PLEX_MINGW_BIN` 负责在构建后把运行时 DLL（`libvterm-0.dll`、`libssh2-1.dll`、`libcrypto-4-x64.dll`、`libcjson-1.dll`、`libgnutls-30.dll` 等）复制到输出目录。
+- `CMakeLists.txt` 中 `PLEX_MINGW_BIN` 负责在构建后把运行时 DLL（`libvterm-0.dll`、`libssh2-1.dll`、`libcrypto-4-x64.dll`、`libgnutls-30.dll` 等）复制到输出目录。
 - 资源编译使用 GNU windres 并附加 `-c 65001` 以正确处理 UTF-8 源文件中的中文资源。
 - 目标：`plexcore`（静态库，被应用与测试共用）、`PlexShell`（WIN32 GUI 可执行文件，`-municode`）、`plex_tests`（控制台测试程序）。
 
@@ -747,7 +746,7 @@ cmake --build build
 
 ### 11.4 测试
 
-`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **2325 项检查全部通过**：
+`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **641 项检查全部通过**：
 
 | 测试函数 | 覆盖内容 |
 | --- | --- |
@@ -757,12 +756,12 @@ cmake --build build
 | `test_xsh_profile_roundtrip` | 读写真实结构 `.xsh` 夹具：未知节 `[Custom]` 保留、`[SessionInfo] Version/Description` 改写成 PlexShell 值、密码/口令往返、光标/日志/HTML/公钥路径、SERIAL 串口字段（波特率/数据位/停止位/校验/流控/COM 编号与 `\\.\pipe\` 命名管道）读写往返、非支持协议（RLOGIN）跳过、新模板写出与重新加载 |
 | `test_config_secret` | 默认配置、Profile 增删改查、`.xsh` 文件落盘（`<folder>/<name>.xsh`，无明文、含 `Password=` 与 `[PlexShell]`）、`settings.ini` 存在、重载后文件夹与端口/密码保持、删除后文件消失 |
 | `test_config_folders_links` | 子目录文件夹（`office`/`office/sub`/`qn`）、同文件夹重名拒绝与跨文件夹允许、改名保留 id 并删除旧文件、`sessions_move_profile`、`sessions_create_folder`/`rename_folder`/`delete_folder`（`folder.ini`、非法名拒绝、非空拒绝）、`sessions_add_to_links` 移动 `.xsh` 到 `Links\` 与同名自动 ` (2)`、重载持久化、删除 `Links\` 文件 |
-| `test_settings_and_migration` | `settings.ini` 全字段往返（`[General]`/`[Zmodem]`/`[KeyBinding.N]`/`[QuickCommand.N]`/`[StartupSession.N]`）、设置随会话目录存放（`session_dir.txt` 指针、默认目录不再保留 `settings.ini`）、从默认目录 `settings.ini` 搬移到 `SessionDir` 与 `config_delete_settings_in_dir`、旧 `settings.json` 迁移为 `settings.ini` 并改名为 `.migrated`、旧 `sessions.json` 迁移 3 个 profile（含旧 DPAPI 密码解密后以 Xshell 密文写入 `Password=` 且可解） |
+| `test_settings_and_migration` | `settings.ini` 全字段往返（`[General]`/`[Zmodem]`/`[KeyBinding.N]`/`[QuickCommand.N]`/`[StartupSession.N]`）、设置随会话目录存放（`session_dir.txt` 指针、默认目录不再保留 `settings.ini`）、从默认目录 `settings.ini` 搬移到 `SessionDir` 与 `config_delete_settings_in_dir`、旧 `settings.json` 与 `sessions.json` 被忽略且不改写 |
 | `test_known_hosts` | 未知主机、添加、匹配、端口区分（`[host]:port`）、密钥不匹配检测、SHA-256 指纹格式 |
 | `test_logger` | TXT 与 HTML 输出、SGR 颜色/加粗、时间戳、`\r` 回退、多行、停止时闭合 HTML |
 | `test_term` | 颜色与真彩色、256 色调色板、CJK 宽字符与尾格、滚动缓冲与回滚、软换行复制、备用屏、应用光标/粘贴/鼠标编码、选词与自定义分隔符 |
 | `test_keymap` | 组合键解析/格式化/匹配、非法组合键拒绝、默认 54 条绑定（含菜单 Alt 快捷键与 Ctrl+F1…F12 快速命令）、菜单动作表查询 |
-| `test_config_options` | 选项默认值（含默认分隔符）、`settings.ini` 跟随会话目录写入（`session_dir.txt`、默认目录不写）、`settings.ini` 字段（`MouseMiddle`/`WordDelimiters`/`KeyBinding.N`/`StartupSession.N` 等）读写往返、`.xsh` 落盘、旧 `settings.json` 迁移与 v1 补齐新默认按键、按会话文件夹重载档案 |
+| `test_config_options` | 选项默认值（含默认分隔符）、`settings.ini` 跟随会话目录写入（`session_dir.txt`、默认目录不写）、`settings.ini` 字段（`MouseMiddle`/`WordDelimiters`/`KeyBinding.N`/`StartupSession.N` 等）读写往返、`.xsh` 落盘、旧 `settings.json` 被忽略、按会话文件夹重载档案 |
 | `test_zmodem` | CRC16 向量（`01 00 00 00 23`→`0xbe50`、`08 00 00 00 00`→`0x022d`、`01 00 00 00 20`→`0x8e33`）、CRC32 标准向量、ZRQINIT/ZRINIT HEX 头输出、17 字节取消序列、发送/接收内存回环双文件传输（二进制 + UTF-8 文本，逐字节比对与成功消息）、接收端忽略头部垃圾字节、远端 ZCAN 取消发送端 |
 
 GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速连接对话框渲染与保存、会话管理器分组显示、快速连接失败路径（状态栏错误提示与按钮禁用状态）、左右/上下分屏与关闭窗格、新建/关闭标签页、面板显隐切换、Direct2D 渲染目标创建与 `EndDraw` 成功、经 `WM_CLOSE` 正常退出。ZMODEM 端到端验证：模拟 SSH 服务器经 shell 通道运行真实 `lrzsz` 的 `lsz`/`lrz`，PlexShell 界面自动化完成 `sz` 下载（目录选择框默认选中配置目录）、`rz` 上传（文件对话框输入路径）与取消目录选择，校验落盘文件 SHA-256 与取消序列，状态栏显示“ZMODEM 接收完成：2 个文件”“ZMODEM 上传完成：1 个文件”。

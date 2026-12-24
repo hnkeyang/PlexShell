@@ -9,18 +9,16 @@ if(NOT WIN32)
     message(FATAL_ERROR "PlexShell currently targets Windows only.")
 endif()
 
-# Dependencies: libvterm, libssh2, cJSON. Point CMAKE_PREFIX_PATH at an MSYS2 UCRT64
+# Dependencies: libvterm, libssh2. Point CMAKE_PREFIX_PATH at an MSYS2 UCRT64
 # prefix (e.g. C:/msys64/ucrt64) or install them with vcpkg.
 find_path(VTERM_INCLUDE_DIR NAMES vterm.h REQUIRED)
 find_library(VTERM_LIBRARY NAMES vterm vterm-0 REQUIRED)
 find_path(SSH2_INCLUDE_DIR NAMES libssh2.h REQUIRED)
 find_library(SSH2_LIBRARY NAMES ssh2 libssh2 REQUIRED)
-find_path(CJSON_INCLUDE_DIR NAMES cJSON.h PATH_SUFFIXES cjson REQUIRED)
-find_library(CJSON_LIBRARY NAMES cjson libcjson REQUIRED)
 
 add_library(deps INTERFACE)
-target_include_directories(deps INTERFACE ${VTERM_INCLUDE_DIR} ${SSH2_INCLUDE_DIR} ${CJSON_INCLUDE_DIR})
-target_link_libraries(deps INTERFACE ${VTERM_LIBRARY} ${SSH2_LIBRARY} ${CJSON_LIBRARY})
+target_include_directories(deps INTERFACE ${VTERM_INCLUDE_DIR} ${SSH2_INCLUDE_DIR})
+target_link_libraries(deps INTERFACE ${VTERM_LIBRARY} ${SSH2_LIBRARY})
 
 set(PLEX_COMMON_DEFS UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 set(PLEX_WARNINGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
@@ -78,7 +76,7 @@ add_test(NAME plex_tests COMMAND plex_tests)
 set(PLEX_MINGW_BIN "" CACHE PATH "Directory containing MinGW runtime DLLs to copy next to built exes")
 if(PLEX_MINGW_BIN)
     set(PLEX_RUNTIME_DLLS
-        libvterm-0.dll libcjson-1.dll libssh2-1.dll libcrypto-4-x64.dll libcrypto-3-x64.dll
+        libvterm-0.dll libssh2-1.dll libcrypto-4-x64.dll libcrypto-3-x64.dll
         libgcc_s_seh-1.dll libwinpthread-1.dll libiconv-2.dll libintl-8.dll
         libunistring-6.dll libidn2-0.dll libnettle-9.dll libhogweed-7.dll libgnutls-30.dll
         libgmp-10.dll libp11-kit-0.dll libtasn1-6.dll libzstd.dll libbrotlidec.dll libunistring-5.dll

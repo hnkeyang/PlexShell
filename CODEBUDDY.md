@@ -13,7 +13,7 @@
 
 - 语言：**C17**，尽量保持纯 C（Win32 / COM 风格接口通过 `lpVtbl->` 调用，不要改成 C++）。
 - 构建：CMake + Ninja + windres；资源脚本需 `-c 65001`（UTF-8）。
-- 依赖：libssh2 1.11.1、OpenSSL 4（`libcrypto-4-x64.dll`）、libvterm 0.3.3、cJSON 1.7.19。
+- 依赖：libssh2 1.11.1、OpenSSL 4（`libcrypto-4-x64.dll`）、libvterm 0.3.3。
 - 终端内核：libvterm，自研滚动缓冲、选区、输入编码、IME、日志、Direct2D/DirectWrite 渲染。
 - 运行时 DLL 由 CMake 变量 `PLEX_MINGW_BIN` 指向的目录复制到构建输出目录（可执行文件同目录）。
 - 不引入新的重量级第三方依赖；新增功能先对照 `docs/design.md` 的架构约定。
@@ -32,10 +32,10 @@ cmake --build build
 ./build/plex_tests.exe
 ```
 
-- 期望测试输出：`plex_tests: 2325 checks, 0 failures`。
+- 期望测试输出：`plex_tests: 641 checks, 0 failures`。
 - 构建产物：`build/PlexShell.exe`（主程序）、`build/plex_tests.exe`（单元测试）。
 - **每次编译完成后都要安装到 `D:\apps\PlexShell\PlexShell.exe`**：先结束正在运行的 `PlexShell` 进程，再复制 `build\PlexShell.exe` 覆盖该文件（单测通过后执行）。
-- 首次配置前需安装 MSYS2 包：`mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,libssh2,openssl,libvterm,cjson}`。
+- 首次配置前需安装 MSYS2 包：`mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,libssh2,openssl,libvterm}`。
 - Windows 下重建报 `cannot open output file PlexShell.exe: Permission denied` 时，先结束正在运行的 `PlexShell.exe` 再构建。
 - 调试/测试请用环境变量隔离数据，避免污染用户真实配置：
   - `PLEXSHELL_DATA_DIR`：覆盖配置数据目录（默认 `%APPDATA%\PlexShell`）。
@@ -49,7 +49,7 @@ src/
   main.c            入口 wWinMain、菜单命令分发、主窗口消息、Per-Monitor V2 DPI
   core/
     util.c/.h        堆分配 xcalloc、UTF-8/宽字符转换、原子写文件等
-    config.c/.h      settings.ini 读写、.xsh 会话目录扫描/迁移、Profile/文件夹/链接栏（Links）文件操作、旧 JSON 迁移
+    config.c/.h      settings.ini 读写、.xsh 会话目录扫描/迁移、Profile/文件夹/链接栏（Links）文件操作
     ini.c/.h         行级 INI 文档模型（保留未知节/键/注释、值转义、UTF-8/ANSI）
     xsh.c/.h         Xshell .xsh 读写（字段映射、模板、编码识别、未知键保留、Xshell 兼容密码加解密、名称/文件夹校验）
     keymap.c/.h      按键组合解析/格式化/匹配、默认快捷键与菜单动作表
@@ -68,7 +68,7 @@ src/
     render.c         Direct2D / DirectWrite 终端渲染（Consolas + 微软雅黑 CJK 回退）
     dialogs.c        会话属性/快速连接/选项(常规/键盘和鼠标/ZMODEM)/按键对应编辑/启动会话选择/密码提示/主机密钥确认/文件选择(含多选)/目录选择
     resource.h、resources.rc、resources.manifest
-tests/test_main.c    单元测试（当前 2325 项检查）
+tests/test_main.c    单元测试（当前 641 项检查）
 docs/design.md       第一阶段详细设计文档（13 章）
 README.md            使用说明、快捷键、配置路径与路线图
 ```
@@ -80,7 +80,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 - **会话状态机**：`SS_IDLE → SS_CONNECTING → SS_HANDSHAKING → SS_HOSTKEY → SS_AUTHENTICATING → SS_OPENING → SS_CONNECTED → SS_DISCONNECTED / SS_FAILED`。
 - **共享 SSH 连接与复制通道**：已连接的 SSH 会话持有引用计数的 `SshShared`（ssh/socket/cs/dead），同一连接上的多个通道共用底层会话，所有 libssh2 调用持 `SshShared.cs` 串行执行；`session_create_shared` 跳过连接与认证直接打开新通道。标签栏右键菜单提供“复制”（重新连接）与“复制 SSH Channel”（共享连接开新通道），双击标签页复制当前终端（SSH 已连接时优先共享通道，否则回退为重新连接）；命令 ID 为 `IDM_TAB_DUPLICATE` / `IDM_TAB_DUPLICATE_CHANNEL`。
 - **安全**：`.xsh` 的 `Password=` / `Passphrase=` 字段使用与 Xshell 5.1/5.2 兼容的加密（RC4 密钥 = `SHA256(当前 Windows 用户 SID)`，密文 = RC4(明文) ‖ SHA256(明文)，Base64）保存，不落明文；读取兼容 Xshell 5.3–7.0（`SHA256(用户名+SID)`）、5.1/5.2、7.1 反转变体及更早固定密钥版本；内存中的 `Profile.password_enc` / `passphrase_enc` 仍为 DPAPI+Base64 瞬态值（仅用于对话框/会话传递，不写入磁盘）。`known_hosts` 使用 BCrypt SHA-256 指纹 `SHA256:<base64无填充>`，未知主机弹窗确认，密钥不匹配直接拒绝。
-- **持久化与会话目录**：默认数据目录 `%APPDATA%\PlexShell`（`PLEXSHELL_DATA_DIR` 可覆盖）；全局设置存 `settings.ini`；会话存 `<会话目录>/<文件夹>/<名称>.xsh`（子目录即文件夹，`Links` 目录即链接栏，`folder.ini` 标记文件夹，最大会话数 `PLEX_MAX_PROFILES=1024`）。`profile_add/update/delete` 直接落盘/移动/删除 `.xsh`；旧 `settings.json`、`sessions.json` 启动时自动迁移为 `settings.ini`、`.xsh` 并改名为 `*.migrated`。`.xsh` 保留未知节/键与顺序，`[SessionInfo]` 写 PlexShell 自己的 `Version=0.1.0` / `Description=PlexShell session file`，`[PlexShell]` 仅存少量专有字段（`Id`、`KeyPath`、`ColorScheme`、`CursorStyle`、`LogFormat`、`LogDir`、`LogRaw`、`LogPromptPath`）。写入使用原子写。`known_hosts` 位于 `%LOCALAPPDATA%\PlexShell\known_hosts`。
+- **持久化与会话目录**：默认数据目录 `%APPDATA%\PlexShell`（`PLEXSHELL_DATA_DIR` 可覆盖）；全局设置存 `settings.ini`；会话存 `<会话目录>/<文件夹>/<名称>.xsh`（子目录即文件夹，`Links` 目录即链接栏，`folder.ini` 标记文件夹，最大会话数 `PLEX_MAX_PROFILES=1024`）。`profile_add/update/delete` 直接落盘/移动/删除 `.xsh`；不再读取或迁移旧 `settings.json`、`sessions.json`。`.xsh` 保留未知节/键与顺序，`[SessionInfo]` 写 PlexShell 自己的 `Version=0.1.0` / `Description=PlexShell session file`，`[PlexShell]` 仅存少量专有字段（`Id`、`KeyPath`、`ColorScheme`、`CursorStyle`、`LogFormat`、`LogDir`、`LogRaw`、`LogPromptPath`）。写入使用原子写。`known_hosts` 位于 `%LOCALAPPDATA%\PlexShell\known_hosts`。
 - **终端**：libvterm 0.3.3 负责解析与屏幕状态；自研滚动缓冲、选区、软换行复制、宽字符（尾格 `chars[0]==0xFFFFFFFF`）、鼠标上报（SGR 1006）、bracketed paste、IME 内联组合。
 - **日志**：独立 ANSI-tap 状态机；TXT 使用 `\n` 行尾（`\r` 回退、`\n` 刷行）；HTML 使用 `<div class="line">` + `<span style>` + `.ts`；停止时刷行并闭合 `</body></html>`。
 - **ZMODEM**：`src/core/zmodem.c` 实现协议（CRC16 XMODEM 无补零 / CRC32 IEEE，HEX/ZBIN/ZBIN32，ZDLE 转义，子包，ZRQINIT→ZRINIT→ZFILE→ZRPOS→ZDATA→ZEOF→ZFIN 流程）；失败/取消的接收端进入 draining 模式继续吞掉远端剩余 ZMODEM 流（ZFILE→ZSKIP、ZEOF→ZRINIT、ZFIN→ZFIN，收到非 `O` 字节/ZCAN/超时结束），避免二进制数据泄漏到终端/日志；正常完成时若对端（lrzsz `sz` 的 `tcflush`）丢失末尾 `OO`，收到首个非 `O` 字节（如 shell 提示符）或 500 ms 超时也按成功结束且不消耗该字节；`session.c` 的 `zm_process_stream` 在 SSH/Telnet 收包路径扫描 `*+ ZDLE 'B' "00"`（ZRQINIT，下载）与 `*+ ZDLE 'B' "01"`（ZRINIT，上传）帧，触发时经 `prompt_request`（`PROMPT_ZMODEM_DIR` / `PROMPT_ZMODEM_FILES`）询问用户，之后字节全部交给 `zmodem_feed`/`zmodem_pump`，不进入终端/日志；进度与结果用 `SEV_ZMODEM` 事件（含 `zm_done/zm_total/zm_speed/zm_name/zm_dir`）刷新状态栏并驱动 `dialogs.c` 的 `PlexZmodemDlg` 非模态进度窗口（进度条、百分比/字节数/速度、取消/关闭、下载“打开所在文件夹”、“传输完成后自动关闭此窗口”复选框）；配置项 `zmodem_enabled`、`zmodem_close_on_done`（默认 false，由传输窗口内复选框切换并记住，为真时传输完成后自动关闭进度窗口）、`zmodem_dir`（默认 `文档\PlexShell\Downloads`）、`zmodem_upload_dir`（空=系统默认），下载与上传目录在各自对话框选择后分别写回并记忆。
@@ -99,7 +99,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 
 ## 当前进度与验证状态
 
-- 第一阶段功能已实现并提交；单元测试 **2325/2325 通过**。
+- 第一阶段功能已实现并提交；单元测试 **641/641 通过**。
 - 会话目录改为 `.xsh` 单文件布局；用真实 Xshell 会话目录副本验证过 84 个会话加载、密码全部解密成功、回写仅新增/更新预期字段并保留未知键与 CP936/UTF-8 编码。GUI 中会话文件夹右键（新建会话/子文件夹/重命名/删除）、会话右键（添加到链接栏/移动到文件夹）及 `settings.ini` 迁移的实机界面操作待补测。
 - 已做 GUI 冒烟（窗口/菜单/工具栏/标签栏/会话管理器/状态栏、会话属性与快速连接对话框、左右与上下分屏、关闭窗格、多标签、面板显隐、状态栏列行变化、连接失败错误提示、干净退出）。
 - ZMODEM 已验证：`test_zmodem` 单元测试（CRC 向量/HEX 头/取消序列/内存回环双文件/失败后残留流排空/ZCAN 结束排空/对端丢失 `OO` 时由提示符或超时完成）、与真实 `lrzsz` 0.12.21 双向互操作、模拟 SSH 会话 GUI 端到端（`sz` 下载双文件、`rz` 上传、取消对话框发送 CAN 序列、进度窗口含百分比/速度/进度条、下载“打开所在文件夹”、上传/下载分别记住上次目录、传输窗口内“传输完成后自动关闭此窗口”复选框即时保存并生效，SHA-256 一致）；并在真实 SSH 服务器（Ubuntu 18.04，lrzsz 0.12.21rc）下载 100 MB 文件多次验证成功/自动关闭/取消排空/完成后 shell 可用。

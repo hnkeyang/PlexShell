@@ -69,11 +69,10 @@ pacman -S --needed \
   mingw-w64-ucrt-x86_64-ninja \
   mingw-w64-ucrt-x86_64-libssh2 \
   mingw-w64-ucrt-x86_64-openssl \
-  mingw-w64-ucrt-x86_64-libvterm \
-  mingw-w64-ucrt-x86_64-cjson
+  mingw-w64-ucrt-x86_64-libvterm
 ```
 
-运行期需要对应的 MinGW DLL（`libvterm-0.dll`、`libssh2-1.dll`、`libcrypto-4-x64.dll`、`libcjson-1.dll`、`libgnutls-30.dll` 等），构建脚本会在配置 `PLEX_MINGW_BIN` 后自动复制到可执行文件同目录。
+运行期需要对应的 MinGW DLL（`libvterm-0.dll`、`libssh2-1.dll`、`libcrypto-4-x64.dll`、`libgnutls-30.dll` 等），构建脚本会在配置 `PLEX_MINGW_BIN` 后自动复制到可执行文件同目录。
 
 ## 构建与运行
 
@@ -99,7 +98,7 @@ cmake --build build
 
 ```bash
 ./build/plex_tests.exe
-# 期望输出：plex_tests: 2325 checks, 0 failures
+# 期望输出：plex_tests: 641 checks, 0 failures
 ```
 
 ## 发布版本
@@ -234,7 +233,7 @@ cmake --build build
 - `[PlexShell]` 节只保存 Xshell 没有对应项的少量字段：`Id`（GUID，供 `-profile`、启动会话、恢复会话等引用；从纯 Xshell 文件加载且缺失时自动生成并回写）、`KeyPath`、`ColorScheme`、`CursorStyle`、`LogFormat=html`、`LogDir`、`LogRaw`、`LogPromptPath`。
 - 读取纯 Xshell 文件时保留所有未知节/键/注释与行顺序；写回时只更新受管字段与 `[SessionInfo]`，并尽量少写 `[PlexShell]` 字段。支持 `Protocol` 为 `SSH` / `TELNET` / `SERIAL` 的 `.xsh`，其它协议（如 `RLOGIN`）的 `.xsh` 会被跳过，不显示也不修改。
 
-`settings.ini` 说明（值中的 `\` 写成 `\\`、换行写成 `\n`、回车写成 `\r`；布尔值为 `1`/`0`；`ColorScheme` / `FontFamily` / `CursorStyle` 作为新会话初始外观，`FontSize` 供无会话的本地 Shell 使用，新建会话字号固定默认 9；`SessionDir` 为空表示默认数据目录；`ScrollbackLines`、`ConfirmMultilinePaste` 等字段含义与原 JSON 配置一致）：
+`settings.ini` 说明（值中的 `\` 写成 `\\`、换行写成 `\n`、回车写成 `\r`；布尔值为 `1`/`0`；`ColorScheme` / `FontFamily` / `CursorStyle` 作为新会话初始外观，`FontSize` 供无会话的本地 Shell 使用，新建会话字号固定默认 9；`SessionDir` 为空表示默认数据目录；`ScrollbackLines`、`ConfirmMultilinePaste` 等字段含义见下方示例）：
 
 ```ini
 [General]
@@ -285,7 +284,7 @@ Protocol=ssh
 Username=
 ```
 
-迁移：`settings.ini` 会跟随会话目录（在 **工具 → 选项 → 常规 → 会话文件夹路径** 指定其他目录后，配置保存到该目录下的 `settings.ini`，并在默认数据目录写入 `session_dir.txt` 指针；会话目录已有 `settings.ini` 时以会话目录为准）。首次运行新版本时，旧版 `%APPDATA%\PlexShell\settings.json` 会迁移为 `settings.ini`，旧 `sessions.json`（位于会话目录）会拆分为每个会话一个 `.xsh`（重名自动追加 ` (2)`，旧 DPAPI 密码解密后按 Xshell 加密写入 `Password=`）；迁移完成后旧文件重命名为 `settings.json.migrated` / `sessions.json.migrated` 保留备份。旧版本留在默认数据目录的 `settings.ini` 若 `SessionDir` 指向其他目录，会在加载时自动搬移到该会话目录并删除旧副本。
+迁移：`settings.ini` 会跟随会话目录（在 **工具 → 选项 → 常规 → 会话文件夹路径** 指定其他目录后，配置保存到该目录下的 `settings.ini`，并在默认数据目录写入 `session_dir.txt` 指针；会话目录已有 `settings.ini` 时以会话目录为准）。旧版 `settings.json` / `sessions.json` 不再读取也不再迁移，新版本仅使用 `settings.ini` 与 `.xsh` 会话文件；旧版本留在默认数据目录的 `settings.ini` 若 `SessionDir` 指向其他目录，会在加载时自动搬移到该会话目录并删除旧副本。
 
 测试或便携运行时可用环境变量隔离数据：
 
@@ -312,7 +311,7 @@ src/
     plexshell.ico   应用图标（资源内嵌副本，16–256 px 多尺寸 ICO）
 assets/icons/       图标资源集：plexshell.ico（多尺寸）、plexshell.svg（矢量源）、
                     plexshell-{16,24,32,48,64,128,256,512,1024}.png
-tests/test_main.c   单元测试（2325 项检查）
+tests/test_main.c   单元测试（641 项检查）
 docs/design.md      详细设计文档
 ```
 
@@ -333,7 +332,6 @@ docs/design.md      详细设计文档
 - [libvterm](https://github.com/neovim/libvterm)（MIT）—— 终端解析与屏幕状态机
 - [libssh2](https://www.libssh2.org/) —— SSH2 协议实现
 - [OpenSSL](https://www.openssl.org/) —— 加密库
-- [cJSON](https://github.com/DaveGamble/cJSON)（MIT）—— JSON 解析与生成
 
 ## 许可证
 

@@ -5,7 +5,6 @@
 #include "core/xsh.h"
 #include "ui/resource.h"
 
-#include <cJSON.h>
 #include <dpapi.h>
 #include <objbase.h>
 #include <stdio.h>
@@ -14,10 +13,6 @@
 #include <wincrypt.h>
 
 #define SETTINGS_INI L"settings.ini"
-#define SETTINGS_JSON L"settings.json"
-#define SESSIONS_JSON L"sessions.json"
-#define SESSIONS_JSON_MIGRATED L"sessions.json.migrated"
-#define SETTINGS_JSON_MIGRATED L"settings.json.migrated"
 
 /* ---------------- data directories ---------------- */
 
@@ -306,25 +301,7 @@ int auth_method_from_key(const char *s) {
     return PLEX_AUTH_PASSWORD;
 }
 
-/* ---------------- legacy JSON helpers (migration only) ---------------- */
-
-static void jstr(const cJSON *o, const char *key, char *out, size_t cap) {
-    const cJSON *it = cJSON_GetObjectItemCaseSensitive(o, key);
-    if (cJSON_IsString(it) && it->valuestring) str_copy(out, cap, it->valuestring);
-}
-
-static bool jbool(const cJSON *o, const char *key, bool def) {
-    const cJSON *it = cJSON_GetObjectItemCaseSensitive(o, key);
-    if (cJSON_IsBool(it)) return cJSON_IsTrue(it);
-    if (cJSON_IsNumber(it)) return it->valueint != 0;
-    return def;
-}
-
-static int jint(const cJSON *o, const char *key, int def) {
-    const cJSON *it = cJSON_GetObjectItemCaseSensitive(o, key);
-    if (cJSON_IsNumber(it)) return it->valueint;
-    return def;
-}
+/* ---------------- file helpers ---------------- */
 
 static char *read_utf8_file(const wchar_t *path, size_t *len_out) {
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
@@ -386,62 +363,6 @@ static void write_session_dir_pointer(const char *session_dir_utf8) {
         win_atomic_write(pp, session_dir_utf8, strlen(session_dir_utf8));
     }
     free(pp);
-}
-
-static void parse_profile_legacy(const cJSON *pj, Profile *p) {
-    profile_init_defaults(p);
-    jstr(pj, "id", p->id, sizeof p->id);
-    jstr(pj, "name", p->name, sizeof p->name);
-    jstr(pj, "folder", p->folder, sizeof p->folder);
-    jstr(pj, "description", p->description, sizeof p->description);
-    jstr(pj, "host", p->host, sizeof p->host);
-    jstr(pj, "username", p->username, sizeof p->username);
-    int port = jint(pj, "port", 22);
-    if (port < 1 || port > 65535) port = 22;
-    p->port = port;
-    char proto[16] = "ssh";
-    jstr(pj, "protocol", proto, sizeof proto);
-    p->protocol = str_ieq(proto, "telnet") ? PLEX_PROTO_TELNET
-                  : (str_ieq(proto, "serial") ? PLEX_PROTO_SERIAL : PLEX_PROTO_SSH);
-    char am[64] = "";
-    jstr(pj, "auth", am, sizeof am);
-    p->auth_method = auth_method_from_key(am);
-    p->remember_password = jbool(pj, "remember_password", false);
-    jstr(pj, "password_enc", p->password_enc, sizeof p->password_enc);
-    jstr(pj, "key_path", p->key_path, sizeof p->key_path);
-    p->remember_passphrase = jbool(pj, "remember_passphrase", false);
-    jstr(pj, "passphrase_enc", p->passphrase_enc, sizeof p->passphrase_enc);
-    p->log_auto = jbool(pj, "log_auto", false);
-    char lf[16] = "txt";
-    jstr(pj, "log_format", lf, sizeof lf);
-    p->log_format = str_ieq(lf, "html") ? PLEX_LOG_HTML : PLEX_LOG_TXT;
-    p->log_timestamps = jbool(pj, "log_timestamps", false);
-    jstr(pj, "log_dir", p->log_dir, sizeof p->log_dir);
-    jstr(pj, "log_template", p->log_template, sizeof p->log_template);
-    if (!p->log_template[0]) str_copy(p->log_template, sizeof p->log_template, PLEX_LOG_DEFAULT_TEMPLATE);
-    p->log_overwrite = jbool(pj, "log_overwrite", true);
-    p->log_prompt_path = jbool(pj, "log_prompt_path", false);
-    p->log_raw = jbool(pj, "log_raw", false);
-    p->cols = jint(pj, "cols", 120);
-    p->rows = jint(pj, "rows", 32);
-    if (p->cols < 20 || p->cols > 1000) p->cols = 120;
-    if (p->rows < 5 || p->rows > 300) p->rows = 32;
-    char scheme[32] = "";
-    jstr(pj, "color_scheme", scheme, sizeof scheme);
-    if (scheme[0] && plex_theme_find(scheme) >= 0) str_copy(p->color_scheme, sizeof p->color_scheme, scheme);
-    char family[64] = "";
-    jstr(pj, "font_family", family, sizeof family);
-    if (family[0]) str_copy(p->font_family, sizeof p->font_family, family);
-    p->font_size = jint(pj, "font_size", p->font_size);
-    if (p->font_size < 6) p->font_size = 6;
-    if (p->font_size > 32) p->font_size = 32;
-    p->cursor_style = jint(pj, "cursor_style", p->cursor_style);
-    if (p->cursor_style < 0 || p->cursor_style > 2) p->cursor_style = 0;
-    if (!p->id[0]) {
-        char *id = make_id();
-        str_copy(p->id, sizeof p->id, id);
-        free(id);
-    }
 }
 
 /* ---------------- settings.ini ---------------- */
@@ -651,145 +572,12 @@ static void load_settings_ini(Config *cfg, const IniDoc *d) {
     }
 }
 
-static bool load_settings_json_legacy(Config *cfg, const wchar_t *path) {
-    size_t len = 0;
-    char *text = read_utf8_file(path, &len);
-    if (!text) return false;
-    cJSON *root = cJSON_Parse(text);
-    free(text);
-    if (!root) return false;
-    int settings_ver = jint(root, "version", 1);
-    cfg->scrollback_lines = jint(root, "scrollback_lines", cfg->scrollback_lines);
-    if (cfg->scrollback_lines < 100) cfg->scrollback_lines = 100;
-    if (cfg->scrollback_lines > 50000) cfg->scrollback_lines = 50000;
-    cfg->confirm_multiline_paste = jbool(root, "confirm_multiline_paste", true);
-    cfg->copy_on_select = jbool(root, "copy_on_select", false);
-    cfg->font_size = jint(root, "font_size", 9);
-    if (cfg->font_size < 8) cfg->font_size = 8;
-    if (cfg->font_size > 28) cfg->font_size = 28;
-    char family[64] = "";
-    jstr(root, "font_family", family, sizeof family);
-    if (family[0]) str_copy(cfg->font_family, sizeof cfg->font_family, family);
-    char scheme[32] = "";
-    jstr(root, "color_scheme", scheme, sizeof scheme);
-    if (scheme[0] && plex_theme_find(scheme) >= 0) str_copy(cfg->color_scheme, sizeof cfg->color_scheme, scheme);
-    cfg->cursor_style = jint(root, "cursor_style", 0);
-    if (cfg->cursor_style < 0 || cfg->cursor_style > 2) cfg->cursor_style = 0;
-    jstr(root, "log_dir", cfg->log_dir, sizeof cfg->log_dir);
-    jstr(root, "session_dir", cfg->session_dir, sizeof cfg->session_dir);
-    cfg->zmodem_enabled = jbool(root, "zmodem_enabled", cfg->zmodem_enabled);
-    cfg->zmodem_close_on_done = jbool(root, "zmodem_close_on_done", cfg->zmodem_close_on_done);
-    jstr(root, "zmodem_dir", cfg->zmodem_dir, sizeof cfg->zmodem_dir);
-    jstr(root, "zmodem_upload_dir", cfg->zmodem_upload_dir, sizeof cfg->zmodem_upload_dir);
-    jstr(root, "last_profile", cfg->last_profile, sizeof cfg->last_profile);
-    if (!cfg->log_dir[0]) config_default_log_dir(cfg->log_dir, sizeof cfg->log_dir);
-    cfg->show_statusbar = jbool(root, "show_statusbar", cfg->show_statusbar);
-    cfg->show_quick_cmd = jbool(root, "show_quick_cmd", cfg->show_quick_cmd);
-    cfg->window_maximized = jbool(root, "window_maximized", cfg->window_maximized);
-    cfg->mouse_middle = jint(root, "mouse_middle", cfg->mouse_middle);
-    if (cfg->mouse_middle < 0 || cfg->mouse_middle > 2) cfg->mouse_middle = 0;
-    cfg->mouse_right = jint(root, "mouse_right", cfg->mouse_right);
-    if (cfg->mouse_right < 0 || cfg->mouse_right > 2) cfg->mouse_right = 1;
-    jstr(root, "word_delimiters", cfg->word_delimiters, sizeof cfg->word_delimiters);
-    if (settings_ver < 2 && strcmp(cfg->word_delimiters, "!\"$'()*;<>[\\]^`{|}") == 0) {
-        str_copy(cfg->word_delimiters, sizeof cfg->word_delimiters, PLEX_WORD_DELIM_DEFAULT);
-    }
-    cfg->startup_count = 0;
-    const cJSON *sarr = cJSON_GetObjectItemCaseSensitive(root, "startup_sessions");
-    if (cJSON_IsArray(sarr)) {
-        const cJSON *it = NULL;
-        cJSON_ArrayForEach(it, sarr) {
-            if (!cJSON_IsString(it) || !it->valuestring || !it->valuestring[0]) continue;
-            if (cfg->startup_count >= PLEX_MAX_STARTUP_SESSIONS) break;
-            str_copy(cfg->startup_sessions[cfg->startup_count], PLEX_PROFILE_ID_LEN, it->valuestring);
-            cfg->startup_count++;
-        }
-    }
-    const cJSON *karr = cJSON_GetObjectItemCaseSensitive(root, "keybindings");
-    if (cJSON_IsArray(karr)) {
-        cfg->keybind_count = 0;
-        const cJSON *it = NULL;
-        cJSON_ArrayForEach(it, karr) {
-            if (!cJSON_IsObject(it) || cfg->keybind_count >= PLEX_MAX_KEYBINDS) continue;
-            KeyBinding kb;
-            memset(&kb, 0, sizeof kb);
-            jstr(it, "combo", kb.combo, sizeof kb.combo);
-            if (!kb.combo[0]) continue;
-            kb.type = jint(it, "type", PLEX_KB_TYPE_MENU);
-            if (kb.type != PLEX_KB_TYPE_STRING) kb.type = PLEX_KB_TYPE_MENU;
-            kb.action = jint(it, "action", 0);
-            jstr(it, "param", kb.param, sizeof kb.param);
-            if (kb.type == PLEX_KB_TYPE_MENU && kb.action <= 0) continue;
-            cfg->keybinds[cfg->keybind_count++] = kb;
-        }
-        if (settings_ver < 2) {
-            KeyBinding defs[PLEX_MAX_KEYBINDS];
-            int defc = 0;
-            keymap_set_defaults(defs, &defc);
-            for (int i = 0; i < defc && cfg->keybind_count < PLEX_MAX_KEYBINDS; i++) {
-                const KeyBinding *d = &defs[i];
-                bool covered = false;
-                for (int j = 0; j < cfg->keybind_count; j++) {
-                    if (str_ieq(cfg->keybinds[j].combo, d->combo)) {
-                        covered = true;
-                        break;
-                    }
-                }
-                if (!covered) cfg->keybinds[cfg->keybind_count++] = *d;
-            }
-        }
-    }
-    cfg->restore_count = 0;
-    const cJSON *rarr = cJSON_GetObjectItemCaseSensitive(root, "restore_sessions");
-    if (cJSON_IsArray(rarr)) {
-        const cJSON *it = NULL;
-        cJSON_ArrayForEach(it, rarr) {
-            if (!cJSON_IsObject(it) || cfg->restore_count >= PLEX_MAX_RESTORE_SESSIONS) continue;
-            RestoreSession rs;
-            memset(&rs, 0, sizeof rs);
-            jstr(it, "id", rs.id, sizeof rs.id);
-            jstr(it, "name", rs.name, sizeof rs.name);
-            jstr(it, "host", rs.host, sizeof rs.host);
-            int port = jint(it, "port", 22);
-            if (port < 1 || port > 65535) port = 22;
-            rs.port = port;
-            char proto[16] = "ssh";
-            jstr(it, "protocol", proto, sizeof proto);
-            rs.protocol = str_ieq(proto, "telnet")   ? PLEX_PROTO_TELNET
-                          : (str_ieq(proto, "serial") ? PLEX_PROTO_SERIAL : PLEX_PROTO_SSH);
-            jstr(it, "username", rs.username, sizeof rs.username);
-            if (!rs.host[0] && !rs.name[0]) continue;
-            cfg->restore_sessions[cfg->restore_count++] = rs;
-        }
-    }
-    cfg->quick_cmd_count = 0;
-    const cJSON *qarr = cJSON_GetObjectItemCaseSensitive(root, "quick_cmds");
-    if (cJSON_IsArray(qarr)) {
-        const cJSON *it = NULL;
-        cJSON_ArrayForEach(it, qarr) {
-            if (!cJSON_IsObject(it) || cfg->quick_cmd_count >= PLEX_MAX_QUICK_CMDS) continue;
-            QuickCmd qc;
-            memset(&qc, 0, sizeof qc);
-            qc.enter = true;
-            jstr(it, "name", qc.name, sizeof qc.name);
-            jstr(it, "text", qc.text, sizeof qc.text);
-            qc.enter = jbool(it, "enter", true);
-            if (!qc.text[0]) continue;
-            cfg->quick_cmds[cfg->quick_cmd_count++] = qc;
-        }
-    }
-    cJSON_Delete(root);
-    return true;
-}
-
 bool config_load(Config *cfg) {
     config_defaults(cfg);
     wchar_t *dir = dir_data();
-    wchar_t ipath[MAX_PATH], jpath[MAX_PATH], bak[MAX_PATH];
+    wchar_t ipath[MAX_PATH];
     _snwprintf(ipath, MAX_PATH, L"%ls\\%ls", dir, SETTINGS_INI);
-    _snwprintf(jpath, MAX_PATH, L"%ls\\%ls", dir, SETTINGS_JSON);
-    _snwprintf(bak, MAX_PATH, L"%ls\\%ls", dir, SETTINGS_JSON_MIGRATED);
-    ipath[MAX_PATH - 1] = jpath[MAX_PATH - 1] = bak[MAX_PATH - 1] = 0;
+    ipath[MAX_PATH - 1] = 0;
 
     char pointed[512] = "";
     bool have_ptr = read_session_dir_pointer(pointed, sizeof pointed);
@@ -826,10 +614,6 @@ bool config_load(Config *cfg) {
                 load_settings_ini(cfg, d);
                 ini_free(d);
             }
-        } else if (load_settings_json_legacy(cfg, jpath)) {
-            /* One-time migration: settings.json -> settings.ini. */
-            write_settings_ini(cfg, ipath);
-            MoveFileExW(jpath, bak, MOVEFILE_REPLACE_EXISTING);
         }
         /* Previous versions kept settings.ini in the default directory even
            when SessionDir pointed elsewhere: move it into the session dir. */
@@ -1103,96 +887,6 @@ static bool profile_exists_in_folder(const Config *cfg, const char *folder, cons
     return false;
 }
 
-/* Make a legacy profile name/folder safe for use as a file/directory name. */
-static void sanitize_component(const char *in, char *out, size_t cap) {
-    if (!in) in = "";
-    wchar_t *w = utf8_to_wide(in);
-    if (!w) {
-        str_copy(out, cap, "会话");
-        return;
-    }
-    size_t n = wcslen(w);
-    for (size_t i = 0; i < n; i++) {
-        wchar_t c = w[i];
-        if (c < 0x20 || c == L'<' || c == L'>' || c == L':' || c == L'"' || c == L'/' || c == L'\\' ||
-            c == L'|' || c == L'?' || c == L'*')
-            w[i] = L'_';
-    }
-    while (n > 0 && (w[n - 1] == L' ' || w[n - 1] == L'.')) w[--n] = 0;
-    if (n == 0) {
-        free(w);
-        str_copy(out, cap, "会话");
-        return;
-    }
-    char *u = wide_to_utf8(w);
-    free(w);
-    if (!u) {
-        str_copy(out, cap, "会话");
-        return;
-    }
-    StrBuf err;
-    sb_init(&err);
-    if (!xsh_name_is_valid(u, &err)) {
-        /* Reserved device name (CON/PRN/...) or too long: prefix/shorten. */
-        char tmp[160];
-        snprintf(tmp, sizeof tmp, "_%.100s", u);
-        str_copy(out, cap, tmp);
-    } else {
-        str_copy(out, cap, u);
-    }
-    sb_free(&err);
-    free(u);
-}
-
-static void migrate_sessions_json(const Config *cfg, const wchar_t *root) {
-    wchar_t jpath[MAX_PATH], bak[MAX_PATH];
-    _snwprintf(jpath, MAX_PATH, L"%ls\\%ls", root, SESSIONS_JSON);
-    _snwprintf(bak, MAX_PATH, L"%ls\\%ls", root, SESSIONS_JSON_MIGRATED);
-    jpath[MAX_PATH - 1] = bak[MAX_PATH - 1] = 0;
-    size_t len = 0;
-    char *text = read_utf8_file(jpath, &len);
-    if (!text) return;
-    cJSON *jroot = cJSON_Parse(text);
-    free(text);
-    if (!jroot) return;
-    const cJSON *arr = cJSON_GetObjectItemCaseSensitive(jroot, "profiles");
-    if (cJSON_IsArray(arr)) {
-        const cJSON *it = NULL;
-        cJSON_ArrayForEach(it, arr) {
-            if (!cJSON_IsObject(it)) continue;
-            Profile p;
-            parse_profile_legacy(it, &p);
-            char safe_name[128] = "";
-            sanitize_component(p.name, safe_name, sizeof safe_name);
-            str_copy(p.name, sizeof p.name, safe_name);
-            xsh_normalize_folder(p.folder, sizeof p.folder);
-            StrBuf verr;
-            sb_init(&verr);
-            if (!xsh_folder_is_valid(p.folder, &verr)) p.folder[0] = 0;
-            sb_free(&verr);
-            wchar_t fdir[MAX_PATH];
-            if (build_folder_path_w(root, p.folder, fdir, MAX_PATH)) win_ensure_dir(fdir);
-            wchar_t target[MAX_PATH];
-            char use_name[128];
-            str_copy(use_name, sizeof use_name, p.name);
-            if (!build_session_path_w(root, p.folder, use_name, target, MAX_PATH)) continue;
-            for (int n = 2; n < 1000 && GetFileAttributesW(target) != INVALID_FILE_ATTRIBUTES; n++) {
-                snprintf(use_name, sizeof use_name, "%.112s (%d)", p.name, n);
-                if (!build_session_path_w(root, p.folder, use_name, target, MAX_PATH)) break;
-            }
-            if (GetFileAttributesW(target) != INVALID_FILE_ATTRIBUTES) continue;
-            StrBuf werr;
-            sb_init(&werr);
-            if (xsh_profile_write(target, &p, false, NULL, &werr)) {
-                str_copy(p.name, sizeof p.name, use_name);
-            }
-            sb_free(&werr);
-        }
-    }
-    cJSON_Delete(jroot);
-    if (GetFileAttributesW(jpath) != INVALID_FILE_ATTRIBUTES) MoveFileExW(jpath, bak, MOVEFILE_REPLACE_EXISTING);
-}
-
 static void scan_dir_rec(Config *cfg, const wchar_t *dir_w, const char *rel, int depth) {
     wchar_t pattern[MAX_PATH];
     if (wcslen(dir_w) + 3 >= MAX_PATH) return;
@@ -1261,7 +955,6 @@ bool config_load_sessions_from_dir(Config *cfg, const char *dir_utf8) {
     win_ensure_dir(root);
     cfg->profile_count = 0;
     cfg->session_folder_count = 0;
-    migrate_sessions_json(cfg, root);
     scan_dir_rec(cfg, root, "", 0);
     if (cfg->session_folder_count > 1) {
         qsort(cfg->session_folders, (size_t)cfg->session_folder_count, sizeof cfg->session_folders[0], cmp_folder);

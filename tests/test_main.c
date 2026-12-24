@@ -666,36 +666,20 @@ static void test_config_options(void) {
     CHECK(back->startup_count == 2);
     CHECK(back->keybind_count == 57);
 
-    /* version 1 settings only had the original shortcut set: newer defaults are merged in */
-    wchar_t spath2[MAX_PATH];
+    /* Legacy settings.json is no longer read or migrated. */
     DeleteFileW(ptrpath);
-    DeleteFileW(spath);
-    DeleteFileW(defini);
-    _snwprintf(spath, MAX_PATH, L"%ls\\settings.json", g_tmp);
-    _snwprintf(spath2, MAX_PATH, L"%ls\\settings.json.migrated", g_tmp);
-    DeleteFileW(spath2);
     write_file_utf8(spath,
                     "{\"version\":1,\"keybindings\":[{\"combo\":\"Ctrl+Shift+K\",\"type\":0,\"action\":1010,"
                     "\"param\":\"\"}]}");
-    Config *mig = xcalloc(1, sizeof(Config));
-    CHECK(config_load(mig));
-    CHECK_STR_EQ(mig->keybinds[0].combo, "Ctrl+Shift+K");
-    bool mig_altn = false, mig_f1 = false;
-    for (int i = 0; i < mig->keybind_count; i++) {
-        if (keymap_match(mig->keybinds[i].combo, 'N', false, false, true) &&
-            mig->keybinds[i].action == IDM_FILE_NEW_SESSION)
-            mig_altn = true;
-        if (keymap_match(mig->keybinds[i].combo, VK_F1, true, false, false) &&
-            mig->keybinds[i].action == IDM_QUICKCMD_BASE)
-            mig_f1 = true;
-        for (int j = i + 1; j < mig->keybind_count; j++) CHECK(!str_ieq(mig->keybinds[i].combo, mig->keybinds[j].combo));
-    }
-    CHECK(mig_altn && mig_f1);
-    CHECK(GetFileAttributesW(spath) == INVALID_FILE_ATTRIBUTES);
-    CHECK(GetFileAttributesW(spath2) != INVALID_FILE_ATTRIBUTES);
-    _snwprintf(spath, MAX_PATH, L"%ls\\settings.ini", g_tmp);
+    Config *ign = xcalloc(1, sizeof(Config));
+    CHECK(config_load(ign));
+    CHECK(ign->mouse_middle == 0);
+    CHECK(ign->keybind_count == 57);
+    CHECK(!str_ieq(ign->keybinds[0].combo, "Ctrl+Shift+K"));
     CHECK(GetFileAttributesW(spath) != INVALID_FILE_ATTRIBUTES);
-    free(mig);
+    CHECK(GetFileAttributesW(defini) == INVALID_FILE_ATTRIBUTES);
+    free(ign);
+    DeleteFileW(spath);
 
     free(q);
     free(other);
@@ -1659,40 +1643,11 @@ static void test_settings_and_migration(void) {
     CHECK_STR_EQ(back->restore_sessions[0].username, "tuser");
     free(back);
 
-    /* Legacy settings.json -> settings.ini migration. */
-    DeleteFileW(ipath);
-    DeleteFileW(ptrpath);
-    wchar_t migrated[MAX_PATH];
-    _snwprintf(migrated, MAX_PATH, L"%ls\\settings.json.migrated", g_tmp);
-    DeleteFileW(migrated);
-    write_file_utf8(jpath,
-                    "{\"version\":1,\"mouse_middle\":1,\"session_dir\":\"\","
-                    "\"startup_sessions\":[\"a\",\"b\"],"
-                    "\"quick_cmds\":[{\"name\":\"q\",\"text\":\"pwd\",\"enter\":false}],"
-                    "\"restore_sessions\":[{\"id\":\"r1\",\"name\":\"R\",\"host\":\"h\",\"port\":23,"
-                    "\"protocol\":\"telnet\",\"username\":\"u\"}],"
-                    "\"keybindings\":[{\"combo\":\"Ctrl+Shift+K\",\"type\":0,\"action\":1010,\"param\":\"\"}]}");
-    Config *mig = xcalloc(1, sizeof(Config));
-    CHECK(config_load(mig));
-    CHECK(GetFileAttributesW(jpath) == INVALID_FILE_ATTRIBUTES);
-    CHECK(GetFileAttributesW(migrated) != INVALID_FILE_ATTRIBUTES);
-    CHECK(GetFileAttributesW(defipath) != INVALID_FILE_ATTRIBUTES);
-    CHECK(mig->mouse_middle == 1);
-    CHECK(mig->startup_count == 2);
-    CHECK_STR_EQ(mig->startup_sessions[0], "a");
-    CHECK(mig->quick_cmd_count == 1 && !mig->quick_cmds[0].enter);
-    CHECK(mig->restore_count == 1 && mig->restore_sessions[0].port == 23);
-    CHECK_STR_EQ(mig->restore_sessions[0].protocol == PLEX_PROTO_TELNET ? "telnet" : "", "telnet");
-    CHECK(mig->keybind_count >= 54);
-    CHECK_STR_EQ(mig->keybinds[0].combo, "Ctrl+Shift+K");
-    char *mig_ini = read_file_utf8(defipath, NULL);
-    CHECK(mig_ini && strstr(mig_ini, "MouseMiddle=1") != NULL);
-    free(mig_ini);
-    free(mig);
-
     /* settings.ini from an older version in the default directory moves into
        the session directory on load; deleting it from the old directory is
        also covered. */
+    DeleteFileW(ptrpath);
+    DeleteFileW(ipath);
     DeleteFileW(defipath);
     {
         wchar_t odir[MAX_PATH];
@@ -1720,90 +1675,33 @@ static void test_settings_and_migration(void) {
         free(mc);
     }
 
-    /* Legacy sessions.json -> per-host .xsh migration. */
+    /* Legacy sessions.json is ignored and left untouched. */
     wchar_t mdir[MAX_PATH];
     _snwprintf(mdir, MAX_PATH, L"%ls\\sess_migrate", g_tmp);
     CreateDirectoryW(mdir, NULL);
     char mdiru[512];
     dir_to_utf8(mdir, mdiru, sizeof mdiru);
-    char *enc = secret_protect_b64("oldpass123");
-    CHECK(enc != NULL);
-    StrBuf sb;
-    sb_init(&sb);
-    sb_appendf(&sb,
-               "{\"profiles\":["
-               "{\"id\":\"oldid1\",\"name\":\"旧会话\",\"folder\":\"\",\"host\":\"192.0.2.30\",\"port\":2222,"
-               "\"username\":\"root\",\"protocol\":\"ssh\",\"auth\":\"password\",\"remember_password\":true,"
-               "\"password_enc\":\"%s\",\"log_template\":\"x.log\",\"cols\":100,\"rows\":40,\"font_size\":10},"
-               "{\"id\":\"oldid2\",\"name\":\"旧会话\",\"folder\":\"\",\"host\":\"192.0.2.31\",\"port\":22,"
-               "\"username\":\"root\",\"protocol\":\"ssh\",\"auth\":\"password\"},"
-               "{\"id\":\"oldid3\",\"name\":\"Telnet 会话\",\"folder\":\"office\",\"host\":\"192.0.2.32\",\"port\":23,"
-               "\"username\":\"\",\"protocol\":\"telnet\",\"auth\":\"password\"}]}",
-               enc ? enc : "");
-    free(enc);
     wchar_t sj[MAX_PATH];
     _snwprintf(sj, MAX_PATH, L"%ls\\sessions.json", mdir);
-    write_file_utf8(sj, sb.data ? sb.data : "");
-    sb_free(&sb);
-
+    write_file_utf8(sj, "{\"profiles\":[{\"id\":\"oldid1\",\"name\":\"旧会话\",\"host\":\"192.0.2.30\"}]}");
     Config *mcfg = xcalloc(1, sizeof(Config));
     config_defaults(mcfg);
     str_copy(mcfg->session_dir, sizeof mcfg->session_dir, mdiru);
     CHECK(config_load_sessions_from_dir(mcfg, mdiru));
-    CHECK(GetFileAttributesW(sj) == INVALID_FILE_ATTRIBUTES);
-    wchar_t smig[MAX_PATH];
-    _snwprintf(smig, MAX_PATH, L"%ls\\sessions.json.migrated", mdir);
-    CHECK(GetFileAttributesW(smig) != INVALID_FILE_ATTRIBUTES);
-    CHECK(mcfg->profile_count == 3);
-    int p1 = config_find_profile_by_name_in_folder(mcfg, "旧会话", "");
-    int p2 = config_find_profile_by_name_in_folder(mcfg, "旧会话 (2)", "");
-    int p3 = config_find_profile_by_name_in_folder(mcfg, "Telnet 会话", "office");
-    CHECK(p1 >= 0 && p2 >= 0 && p3 >= 0);
-    if (p1 >= 0) {
-        CHECK_STR_EQ(mcfg->profiles[p1].id, "oldid1");
-        CHECK(mcfg->profiles[p1].port == 2222);
-        CHECK(mcfg->profiles[p1].cols == 100 && mcfg->profiles[p1].rows == 40);
-        char pw[128] = "";
-        CHECK(profile_get_password(&mcfg->profiles[p1], pw, sizeof pw));
-        CHECK_STR_EQ(pw, "oldpass123");
-        char xp[1024] = "";
-        CHECK(config_profile_path_utf8(mcfg, p1, xp, sizeof xp));
-        wchar_t *xw = utf8_to_wide(xp);
-        char *xraw = xw ? read_file_utf8(xw, NULL) : NULL;
-        free(xw);
-        CHECK(xraw != NULL);
-        if (xraw) {
-            CHECK(strstr(xraw, "Version=0.1.0") != NULL);
-            CHECK(strstr(xraw, "oldpass123") == NULL);
-            IniDoc *xd = ini_parse(xraw, strlen(xraw), false);
-            const char *pwf = ini_get(xd, "CONNECTION:AUTHENTICATION", "Password");
-            char dec[128] = "";
-            CHECK(pwf && xsh_password_decrypt(pwf, dec, sizeof dec));
-            CHECK_STR_EQ(dec, "oldpass123");
-            ini_free(xd);
-            free(xraw);
-        }
-    }
-    if (p3 >= 0) {
-        CHECK(mcfg->profiles[p3].protocol == PLEX_PROTO_TELNET);
-        CHECK(mcfg->profiles[p3].port == 23);
-    }
+    CHECK(mcfg->profile_count == 0);
+    CHECK(GetFileAttributesW(sj) != INVALID_FILE_ATTRIBUTES);
     free(mcfg);
     free(cfg);
 }
 
 static void test_settings_find_binding_merge(void) {
-    /* Version 2 settings saved before terminal Find existed must gain
+    /* Settings saved before terminal Find existed must gain
        Ctrl+F / F3 / Shift+F3 defaults on load without overriding custom keys. */
-    wchar_t ipath[MAX_PATH], jpath[MAX_PATH], ptr[MAX_PATH], migrated[MAX_PATH];
+    wchar_t ipath[MAX_PATH], ptr[MAX_PATH];
     _snwprintf(ipath, MAX_PATH, L"%ls\\settings.ini", g_tmp);
-    _snwprintf(jpath, MAX_PATH, L"%ls\\settings.json", g_tmp);
     _snwprintf(ptr, MAX_PATH, L"%ls\\session_dir.txt", g_tmp);
-    _snwprintf(migrated, MAX_PATH, L"%ls\\settings.json.migrated", g_tmp);
     DeleteFileW(ipath);
-    DeleteFileW(jpath);
     DeleteFileW(ptr);
-    DeleteFileW(migrated);
 
     write_file_utf8(ipath, "[General]\nVersion=2\n[KeyBinding.0]\nCombo=Ctrl+Shift+K\nType=0\nAction=1010\nParam=\n");
     Config *ini = xcalloc(1, sizeof(Config));
@@ -1824,29 +1722,6 @@ static void test_settings_find_binding_merge(void) {
     CHECK_STR_EQ(ini->keybinds[0].combo, "Ctrl+Shift+K");
     free(ini);
     DeleteFileW(ipath);
-
-    write_file_utf8(jpath,
-                    "{\"version\":2,\"keybindings\":[{\"combo\":\"Ctrl+Shift+C\",\"type\":0,\"action\":1010,"
-                    "\"param\":\"\"}]}");
-    Config *cfg = xcalloc(1, sizeof(Config));
-    CHECK(config_load(cfg));
-    bool ctrl_f = false, f3 = false, sf3 = false;
-    for (int i = 0; i < cfg->keybind_count; i++) {
-        if (keymap_match(cfg->keybinds[i].combo, 'F', true, false, false) &&
-            cfg->keybinds[i].action == IDM_EDIT_FIND)
-            ctrl_f = true;
-        if (keymap_match(cfg->keybinds[i].combo, VK_F3, false, false, false) &&
-            cfg->keybinds[i].action == IDM_EDIT_FIND_NEXT)
-            f3 = true;
-        if (keymap_match(cfg->keybinds[i].combo, VK_F3, false, true, false) &&
-            cfg->keybinds[i].action == IDM_EDIT_FIND_PREV)
-            sf3 = true;
-    }
-    CHECK(ctrl_f && f3 && sf3);
-    free(cfg);
-    DeleteFileW(ipath);
-    DeleteFileW(jpath);
-    DeleteFileW(migrated);
     DeleteFileW(ptr);
 }
 
