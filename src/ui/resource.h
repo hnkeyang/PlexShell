@@ -93,6 +93,7 @@
 #define IDC_LOG_OVERWRITE         329
 #define IDC_LOG_PROMPT            330
 #define IDC_LOG_RAW               331
+#define IDC_FOLDER                332
 
 /* Quick connect dialog controls */
 #define IDC_Q_HOST                340

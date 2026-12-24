@@ -1377,10 +1377,14 @@ static void panel_context_menu(HWND hwnd, int profile_index, int sx, int sy) {
     if (profile_index < 0 || profile_index >= g_app.cfg->profile_count) return;
     g_app.panel_selected = profile_index;
     InvalidateRect(hwnd, NULL, FALSE);
+    bool in_links = str_ieq(g_app.cfg->profiles[profile_index].folder, "Links");
     HMENU m = CreatePopupMenu();
     AppendMenuW(m, MF_STRING, 1, L"连接");
     AppendMenuW(m, MF_STRING, 2, L"编辑");
     AppendMenuW(m, MF_STRING, 3, L"复制");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    if (!in_links) AppendMenuW(m, MF_STRING, 5, L"添加到链接栏");
+    AppendMenuW(m, MF_STRING, 6, L"移动到文件夹(&M)...");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, 4, L"删除");
     Pane *ap = App_ActivePane();
@@ -1397,6 +1401,60 @@ static void panel_context_menu(HWND hwnd, int profile_index, int sx, int sy) {
         PostMessageW(g_app.main, WM_COMMAND, MAKEWPARAM(IDC_PANEL_DUPLICATE_INTERNAL, 0), 0);
     } else if (cmd == 4) {
         PostMessageW(g_app.main, WM_COMMAND, MAKEWPARAM(IDC_PANEL_DELETE_INTERNAL, 0), 0);
+    } else if (cmd == 5) {
+        App_AddProfileToLinks(profile_index);
+    } else if (cmd == 6) {
+        dialogs_move_profile_to_folder(g_app.main, profile_index);
+    }
+}
+
+static void panel_folder_menu(HWND hwnd, const char *folder, int sx, int sy) {
+    (void)hwnd;
+    bool is_default = !folder || !folder[0];
+    bool is_links = folder && str_ieq(folder, "Links");
+    HMENU m = CreatePopupMenu();
+    if (!m) return;
+    AppendMenuW(m, MF_STRING, 1, L"新建会话...");
+    AppendMenuW(m, MF_STRING, 2, is_default ? L"新建文件夹..." : L"新建子文件夹...");
+    if (!is_default && !is_links) {
+        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(m, MF_STRING, 3, L"重命名文件夹...");
+        AppendMenuW(m, MF_STRING, 4, L"删除文件夹");
+    }
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, 5, L"刷新");
+    SetForegroundWindow(g_app.main);
+    int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, sx, sy, 0,
+                                  g_app.main, NULL);
+    DestroyMenu(m);
+    PostMessageW(g_app.main, WM_NULL, 0, 0);
+    if (cmd == 1) {
+        dialogs_show_session_in_folder(g_app.main, -1, is_default ? "" : folder);
+    } else if (cmd == 2) {
+        dialogs_create_folder(g_app.main, is_default ? "" : folder);
+    } else if (cmd == 3) {
+        dialogs_rename_folder(g_app.main, folder);
+    } else if (cmd == 4) {
+        dialogs_delete_folder(g_app.main, folder);
+    } else if (cmd == 5) {
+        App_PanelRebuild();
+    }
+}
+
+static void panel_blank_menu(int sx, int sy) {
+    HMENU m = CreatePopupMenu();
+    if (!m) return;
+    AppendMenuW(m, MF_STRING, 1, L"新建文件夹...");
+    AppendMenuW(m, MF_STRING, 2, L"刷新");
+    SetForegroundWindow(g_app.main);
+    int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, sx, sy, 0,
+                                  g_app.main, NULL);
+    DestroyMenu(m);
+    PostMessageW(g_app.main, WM_NULL, 0, 0);
+    if (cmd == 1) {
+        dialogs_create_folder(g_app.main, "");
+    } else if (cmd == 2) {
+        App_PanelRebuild();
     }
 }
 
@@ -1594,21 +1652,26 @@ static LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             GetClientRect(hwnd, &crc);
             int hh = panel_header_h();
             int fh = panel_footer_h();
+            POINT sp = pt;
+            ClientToScreen(hwnd, &sp);
             if (pt.y >= hh && pt.y < crc.bottom - fh) {
                 int y = hh - g_app.panel_scroll;
+                bool hit = false;
                 for (int i = 0; i < g_app.panel_row_count; i++) {
                     PanelRow *row = &g_app.panel_rows[i];
                     int row_h = row->header ? panel_row_header_h() : panel_row_session_h();
                     if (pt.y >= y && pt.y < y + row_h) {
-                        if (!row->header) {
-                            POINT sp = pt;
-                            ClientToScreen(hwnd, &sp);
+                        hit = true;
+                        if (row->header) {
+                            panel_folder_menu(hwnd, row->folder, sp.x, sp.y);
+                        } else {
                             panel_context_menu(hwnd, row->profile, sp.x, sp.y);
                         }
                         break;
                     }
                     y += row_h;
                 }
+                if (!hit) panel_blank_menu(sp.x, sp.y);
             }
             return 0;
         }

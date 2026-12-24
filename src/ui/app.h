@@ -208,6 +208,7 @@ void App_OnSessionLog(Pane *p, bool active, const char *path, const char *err);
 void App_ApplyDpi(int dpi);
 void App_ZoomFont(int delta);
 void App_AddActiveSessionToLinks(void);
+void App_AddProfileToLinks(int index);
 void App_MoveLinkSession(int from_pos, int to_pos);
 void App_DeleteProfile(int index);
 const PlexTheme *pane_theme(Pane *p);
@@ -266,11 +267,18 @@ void renderer_paint(Pane *p);
 
 /* dialogs.c */
 void dialogs_show_session(HWND parent, int profile_index);
+void dialogs_show_session_in_folder(HWND parent, int profile_index, const char *folder);
 void dialogs_show_quick(HWND parent);
 void dialogs_show_options(HWND parent);
 bool dialogs_show_quickcmd(HWND parent, bool edit, QuickCmd *cmd);
 bool dialogs_ask_prompt(HWND parent, const wchar_t *title, const wchar_t *text, bool echo, wchar_t *out, size_t cap);
+bool dialogs_ask_prompt_init(HWND parent, const wchar_t *title, const wchar_t *text, const wchar_t *initial,
+                             bool echo, wchar_t *out, size_t cap);
 bool dialogs_ask_confirm(HWND parent, const wchar_t *title, const wchar_t *text);
+void dialogs_create_folder(HWND parent, const char *parent_folder);
+void dialogs_rename_folder(HWND parent, const char *rel);
+void dialogs_delete_folder(HWND parent, const char *rel);
+void dialogs_move_profile_to_folder(HWND parent, int profile_index);
 bool dialogs_browse_key(HWND parent, wchar_t *path, size_t cap);
 bool dialogs_browse_logfile(HWND parent, const wchar_t *initial, wchar_t *out, size_t cap);
 bool dialogs_browse_folder(HWND parent, wchar_t *path, size_t cap);

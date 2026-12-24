@@ -429,15 +429,15 @@ static void panel_duplicate_selected(void) {
     for (int n = 1; n < 1000; n++) {
         if (n == 1) snprintf(name, sizeof name, "%.100s - 副本", base);
         else snprintf(name, sizeof name, "%.100s - 副本 (%d)", base, n);
-        if (config_find_profile_by_name(g_app.cfg, name) < 0) break;
+        if (config_find_profile_by_name_in_folder(g_app.cfg, name, np.folder) < 0) break;
     }
     str_copy(np.name, sizeof np.name, name);
     np.id[0] = 0;
     StrBuf err;
     sb_init(&err);
     if (profile_add(g_app.cfg, &np, &err)) {
-        App_SaveConfig();
-        g_app.panel_selected = g_app.cfg->profile_count - 1;
+        int ni = config_find_profile_by_id(g_app.cfg, np.id);
+        if (ni >= 0) g_app.panel_selected = ni;
         App_PanelRebuild();
         App_RefreshChrome();
     } else {

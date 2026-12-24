@@ -257,13 +257,39 @@ void App_UpdateWindowTitle(void) {
     SetWindowTextW(g_app.main, title);
 }
 
+static int folder_name_cmp(const void *a, const void *b) {
+    const char *fa = (const char *)a;
+    const char *fb = (const char *)b;
+    if (fa[0] == 0 || fb[0] == 0) {
+        if (fa[0] == 0 && fb[0] == 0) return 0;
+        return fa[0] == 0 ? -1 : 1;
+    }
+    return _stricmp(fa, fb);
+}
+
 void App_PanelRebuild(void) {
     App *app = &g_app;
     Config *cfg = app->cfg;
     app->panel_row_count = 0;
     if (!cfg) return;
+    char sel_id[PLEX_PROFILE_ID_LEN] = "";
+    if (app->panel_selected >= 0 && app->panel_selected < cfg->profile_count) {
+        str_copy(sel_id, sizeof sel_id, cfg->profiles[app->panel_selected].id);
+    }
     char folders[PLEX_MAX_PROFILES][128];
     int folder_count = 0;
+    str_copy(folders[folder_count++], sizeof folders[0], "");
+    for (int i = 0; i < cfg->session_folder_count && folder_count < PLEX_MAX_PROFILES; i++) {
+        if (!cfg->session_folders[i][0]) continue;
+        bool found = false;
+        for (int j = 0; j < folder_count; j++) {
+            if (str_ieq(folders[j], cfg->session_folders[i])) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) str_copy(folders[folder_count++], sizeof folders[0], cfg->session_folders[i]);
+    }
     for (int i = 0; i < cfg->profile_count; i++) {
         const char *f = cfg->profiles[i].folder;
         bool found = false;
@@ -275,6 +301,7 @@ void App_PanelRebuild(void) {
         }
         if (!found && folder_count < PLEX_MAX_PROFILES) str_copy(folders[folder_count++], sizeof folders[0], f);
     }
+    if (folder_count > 1) qsort(folders, (size_t)folder_count, sizeof folders[0], folder_name_cmp);
     for (int j = 0; j < folder_count; j++) {
         if (app->panel_row_count >= PLEX_MAX_PROFILES * 2) break;
         PanelRow *h = &app->panel_rows[app->panel_row_count++];
@@ -293,8 +320,13 @@ void App_PanelRebuild(void) {
             }
         }
     }
+    if (sel_id[0]) {
+        int ni = config_find_profile_by_id(cfg, sel_id);
+        if (ni >= 0) app->panel_selected = ni;
+    }
     if (cfg->profile_count == 0) app->panel_selected = -1;
     else if (app->panel_selected >= cfg->profile_count) app->panel_selected = cfg->profile_count - 1;
+    else if (app->panel_selected < 0) app->panel_selected = 0;
     app->panel_scroll = 0;
     App_PanelRefresh();
     App_TabbarRefresh();
@@ -415,13 +447,19 @@ void App_ZoomFont(int delta) {
         if (fs > 32) fs = 32;
         if (fs == ap->profile.font_size) return;
         int idx = config_find_profile_by_id(g_app.cfg, ap->profile.id);
-        if (idx >= 0) g_app.cfg->profiles[idx].font_size = fs;
+        if (idx >= 0) {
+            Profile np = g_app.cfg->profiles[idx];
+            np.font_size = fs;
+            StrBuf err;
+            sb_init(&err);
+            profile_update(g_app.cfg, idx, &np, &err);
+            sb_free(&err);
+        }
         ZoomCtx z = { ap->profile.id, fs };
         for (int i = 0; i < g_app.tab_count; i++) {
             if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], pane_zoom_apply, &z);
         }
         App_RefreshChrome();
-        config_save(g_app.cfg);
         return;
     }
     int fs = delta == 0 ? 9 : g_app.cfg->font_size + delta;
@@ -480,15 +518,41 @@ void App_DeleteProfile(int index) {
     msg[511] = 0;
     free(wn);
     if (MessageBoxW(g_app.main, msg, L"删除会话", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
-    profile_delete(cfg, index);
+    if (!profile_delete(cfg, index)) {
+        MessageBoxW(g_app.main, L"无法删除会话文件（文件可能正被其他程序占用）。", L"删除会话", MB_OK | MB_ICONWARNING);
+        return;
+    }
     if (g_app.panel_selected >= cfg->profile_count) g_app.panel_selected = cfg->profile_count - 1;
-    App_SaveConfig();
     App_PanelRebuild();
     App_RefreshChrome();
 }
 
 static bool link_folder_is_links(const char *folder) {
     return folder && str_ieq(folder, "Links");
+}
+
+void App_AddProfileToLinks(int index) {
+    Config *cfg = g_app.cfg;
+    if (!cfg || index < 0 || index >= cfg->profile_count) return;
+    char id[PLEX_PROFILE_ID_LEN];
+    str_copy(id, sizeof id, cfg->profiles[index].id);
+    StrBuf err;
+    sb_init(&err);
+    if (!sessions_add_to_links(cfg, index, &err)) {
+        wchar_t *we = utf8_to_wide(err.data ? err.data : "无法添加到链接栏。");
+        MessageBoxW(g_app.main, we, L"添加到链接栏", MB_OK | MB_ICONWARNING);
+        free(we);
+        sb_free(&err);
+        return;
+    }
+    sb_free(&err);
+    int ni = config_find_profile_by_id(cfg, id);
+    if (ni >= 0) {
+        g_app.panel_selected = ni;
+        App_OnProfileUpdated(&cfg->profiles[ni]);
+    }
+    App_PanelRebuild();
+    App_RefreshChrome();
 }
 
 void App_AddActiveSessionToLinks(void) {
@@ -499,40 +563,40 @@ void App_AddActiveSessionToLinks(void) {
         return;
     }
     int idx = p->profile.id[0] ? config_find_profile_by_id(cfg, p->profile.id) : -1;
-    if (idx < 0) {
-        if (cfg->profile_count >= PLEX_MAX_PROFILES) {
-            MessageBeep(MB_ICONWARNING);
-            return;
-        }
-        Profile np = p->profile;
-        if (!np.name[0]) str_copy(np.name, sizeof np.name, np.host[0] ? np.host : "会话");
-        if (config_find_profile_by_name(cfg, np.name) >= 0) {
-            char base[96];
-            str_copy(base, sizeof base, np.name);
-            for (int n = 2; n < 1000; n++) {
-                snprintf(np.name, sizeof np.name, "%.90s (%d)", base, n);
-                if (config_find_profile_by_name(cfg, np.name) < 0) break;
-            }
-        }
-        str_copy(np.folder, sizeof np.folder, "Links");
-        np.id[0] = 0;
-        StrBuf err;
-        sb_init(&err);
-        bool added = profile_add(cfg, &np, &err);
-        sb_free(&err);
-        if (!added) {
-            MessageBeep(MB_ICONWARNING);
-            return;
-        }
-        str_copy(p->profile.id, sizeof p->profile.id, np.id);
-        str_copy(p->profile.folder, sizeof p->profile.folder, "Links");
-        str_copy(p->profile.name, sizeof p->profile.name, np.name);
-    } else {
+    if (idx >= 0) {
         if (link_folder_is_links(cfg->profiles[idx].folder)) return;
-        str_copy(cfg->profiles[idx].folder, sizeof cfg->profiles[idx].folder, "Links");
-        str_copy(p->profile.folder, sizeof p->profile.folder, "Links");
+        App_AddProfileToLinks(idx);
+        return;
     }
-    App_SaveConfig();
+    if (cfg->profile_count >= PLEX_MAX_PROFILES) {
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+    Profile np = p->profile;
+    if (!np.name[0]) str_copy(np.name, sizeof np.name, np.host[0] ? np.host : "会话");
+    str_copy(np.folder, sizeof np.folder, "Links");
+    if (config_find_profile_by_name_in_folder(cfg, np.name, "Links") >= 0) {
+        char base[96];
+        str_copy(base, sizeof base, np.name);
+        for (int n = 2; n < 1000; n++) {
+            snprintf(np.name, sizeof np.name, "%.90s (%d)", base, n);
+            if (config_find_profile_by_name_in_folder(cfg, np.name, "Links") < 0) break;
+        }
+    }
+    np.id[0] = 0;
+    StrBuf err;
+    sb_init(&err);
+    bool added = profile_add(cfg, &np, &err);
+    if (!added) {
+        wchar_t *we = utf8_to_wide(err.data ? err.data : "无法添加到链接栏。");
+        MessageBoxW(g_app.main, we, L"添加到链接栏", MB_OK | MB_ICONWARNING);
+        free(we);
+        sb_free(&err);
+        return;
+    }
+    sb_free(&err);
+    p->profile = np;
+    g_app.panel_selected = config_find_profile_by_id(cfg, np.id);
     App_PanelRebuild();
     App_RefreshChrome();
 }
@@ -553,7 +617,6 @@ void App_MoveLinkSession(int from_pos, int to_pos) {
         for (int i = from_pos; i > to_pos; i--) cfg->profiles[slots[i]] = cfg->profiles[slots[i - 1]];
     }
     cfg->profiles[slots[to_pos]] = saved;
-    App_SaveConfig();
     App_PanelRebuild();
     App_RefreshChrome();
 }

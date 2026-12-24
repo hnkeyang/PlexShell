@@ -3,6 +3,7 @@
 #include "core/keymap.h"
 #include "core/logger.h"
 #include "core/util.h"
+#include "core/xsh.h"
 #include "ui/resource.h"
 
 #include <commctrl.h>
@@ -154,6 +155,7 @@ typedef struct {
     Profile p;
     char password[512];
     char passphrase[512];
+    char prefill_folder[128];
     HWND pages[SESSION_PAGE_COUNT];
     int cur_page;
 } SessionDlg;
@@ -321,6 +323,7 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             }
 
             session_set_text(dlg, IDC_NAME, d->p.name);
+            session_set_text(dlg, IDC_FOLDER, d->index < 0 && d->prefill_folder[0] ? d->prefill_folder : d->p.folder);
             session_set_text(dlg, IDC_HOST, d->p.host);
             char num[16];
             snprintf(num, sizeof num, "%d", d->p.port > 0 ? d->p.port : 22);
@@ -441,13 +444,16 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             if (id == IDOK) {
                 Profile np = d->p;
                 session_get_text(dlg, IDC_NAME, np.name, sizeof np.name);
+                session_get_text(dlg, IDC_FOLDER, np.folder, sizeof np.folder);
                 session_get_text(dlg, IDC_HOST, np.host, sizeof np.host);
                 session_get_text(dlg, IDC_DESC, np.description, sizeof np.description);
                 session_get_text(dlg, IDC_USER, np.username, sizeof np.username);
                 trim_inplace(np.name);
+                trim_inplace(np.folder);
                 trim_inplace(np.host);
                 trim_inplace(np.description);
                 trim_inplace(np.username);
+                xsh_normalize_folder(np.folder, sizeof np.folder);
                 BOOL ok = FALSE;
                 unsigned port = GetDlgItemInt(d->pages[SESSION_PAGE_CONN], IDC_PORT, &ok, FALSE);
                 np.port = ok ? (int)port : 0;
@@ -486,13 +492,10 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 else if (!okr || rows < 5 || rows > 300) sb_append_str(&err, "终端行数必须是 5-300 之间的数字。");
 
                 if (err.len == 0) {
-                    for (int i = 0; i < g_app.cfg->profile_count; i++) {
-                        if (i == d->index) continue;
-                        if (str_ieq(g_app.cfg->profiles[i].name, np.name)) {
-                            sb_appendf(&err, "已存在名为“%s”的会话，请换一个名称。", np.name);
-                            break;
-                        }
-                    }
+                    xsh_name_is_valid(np.name, &err);
+                }
+                if (err.len == 0) {
+                    xsh_folder_is_valid(np.folder, &err);
                 }
 
                 if (err.len == 0) {
@@ -509,10 +512,10 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                     if (d->index < 0) saved = profile_add(g_app.cfg, &np, &err);
                     else saved = profile_update(g_app.cfg, d->index, &np, &err);
                     if (saved) {
-                        App_SaveConfig();
+                        int ni = config_find_profile_by_id(g_app.cfg, np.id);
+                        if (ni >= 0) g_app.panel_selected = ni;
                         App_PanelRebuild();
                         App_OnProfileUpdated(&np);
-                        if (d->index < 0) g_app.panel_selected = g_app.cfg->profile_count - 1;
                         App_RefreshChrome();
                         EndDialog(dlg, 1);
                         sb_free(&err);
@@ -542,7 +545,7 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
     return FALSE;
 }
 
-void dialogs_show_session(HWND parent, int profile_index) {
+void dialogs_show_session_in_folder(HWND parent, int profile_index, const char *folder) {
     SessionDlg *d = xcalloc(1, sizeof *d);
     d->index = profile_index;
     if (profile_index >= 0 && profile_index < g_app.cfg->profile_count) {
@@ -551,6 +554,7 @@ void dialogs_show_session(HWND parent, int profile_index) {
         profile_get_passphrase(&d->p, d->passphrase, sizeof d->passphrase);
     } else {
         profile_init_defaults(&d->p);
+        if (folder && folder[0]) str_copy(d->prefill_folder, sizeof d->prefill_folder, folder);
         if (g_app.cfg) {
             str_copy(d->p.color_scheme, sizeof d->p.color_scheme, g_app.cfg->color_scheme);
             str_copy(d->p.font_family, sizeof d->p.font_family, g_app.cfg->font_family);
@@ -564,6 +568,10 @@ void dialogs_show_session(HWND parent, int profile_index) {
     SecureZeroMemory(d->passphrase, sizeof d->passphrase);
     free(d);
     (void)r;
+}
+
+void dialogs_show_session(HWND parent, int profile_index) {
+    dialogs_show_session_in_folder(parent, profile_index, NULL);
 }
 
 /* ---------------- quick connect dialog ---------------- */
@@ -631,12 +639,14 @@ static INT_PTR CALLBACK quick_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 else if (!ok || port < 1 || port > 65535) str_copy(errbuf, sizeof errbuf, "端口必须是 1-65535 之间的数字。");
                 else if (save && !d->name[0]) str_copy(errbuf, sizeof errbuf, "勾选“保存为会话”时必须填写会话名称。");
                 else if (save) {
-                    for (int i = 0; i < g_app.cfg->profile_count; i++) {
-                        if (str_ieq(g_app.cfg->profiles[i].name, d->name)) {
-                            snprintf(errbuf, sizeof errbuf, "已存在名为“%s”的会话，请换一个名称。", d->name);
-                            break;
-                        }
+                    StrBuf verr;
+                    sb_init(&verr);
+                    if (!xsh_name_is_valid(d->name, &verr)) {
+                        str_copy(errbuf, sizeof errbuf, verr.data ? verr.data : "会话名称无效。");
+                    } else if (config_find_profile_by_name_in_folder(g_app.cfg, d->name, "") >= 0) {
+                        snprintf(errbuf, sizeof errbuf, "已存在名为“%s”的会话，请换一个名称。", d->name);
                     }
+                    sb_free(&verr);
                 }
                 if (!errbuf[0]) {
                     char pw[512] = "";
@@ -673,12 +683,18 @@ void dialogs_show_quick(HWND parent) {
     QuickDlg *d = xcalloc(1, sizeof *d);
     INT_PTR r = DialogBoxParamW(g_app.inst, MAKEINTRESOURCEW(IDD_QUICK), parent, quick_proc, (LPARAM)d);
     if (r == 1 || r == 2) {
-        if (r == 2) {
+            if (r == 2) {
             StrBuf err;
             sb_init(&err);
             if (profile_add(g_app.cfg, &d->p, &err)) {
-                App_SaveConfig();
+                int ni = config_find_profile_by_id(g_app.cfg, d->p.id);
+                if (ni >= 0) g_app.panel_selected = ni;
                 App_PanelRebuild();
+                App_RefreshChrome();
+            } else if (err.data) {
+                wchar_t *we = utf8_to_wide(err.data);
+                MessageBoxW(parent, we, L"快速连接", MB_OK | MB_ICONWARNING);
+                free(we);
             }
             sb_free(&err);
         }
@@ -693,6 +709,7 @@ void dialogs_show_quick(HWND parent) {
 typedef struct {
     const wchar_t *title;
     const wchar_t *text;
+    const wchar_t *initial;
     bool echo;
     bool confirm_only;
     wchar_t *out;
@@ -733,6 +750,8 @@ static INT_PTR CALLBACK prompt_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 SetFocus(okh ? okh : GetDlgItem(dlg, IDOK));
             } else {
                 if (!d->echo) SendDlgItemMessageW(dlg, IDC_PROMPT_EDIT, EM_SETPASSWORDCHAR, (WPARAM)L'\u25CF', 0);
+                SetDlgItemTextW(dlg, IDC_PROMPT_EDIT, d->initial ? d->initial : L"");
+                if (d->initial) SendDlgItemMessageW(dlg, IDC_PROMPT_EDIT, EM_SETSEL, 0, -1);
                 SetFocus(GetDlgItem(dlg, IDC_PROMPT_EDIT));
             }
             return FALSE;
@@ -760,17 +779,153 @@ static INT_PTR CALLBACK prompt_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
     return FALSE;
 }
 
-bool dialogs_ask_prompt(HWND parent, const wchar_t *title, const wchar_t *text, bool echo, wchar_t *out, size_t cap) {
+bool dialogs_ask_prompt_init(HWND parent, const wchar_t *title, const wchar_t *text, const wchar_t *initial,
+                             bool echo, wchar_t *out, size_t cap) {
     if (out && cap) out[0] = 0;
     PromptDlg d;
+    memset(&d, 0, sizeof d);
     d.title = title;
     d.text = text;
+    d.initial = initial;
     d.echo = echo;
-    d.confirm_only = false;
     d.out = out;
     d.cap = cap;
     INT_PTR r = DialogBoxParamW(g_app.inst, MAKEINTRESOURCEW(IDD_PROMPT), parent, prompt_proc, (LPARAM)&d);
     return r == 1;
+}
+
+bool dialogs_ask_prompt(HWND parent, const wchar_t *title, const wchar_t *text, bool echo, wchar_t *out, size_t cap) {
+    return dialogs_ask_prompt_init(parent, title, text, NULL, echo, out, cap);
+}
+
+/* ---------------- session folder operations ---------------- */
+
+static void show_err_box(HWND parent, const wchar_t *title, const StrBuf *err, const wchar_t *def) {
+    const char *msg = err && err->data && err->data[0] ? err->data : NULL;
+    wchar_t *w = msg ? utf8_to_wide(msg) : NULL;
+    MessageBoxW(parent, w ? w : def, title, MB_OK | MB_ICONWARNING);
+    free(w);
+}
+
+void dialogs_create_folder(HWND parent, const char *parent_folder) {
+    if (!g_app.cfg) return;
+    wchar_t wname[512];
+    wname[0] = 0;
+    if (!dialogs_ask_prompt(parent, L"新建文件夹", L"请输入文件夹名称：", true, wname, 512)) return;
+    char *name = wide_to_utf8(wname);
+    if (!name) return;
+    trim_inplace(name);
+    if (!name[0]) {
+        free(name);
+        return;
+    }
+    char rel[128 * 2];
+    if (parent_folder && parent_folder[0]) snprintf(rel, sizeof rel, "%s/%s", parent_folder, name);
+    else snprintf(rel, sizeof rel, "%s", name);
+    free(name);
+    StrBuf err;
+    sb_init(&err);
+    if (!sessions_create_folder(g_app.cfg, rel, &err)) {
+        show_err_box(parent, L"新建文件夹", &err, L"无法创建文件夹。");
+    } else {
+        App_PanelRebuild();
+        App_RefreshChrome();
+    }
+    sb_free(&err);
+}
+
+void dialogs_rename_folder(HWND parent, const char *rel) {
+    if (!g_app.cfg || !rel || !rel[0]) return;
+    const char *leaf = strrchr(rel, '/');
+    leaf = leaf ? leaf + 1 : rel;
+    wchar_t *winit = utf8_to_wide(leaf);
+    wchar_t wname[512];
+    wname[0] = 0;
+    bool ok = dialogs_ask_prompt_init(parent, L"重命名文件夹", L"请输入新的文件夹名称：", winit, true, wname, 512);
+    free(winit);
+    if (!ok) return;
+    char *name = wide_to_utf8(wname);
+    if (!name) return;
+    trim_inplace(name);
+    StrBuf err;
+    sb_init(&err);
+    if (!sessions_rename_folder(g_app.cfg, rel, name, &err)) {
+        show_err_box(parent, L"重命名文件夹", &err, L"无法重命名文件夹。");
+    } else {
+        App_PanelRebuild();
+        App_RefreshChrome();
+    }
+    sb_free(&err);
+    free(name);
+}
+
+void dialogs_delete_folder(HWND parent, const char *rel) {
+    if (!g_app.cfg || !rel || !rel[0]) return;
+    wchar_t *wrel = utf8_to_wide(rel);
+    wchar_t msg[512];
+    _snwprintf(msg, 512, L"确定要删除文件夹 \"%ls\" 吗？", wrel ? wrel : L"");
+    msg[511] = 0;
+    free(wrel);
+    if (MessageBoxW(parent, msg, L"删除文件夹", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    StrBuf err;
+    sb_init(&err);
+    if (!sessions_delete_folder(g_app.cfg, rel, &err)) {
+        show_err_box(parent, L"删除文件夹", &err, L"无法删除文件夹。");
+    } else {
+        App_PanelRebuild();
+        App_RefreshChrome();
+    }
+    sb_free(&err);
+}
+
+void dialogs_move_profile_to_folder(HWND parent, int profile_index) {
+    Config *cfg = g_app.cfg;
+    if (!cfg || profile_index < 0 || profile_index >= cfg->profile_count) return;
+    const Profile *pr = &cfg->profiles[profile_index];
+    HMENU m = CreatePopupMenu();
+    if (!m) return;
+    AppendMenuW(m, MF_STRING, 1, L"默认（根目录）");
+    if (str_ieq(pr->folder, "")) CheckMenuItem(m, 1, MF_BYCOMMAND | MF_CHECKED);
+    for (int i = 0; i < cfg->session_folder_count; i++) {
+        const char *f = cfg->session_folders[i];
+        if (!f[0]) continue;
+        wchar_t *wf = utf8_to_wide(f);
+        UINT flags = MF_STRING;
+        if (str_ieq(pr->folder, f)) flags |= MF_CHECKED;
+        AppendMenuW(m, flags, (UINT)(i + 2), wf ? wf : L"");
+        free(wf);
+    }
+    POINT pt;
+    GetCursorPos(&pt);
+    SetForegroundWindow(parent);
+    int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0,
+                                  parent, NULL);
+    DestroyMenu(m);
+    PostMessageW(parent, WM_NULL, 0, 0);
+    if (cmd <= 0) return;
+    char target[128] = "";
+    if (cmd >= 2) {
+        int fi = cmd - 2;
+        if (fi < 0 || fi >= cfg->session_folder_count) return;
+        str_copy(target, sizeof target, cfg->session_folders[fi]);
+    }
+    if (str_ieq(pr->folder, target)) return;
+    char id[PLEX_PROFILE_ID_LEN];
+    str_copy(id, sizeof id, pr->id);
+    StrBuf err;
+    sb_init(&err);
+    if (!sessions_move_profile(cfg, profile_index, target, &err)) {
+        show_err_box(parent, L"移动到文件夹", &err, L"无法移动会话。");
+    } else {
+        int ni = config_find_profile_by_id(cfg, id);
+        if (ni >= 0) {
+            g_app.panel_selected = ni;
+            App_OnProfileUpdated(&cfg->profiles[ni]);
+        }
+        App_PanelRebuild();
+        App_RefreshChrome();
+    }
+    sb_free(&err);
 }
 
 bool dialogs_ask_confirm(HWND parent, const wchar_t *title, const wchar_t *text) {
@@ -1143,8 +1298,13 @@ static INT_PTR CALLBACK options_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 else config_default_session_dir(neweff, sizeof neweff);
                 bool dir_changed = !str_ieq(oldeff, neweff);
                 if (dir_changed) {
+                    char sel_id[PLEX_PROFILE_ID_LEN] = "";
+                    if (g_app.panel_selected >= 0 && g_app.panel_selected < cfg->profile_count) {
+                        str_copy(sel_id, sizeof sel_id, cfg->profiles[g_app.panel_selected].id);
+                    }
                     if (config_load_sessions_from_dir(cfg, newdir[0] ? newdir : NULL)) {
-                        if (g_app.panel_selected >= cfg->profile_count) g_app.panel_selected = 0;
+                        int ni = sel_id[0] ? config_find_profile_by_id(cfg, sel_id) : -1;
+                        g_app.panel_selected = ni >= 0 ? ni : (cfg->profile_count > 0 ? 0 : -1);
                     }
                 }
                 str_copy(cfg->session_dir, sizeof cfg->session_dir, newdir);

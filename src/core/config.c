@@ -1,6 +1,8 @@
 #include "core/config.h"
+#include "core/ini.h"
 #include "core/keymap.h"
 #include "core/style.h"
+#include "core/xsh.h"
 
 #include <cJSON.h>
 #include <dpapi.h>
@@ -10,8 +12,13 @@
 #include <string.h>
 #include <wincrypt.h>
 
-#define SESSIONS_FILE L"sessions.json"
-#define SETTINGS_FILE L"settings.json"
+#define SETTINGS_INI L"settings.ini"
+#define SETTINGS_JSON L"settings.json"
+#define SESSIONS_JSON L"sessions.json"
+#define SESSIONS_JSON_MIGRATED L"sessions.json.migrated"
+#define SETTINGS_JSON_MIGRATED L"settings.json.migrated"
+
+/* ---------------- data directories ---------------- */
 
 static wchar_t *dir_data(void) {
     const wchar_t *env = _wgetenv(L"PLEXSHELL_DATA_DIR");
@@ -62,6 +69,8 @@ char *make_id(void) {
              g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
     return xstrdup(buf);
 }
+
+/* ---------------- secrets (DPAPI, in-memory only for sessions) ---------------- */
 
 char *secret_protect_b64(const char *plain) {
     if (!plain) plain = "";
@@ -161,6 +170,8 @@ bool profile_get_passphrase(const Profile *p, char *out, size_t cap) {
     return true;
 }
 
+/* ---------------- log / zmodem / session dirs ---------------- */
+
 void config_default_log_dir(char *out, size_t cap) {
     wchar_t exe[MAX_PATH];
     DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH);
@@ -221,6 +232,8 @@ void config_effective_zmodem_upload_dir(const Config *cfg, char *out, size_t cap
     if (cfg && cfg->zmodem_upload_dir[0]) str_copy(out, cap, cfg->zmodem_upload_dir);
     else str_copy(out, cap, "");
 }
+
+/* ---------------- profile defaults ---------------- */
 
 void profile_init_defaults(Profile *p) {
     memset(p, 0, sizeof *p);
@@ -285,6 +298,8 @@ int auth_method_from_key(const char *s) {
     return PLEX_AUTH_PASSWORD;
 }
 
+/* ---------------- legacy JSON helpers (migration only) ---------------- */
+
 static void jstr(const cJSON *o, const char *key, char *out, size_t cap) {
     const cJSON *it = cJSON_GetObjectItemCaseSensitive(o, key);
     if (cJSON_IsString(it) && it->valuestring) str_copy(out, cap, it->valuestring);
@@ -304,8 +319,8 @@ static int jint(const cJSON *o, const char *key, int def) {
 }
 
 static char *read_utf8_file(const wchar_t *path, size_t *len_out) {
-    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
-                           FILE_ATTRIBUTE_NORMAL, NULL);
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return NULL;
     LARGE_INTEGER sz;
     if (!GetFileSizeEx(h, &sz) || sz.QuadPart > 16 * 1024 * 1024) {
@@ -317,7 +332,6 @@ static char *read_utf8_file(const wchar_t *path, size_t *len_out) {
     if (!ReadFile(h, buf, (DWORD)sz.QuadPart, &rd, NULL)) rd = 0;
     CloseHandle(h);
     buf[rd] = 0;
-    /* Strip UTF-8 BOM if present. */
     if (rd >= 3 && (unsigned char)buf[0] == 0xEF && (unsigned char)buf[1] == 0xBB && (unsigned char)buf[2] == 0xBF) {
         memmove(buf, buf + 3, rd - 3 + 1);
         rd -= 3;
@@ -326,7 +340,7 @@ static char *read_utf8_file(const wchar_t *path, size_t *len_out) {
     return buf;
 }
 
-static void parse_profile(const cJSON *pj, Profile *p) {
+static void parse_profile_legacy(const cJSON *pj, Profile *p) {
     profile_init_defaults(p);
     jstr(pj, "id", p->id, sizeof p->id);
     jstr(pj, "name", p->name, sizeof p->name);
@@ -381,329 +395,698 @@ static void parse_profile(const cJSON *pj, Profile *p) {
     }
 }
 
-static bool read_profiles_file(Config *cfg, const wchar_t *path) {
-    size_t len = 0;
-    char *text = read_utf8_file(path, &len);
-    if (!text) return false;
-    bool ok = false;
-    cJSON *root = cJSON_Parse(text);
-    if (root) {
-        cfg->profile_count = 0;
-        const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "profiles");
-        if (cJSON_IsArray(arr)) {
-            const cJSON *it = NULL;
-            cJSON_ArrayForEach(it, arr) {
-                if (!cJSON_IsObject(it) || cfg->profile_count >= PLEX_MAX_PROFILES) continue;
-                parse_profile(it, &cfg->profiles[cfg->profile_count]);
-                cfg->profile_count++;
-            }
-        }
-        cJSON_Delete(root);
-        ok = true;
+/* ---------------- settings.ini ---------------- */
+
+static void ini_set_int(IniDoc *d, const char *sec, const char *key, int v) {
+    char b[32];
+    snprintf(b, sizeof b, "%d", v);
+    ini_set(d, sec, key, b);
+}
+
+static void ini_set_bool(IniDoc *d, const char *sec, const char *key, bool v) {
+    ini_set(d, sec, key, v ? "1" : "0");
+}
+
+static int ini_int(const IniDoc *d, const char *sec, const char *key, int def) {
+    const char *v = ini_get(d, sec, key);
+    if (!v || !v[0]) return def;
+    char *end = NULL;
+    long n = strtol(v, &end, 10);
+    if (!end || *end) return def;
+    return (int)n;
+}
+
+static bool ini_bool(const IniDoc *d, const char *sec, const char *key, bool def) {
+    const char *v = ini_get(d, sec, key);
+    if (!v || !v[0]) return def;
+    if (str_ieq(v, "true") || str_ieq(v, "yes") || str_ieq(v, "on")) return true;
+    if (str_ieq(v, "false") || str_ieq(v, "no") || str_ieq(v, "off")) return false;
+    return strtol(v, NULL, 10) != 0;
+}
+
+static void ini_to_buf(const IniDoc *d, const char *sec, const char *key, char *out, size_t cap, const char *def) {
+    const char *v = ini_get(d, sec, key);
+    if (v) str_copy(out, cap, v);
+    else if (def) str_copy(out, cap, def);
+}
+
+static bool write_settings_ini(const Config *cfg, const wchar_t *path) {
+    IniDoc *d = ini_new(true);
+    ini_set_int(d, "General", "Version", 2);
+    ini_set(d, "General", "LastProfile", cfg->last_profile);
+    ini_set_int(d, "General", "ScrollbackLines", cfg->scrollback_lines);
+    ini_set_bool(d, "General", "ConfirmMultilinePaste", cfg->confirm_multiline_paste);
+    ini_set_bool(d, "General", "CopyOnSelect", cfg->copy_on_select);
+    ini_set_int(d, "General", "FontSize", cfg->font_size);
+    ini_set(d, "General", "FontFamily", cfg->font_family);
+    ini_set(d, "General", "ColorScheme", cfg->color_scheme);
+    ini_set_int(d, "General", "CursorStyle", cfg->cursor_style);
+    ini_set(d, "General", "LogDir", cfg->log_dir);
+    ini_set(d, "General", "SessionDir", cfg->session_dir);
+    ini_set_int(d, "General", "MouseMiddle", cfg->mouse_middle);
+    ini_set_int(d, "General", "MouseRight", cfg->mouse_right);
+    ini_set_bool(d, "General", "ShowStatusBar", cfg->show_statusbar);
+    ini_set_bool(d, "General", "ShowQuickCmd", cfg->show_quick_cmd);
+    ini_set_bool(d, "General", "WindowMaximized", cfg->window_maximized);
+    ini_set(d, "General", "WordDelimiters", cfg->word_delimiters);
+
+    ini_set_bool(d, "Zmodem", "Enabled", cfg->zmodem_enabled);
+    ini_set_bool(d, "Zmodem", "CloseOnDone", cfg->zmodem_close_on_done);
+    ini_set(d, "Zmodem", "Dir", cfg->zmodem_dir);
+    ini_set(d, "Zmodem", "UploadDir", cfg->zmodem_upload_dir);
+
+    for (int i = 0; i < cfg->keybind_count && i < PLEX_MAX_KEYBINDS; i++) {
+        const KeyBinding *kb = &cfg->keybinds[i];
+        if (!kb->combo[0]) continue;
+        char sec[48];
+        snprintf(sec, sizeof sec, "KeyBinding.%d", i);
+        ini_set(d, sec, "Combo", kb->combo);
+        ini_set_int(d, sec, "Type", kb->type == PLEX_KB_TYPE_STRING ? PLEX_KB_TYPE_STRING : PLEX_KB_TYPE_MENU);
+        ini_set_int(d, sec, "Action", kb->action);
+        ini_set(d, sec, "Param", kb->param);
     }
+    for (int i = 0; i < cfg->quick_cmd_count && i < PLEX_MAX_QUICK_CMDS; i++) {
+        const QuickCmd *qc = &cfg->quick_cmds[i];
+        if (!qc->text[0]) continue;
+        char sec[48];
+        snprintf(sec, sizeof sec, "QuickCommand.%d", i);
+        ini_set(d, sec, "Name", qc->name);
+        ini_set(d, sec, "Text", qc->text);
+        ini_set_bool(d, sec, "Enter", qc->enter);
+    }
+    for (int i = 0; i < cfg->startup_count && i < PLEX_MAX_STARTUP_SESSIONS; i++) {
+        if (!cfg->startup_sessions[i][0]) continue;
+        char sec[48];
+        snprintf(sec, sizeof sec, "StartupSession.%d", i);
+        ini_set(d, sec, "Id", cfg->startup_sessions[i]);
+    }
+    for (int i = 0; i < cfg->restore_count && i < PLEX_MAX_RESTORE_SESSIONS; i++) {
+        const RestoreSession *rs = &cfg->restore_sessions[i];
+        char sec[48];
+        snprintf(sec, sizeof sec, "RestoreSession.%d", i);
+        ini_set(d, sec, "Id", rs->id);
+        ini_set(d, sec, "Name", rs->name);
+        ini_set(d, sec, "Host", rs->host);
+        ini_set_int(d, sec, "Port", rs->port);
+        ini_set(d, sec, "Protocol", rs->protocol == PLEX_PROTO_TELNET ? "telnet" : "ssh");
+        ini_set(d, sec, "Username", rs->username);
+    }
+    size_t len = 0;
+    char *text = ini_serialize(d, &len);
+    ini_free(d);
+    if (!text) return false;
+    bool ok = win_atomic_write(path, text, len);
     free(text);
     return ok;
 }
 
-bool config_load_sessions_from_dir(Config *cfg, const char *dir_utf8) {
-    if (!cfg) return false;
-    wchar_t *sdir = NULL;
-    if (dir_utf8 && dir_utf8[0]) sdir = utf8_to_wide(dir_utf8);
-    if (!sdir || !sdir[0]) {
-        free(sdir);
-        sdir = dir_data();
+static void load_settings_ini(Config *cfg, const IniDoc *d) {
+    ini_to_buf(d, "General", "LastProfile", cfg->last_profile, sizeof cfg->last_profile, cfg->last_profile);
+    cfg->scrollback_lines = ini_int(d, "General", "ScrollbackLines", cfg->scrollback_lines);
+    if (cfg->scrollback_lines < 100) cfg->scrollback_lines = 100;
+    if (cfg->scrollback_lines > 50000) cfg->scrollback_lines = 50000;
+    cfg->confirm_multiline_paste = ini_bool(d, "General", "ConfirmMultilinePaste", cfg->confirm_multiline_paste);
+    cfg->copy_on_select = ini_bool(d, "General", "CopyOnSelect", cfg->copy_on_select);
+    cfg->font_size = ini_int(d, "General", "FontSize", cfg->font_size);
+    if (cfg->font_size < 8) cfg->font_size = 8;
+    if (cfg->font_size > 28) cfg->font_size = 28;
+    char buf[512];
+    buf[0] = 0;
+    ini_to_buf(d, "General", "FontFamily", buf, sizeof buf, "");
+    if (buf[0]) str_copy(cfg->font_family, sizeof cfg->font_family, buf);
+    buf[0] = 0;
+    ini_to_buf(d, "General", "ColorScheme", buf, sizeof buf, "");
+    if (buf[0] && plex_theme_find(buf) >= 0) str_copy(cfg->color_scheme, sizeof cfg->color_scheme, buf);
+    cfg->cursor_style = ini_int(d, "General", "CursorStyle", 0);
+    if (cfg->cursor_style < 0 || cfg->cursor_style > 2) cfg->cursor_style = 0;
+    ini_to_buf(d, "General", "LogDir", cfg->log_dir, sizeof cfg->log_dir, cfg->log_dir);
+    ini_to_buf(d, "General", "SessionDir", cfg->session_dir, sizeof cfg->session_dir, "");
+    if (!cfg->log_dir[0]) config_default_log_dir(cfg->log_dir, sizeof cfg->log_dir);
+    cfg->mouse_middle = ini_int(d, "General", "MouseMiddle", cfg->mouse_middle);
+    if (cfg->mouse_middle < 0 || cfg->mouse_middle > 2) cfg->mouse_middle = 0;
+    cfg->mouse_right = ini_int(d, "General", "MouseRight", cfg->mouse_right);
+    if (cfg->mouse_right < 0 || cfg->mouse_right > 2) cfg->mouse_right = 1;
+    cfg->show_statusbar = ini_bool(d, "General", "ShowStatusBar", cfg->show_statusbar);
+    cfg->show_quick_cmd = ini_bool(d, "General", "ShowQuickCmd", cfg->show_quick_cmd);
+    cfg->window_maximized = ini_bool(d, "General", "WindowMaximized", cfg->window_maximized);
+    buf[0] = 0;
+    ini_to_buf(d, "General", "WordDelimiters", buf, sizeof buf, "");
+    if (buf[0]) str_copy(cfg->word_delimiters, sizeof cfg->word_delimiters, buf);
+
+    cfg->zmodem_enabled = ini_bool(d, "Zmodem", "Enabled", cfg->zmodem_enabled);
+    cfg->zmodem_close_on_done = ini_bool(d, "Zmodem", "CloseOnDone", cfg->zmodem_close_on_done);
+    ini_to_buf(d, "Zmodem", "Dir", cfg->zmodem_dir, sizeof cfg->zmodem_dir, "");
+    ini_to_buf(d, "Zmodem", "UploadDir", cfg->zmodem_upload_dir, sizeof cfg->zmodem_upload_dir, "");
+
+    cfg->keybind_count = 0;
+    for (int n = 0; n < PLEX_MAX_KEYBINDS; n++) {
+        char sec[48];
+        snprintf(sec, sizeof sec, "KeyBinding.%d", n);
+        if (!ini_has_section(d, sec)) break;
+        KeyBinding kb;
+        memset(&kb, 0, sizeof kb);
+        ini_to_buf(d, sec, "Combo", kb.combo, sizeof kb.combo, "");
+        if (!kb.combo[0]) continue;
+        kb.type = ini_int(d, sec, "Type", PLEX_KB_TYPE_MENU);
+        if (kb.type != PLEX_KB_TYPE_STRING) kb.type = PLEX_KB_TYPE_MENU;
+        kb.action = ini_int(d, sec, "Action", 0);
+        ini_to_buf(d, sec, "Param", kb.param, sizeof kb.param, "");
+        if (kb.type == PLEX_KB_TYPE_MENU && kb.action <= 0) continue;
+        cfg->keybinds[cfg->keybind_count++] = kb;
     }
-    wchar_t path[MAX_PATH];
-    _snwprintf(path, MAX_PATH, L"%ls\\%ls", sdir, SESSIONS_FILE);
-    path[MAX_PATH - 1] = 0;
-    bool ok = read_profiles_file(cfg, path);
-    free(sdir);
-    return ok;
+    cfg->quick_cmd_count = 0;
+    for (int n = 0; n < PLEX_MAX_QUICK_CMDS; n++) {
+        char sec[48];
+        snprintf(sec, sizeof sec, "QuickCommand.%d", n);
+        if (!ini_has_section(d, sec)) break;
+        QuickCmd qc;
+        memset(&qc, 0, sizeof qc);
+        ini_to_buf(d, sec, "Name", qc.name, sizeof qc.name, "");
+        ini_to_buf(d, sec, "Text", qc.text, sizeof qc.text, "");
+        qc.enter = ini_bool(d, sec, "Enter", true);
+        if (!qc.text[0]) continue;
+        cfg->quick_cmds[cfg->quick_cmd_count++] = qc;
+    }
+    cfg->startup_count = 0;
+    for (int n = 0; n < PLEX_MAX_STARTUP_SESSIONS; n++) {
+        char sec[48];
+        snprintf(sec, sizeof sec, "StartupSession.%d", n);
+        if (!ini_has_section(d, sec)) break;
+        char id[PLEX_PROFILE_ID_LEN];
+        ini_to_buf(d, sec, "Id", id, sizeof id, "");
+        if (!id[0]) continue;
+        str_copy(cfg->startup_sessions[cfg->startup_count++], PLEX_PROFILE_ID_LEN, id);
+    }
+    cfg->restore_count = 0;
+    for (int n = 0; n < PLEX_MAX_RESTORE_SESSIONS; n++) {
+        char sec[48];
+        snprintf(sec, sizeof sec, "RestoreSession.%d", n);
+        if (!ini_has_section(d, sec)) break;
+        RestoreSession rs;
+        memset(&rs, 0, sizeof rs);
+        ini_to_buf(d, sec, "Id", rs.id, sizeof rs.id, "");
+        ini_to_buf(d, sec, "Name", rs.name, sizeof rs.name, "");
+        ini_to_buf(d, sec, "Host", rs.host, sizeof rs.host, "");
+        rs.port = ini_int(d, sec, "Port", 22);
+        if (rs.port < 1 || rs.port > 65535) rs.port = 22;
+        char proto[16] = "ssh";
+        ini_to_buf(d, sec, "Protocol", proto, sizeof proto, "ssh");
+        rs.protocol = str_ieq(proto, "telnet") ? PLEX_PROTO_TELNET : PLEX_PROTO_SSH;
+        ini_to_buf(d, sec, "Username", rs.username, sizeof rs.username, "");
+        if (!rs.host[0] && !rs.name[0]) continue;
+        cfg->restore_sessions[cfg->restore_count++] = rs;
+    }
+}
+
+static bool load_settings_json_legacy(Config *cfg, const wchar_t *path) {
+    size_t len = 0;
+    char *text = read_utf8_file(path, &len);
+    if (!text) return false;
+    cJSON *root = cJSON_Parse(text);
+    free(text);
+    if (!root) return false;
+    int settings_ver = jint(root, "version", 1);
+    cfg->scrollback_lines = jint(root, "scrollback_lines", cfg->scrollback_lines);
+    if (cfg->scrollback_lines < 100) cfg->scrollback_lines = 100;
+    if (cfg->scrollback_lines > 50000) cfg->scrollback_lines = 50000;
+    cfg->confirm_multiline_paste = jbool(root, "confirm_multiline_paste", true);
+    cfg->copy_on_select = jbool(root, "copy_on_select", false);
+    cfg->font_size = jint(root, "font_size", 9);
+    if (cfg->font_size < 8) cfg->font_size = 8;
+    if (cfg->font_size > 28) cfg->font_size = 28;
+    char family[64] = "";
+    jstr(root, "font_family", family, sizeof family);
+    if (family[0]) str_copy(cfg->font_family, sizeof cfg->font_family, family);
+    char scheme[32] = "";
+    jstr(root, "color_scheme", scheme, sizeof scheme);
+    if (scheme[0] && plex_theme_find(scheme) >= 0) str_copy(cfg->color_scheme, sizeof cfg->color_scheme, scheme);
+    cfg->cursor_style = jint(root, "cursor_style", 0);
+    if (cfg->cursor_style < 0 || cfg->cursor_style > 2) cfg->cursor_style = 0;
+    jstr(root, "log_dir", cfg->log_dir, sizeof cfg->log_dir);
+    jstr(root, "session_dir", cfg->session_dir, sizeof cfg->session_dir);
+    cfg->zmodem_enabled = jbool(root, "zmodem_enabled", cfg->zmodem_enabled);
+    cfg->zmodem_close_on_done = jbool(root, "zmodem_close_on_done", cfg->zmodem_close_on_done);
+    jstr(root, "zmodem_dir", cfg->zmodem_dir, sizeof cfg->zmodem_dir);
+    jstr(root, "zmodem_upload_dir", cfg->zmodem_upload_dir, sizeof cfg->zmodem_upload_dir);
+    jstr(root, "last_profile", cfg->last_profile, sizeof cfg->last_profile);
+    if (!cfg->log_dir[0]) config_default_log_dir(cfg->log_dir, sizeof cfg->log_dir);
+    cfg->show_statusbar = jbool(root, "show_statusbar", cfg->show_statusbar);
+    cfg->show_quick_cmd = jbool(root, "show_quick_cmd", cfg->show_quick_cmd);
+    cfg->window_maximized = jbool(root, "window_maximized", cfg->window_maximized);
+    cfg->mouse_middle = jint(root, "mouse_middle", cfg->mouse_middle);
+    if (cfg->mouse_middle < 0 || cfg->mouse_middle > 2) cfg->mouse_middle = 0;
+    cfg->mouse_right = jint(root, "mouse_right", cfg->mouse_right);
+    if (cfg->mouse_right < 0 || cfg->mouse_right > 2) cfg->mouse_right = 1;
+    jstr(root, "word_delimiters", cfg->word_delimiters, sizeof cfg->word_delimiters);
+    if (settings_ver < 2 && strcmp(cfg->word_delimiters, "!\"$'()*;<>[\\]^`{|}") == 0) {
+        str_copy(cfg->word_delimiters, sizeof cfg->word_delimiters, PLEX_WORD_DELIM_DEFAULT);
+    }
+    cfg->startup_count = 0;
+    const cJSON *sarr = cJSON_GetObjectItemCaseSensitive(root, "startup_sessions");
+    if (cJSON_IsArray(sarr)) {
+        const cJSON *it = NULL;
+        cJSON_ArrayForEach(it, sarr) {
+            if (!cJSON_IsString(it) || !it->valuestring || !it->valuestring[0]) continue;
+            if (cfg->startup_count >= PLEX_MAX_STARTUP_SESSIONS) break;
+            str_copy(cfg->startup_sessions[cfg->startup_count], PLEX_PROFILE_ID_LEN, it->valuestring);
+            cfg->startup_count++;
+        }
+    }
+    const cJSON *karr = cJSON_GetObjectItemCaseSensitive(root, "keybindings");
+    if (cJSON_IsArray(karr)) {
+        cfg->keybind_count = 0;
+        const cJSON *it = NULL;
+        cJSON_ArrayForEach(it, karr) {
+            if (!cJSON_IsObject(it) || cfg->keybind_count >= PLEX_MAX_KEYBINDS) continue;
+            KeyBinding kb;
+            memset(&kb, 0, sizeof kb);
+            jstr(it, "combo", kb.combo, sizeof kb.combo);
+            if (!kb.combo[0]) continue;
+            kb.type = jint(it, "type", PLEX_KB_TYPE_MENU);
+            if (kb.type != PLEX_KB_TYPE_STRING) kb.type = PLEX_KB_TYPE_MENU;
+            kb.action = jint(it, "action", 0);
+            jstr(it, "param", kb.param, sizeof kb.param);
+            if (kb.type == PLEX_KB_TYPE_MENU && kb.action <= 0) continue;
+            cfg->keybinds[cfg->keybind_count++] = kb;
+        }
+        if (settings_ver < 2) {
+            KeyBinding defs[PLEX_MAX_KEYBINDS];
+            int defc = 0;
+            keymap_set_defaults(defs, &defc);
+            for (int i = 0; i < defc && cfg->keybind_count < PLEX_MAX_KEYBINDS; i++) {
+                const KeyBinding *d = &defs[i];
+                bool covered = false;
+                for (int j = 0; j < cfg->keybind_count; j++) {
+                    if (str_ieq(cfg->keybinds[j].combo, d->combo)) {
+                        covered = true;
+                        break;
+                    }
+                }
+                if (!covered) cfg->keybinds[cfg->keybind_count++] = *d;
+            }
+        }
+    }
+    cfg->restore_count = 0;
+    const cJSON *rarr = cJSON_GetObjectItemCaseSensitive(root, "restore_sessions");
+    if (cJSON_IsArray(rarr)) {
+        const cJSON *it = NULL;
+        cJSON_ArrayForEach(it, rarr) {
+            if (!cJSON_IsObject(it) || cfg->restore_count >= PLEX_MAX_RESTORE_SESSIONS) continue;
+            RestoreSession rs;
+            memset(&rs, 0, sizeof rs);
+            jstr(it, "id", rs.id, sizeof rs.id);
+            jstr(it, "name", rs.name, sizeof rs.name);
+            jstr(it, "host", rs.host, sizeof rs.host);
+            int port = jint(it, "port", 22);
+            if (port < 1 || port > 65535) port = 22;
+            rs.port = port;
+            char proto[16] = "ssh";
+            jstr(it, "protocol", proto, sizeof proto);
+            rs.protocol = str_ieq(proto, "telnet") ? PLEX_PROTO_TELNET : PLEX_PROTO_SSH;
+            jstr(it, "username", rs.username, sizeof rs.username);
+            if (!rs.host[0] && !rs.name[0]) continue;
+            cfg->restore_sessions[cfg->restore_count++] = rs;
+        }
+    }
+    cfg->quick_cmd_count = 0;
+    const cJSON *qarr = cJSON_GetObjectItemCaseSensitive(root, "quick_cmds");
+    if (cJSON_IsArray(qarr)) {
+        const cJSON *it = NULL;
+        cJSON_ArrayForEach(it, qarr) {
+            if (!cJSON_IsObject(it) || cfg->quick_cmd_count >= PLEX_MAX_QUICK_CMDS) continue;
+            QuickCmd qc;
+            memset(&qc, 0, sizeof qc);
+            qc.enter = true;
+            jstr(it, "name", qc.name, sizeof qc.name);
+            jstr(it, "text", qc.text, sizeof qc.text);
+            qc.enter = jbool(it, "enter", true);
+            if (!qc.text[0]) continue;
+            cfg->quick_cmds[cfg->quick_cmd_count++] = qc;
+        }
+    }
+    cJSON_Delete(root);
+    return true;
 }
 
 bool config_load(Config *cfg) {
     config_defaults(cfg);
     wchar_t *dir = dir_data();
+    wchar_t ipath[MAX_PATH], jpath[MAX_PATH], bak[MAX_PATH];
+    _snwprintf(ipath, MAX_PATH, L"%ls\\%ls", dir, SETTINGS_INI);
+    _snwprintf(jpath, MAX_PATH, L"%ls\\%ls", dir, SETTINGS_JSON);
+    _snwprintf(bak, MAX_PATH, L"%ls\\%ls", dir, SETTINGS_JSON_MIGRATED);
+    ipath[MAX_PATH - 1] = jpath[MAX_PATH - 1] = bak[MAX_PATH - 1] = 0;
 
-    /* settings.json */
-    wchar_t spath[MAX_PATH];
-    _snwprintf(spath, MAX_PATH, L"%ls\\%ls", dir, SETTINGS_FILE);
     size_t len = 0;
-    char *text = read_utf8_file(spath, &len);
+    char *text = read_utf8_file(ipath, &len);
     if (text) {
-        cJSON *root = cJSON_Parse(text);
-        if (root) {
-            int settings_ver = jint(root, "version", 1);
-            cfg->scrollback_lines = jint(root, "scrollback_lines", cfg->scrollback_lines);
-            if (cfg->scrollback_lines < 100) cfg->scrollback_lines = 100;
-            if (cfg->scrollback_lines > 50000) cfg->scrollback_lines = 50000;
-            cfg->confirm_multiline_paste = jbool(root, "confirm_multiline_paste", true);
-            cfg->copy_on_select = jbool(root, "copy_on_select", false);
-            cfg->font_size = jint(root, "font_size", 9);
-            if (cfg->font_size < 8) cfg->font_size = 8;
-            if (cfg->font_size > 28) cfg->font_size = 28;
-            char family[64] = "";
-            jstr(root, "font_family", family, sizeof family);
-            if (family[0]) str_copy(cfg->font_family, sizeof cfg->font_family, family);
-            char scheme[32] = "";
-            jstr(root, "color_scheme", scheme, sizeof scheme);
-            if (scheme[0] && plex_theme_find(scheme) >= 0) str_copy(cfg->color_scheme, sizeof cfg->color_scheme, scheme);
-            cfg->cursor_style = jint(root, "cursor_style", 0);
-            if (cfg->cursor_style < 0 || cfg->cursor_style > 2) cfg->cursor_style = 0;
-            jstr(root, "log_dir", cfg->log_dir, sizeof cfg->log_dir);
-            jstr(root, "session_dir", cfg->session_dir, sizeof cfg->session_dir);
-            cfg->zmodem_enabled = jbool(root, "zmodem_enabled", cfg->zmodem_enabled);
-            cfg->zmodem_close_on_done = jbool(root, "zmodem_close_on_done", cfg->zmodem_close_on_done);
-            jstr(root, "zmodem_dir", cfg->zmodem_dir, sizeof cfg->zmodem_dir);
-            jstr(root, "zmodem_upload_dir", cfg->zmodem_upload_dir, sizeof cfg->zmodem_upload_dir);
-            jstr(root, "last_profile", cfg->last_profile, sizeof cfg->last_profile);
-            if (!cfg->log_dir[0]) config_default_log_dir(cfg->log_dir, sizeof cfg->log_dir);
-            cfg->show_statusbar = jbool(root, "show_statusbar", cfg->show_statusbar);
-            cfg->show_quick_cmd = jbool(root, "show_quick_cmd", cfg->show_quick_cmd);
-            cfg->window_maximized = jbool(root, "window_maximized", cfg->window_maximized);
-            cfg->mouse_middle = jint(root, "mouse_middle", cfg->mouse_middle);
-            if (cfg->mouse_middle < 0 || cfg->mouse_middle > 2) cfg->mouse_middle = 0;
-            cfg->mouse_right = jint(root, "mouse_right", cfg->mouse_right);
-            if (cfg->mouse_right < 0 || cfg->mouse_right > 2) cfg->mouse_right = 1;
-            jstr(root, "word_delimiters", cfg->word_delimiters, sizeof cfg->word_delimiters);
-            if (settings_ver < 2 && strcmp(cfg->word_delimiters, "!\"$'()*;<>[\\]^`{|}") == 0) {
-                /* Upgraded default delimiter set for version 1 files that kept the old default. */
-                str_copy(cfg->word_delimiters, sizeof cfg->word_delimiters, PLEX_WORD_DELIM_DEFAULT);
-            }
-            cfg->startup_count = 0;
-            const cJSON *sarr = cJSON_GetObjectItemCaseSensitive(root, "startup_sessions");
-            if (cJSON_IsArray(sarr)) {
-                const cJSON *it = NULL;
-                cJSON_ArrayForEach(it, sarr) {
-                    if (!cJSON_IsString(it) || !it->valuestring || !it->valuestring[0]) continue;
-                    if (cfg->startup_count >= PLEX_MAX_STARTUP_SESSIONS) break;
-                    str_copy(cfg->startup_sessions[cfg->startup_count], PLEX_PROFILE_ID_LEN, it->valuestring);
-                    cfg->startup_count++;
-                }
-            }
-            const cJSON *karr = cJSON_GetObjectItemCaseSensitive(root, "keybindings");
-            if (cJSON_IsArray(karr)) {
-                cfg->keybind_count = 0;
-                const cJSON *it = NULL;
-                cJSON_ArrayForEach(it, karr) {
-                    if (!cJSON_IsObject(it) || cfg->keybind_count >= PLEX_MAX_KEYBINDS) continue;
-                    KeyBinding kb;
-                    memset(&kb, 0, sizeof kb);
-                    jstr(it, "combo", kb.combo, sizeof kb.combo);
-                    if (!kb.combo[0]) continue;
-                    kb.type = jint(it, "type", PLEX_KB_TYPE_MENU);
-                    if (kb.type != PLEX_KB_TYPE_STRING) kb.type = PLEX_KB_TYPE_MENU;
-                    kb.action = jint(it, "action", 0);
-                    jstr(it, "param", kb.param, sizeof kb.param);
-                    if (kb.type == PLEX_KB_TYPE_MENU && kb.action <= 0) continue;
-                    cfg->keybinds[cfg->keybind_count++] = kb;
-                }
-                /* Version 1 files only stored the first batch of shortcuts; append
-                   newer default actions (menu Alt shortcuts, quick commands) that are
-                   not covered yet without discarding user customisations. */
-                if (settings_ver < 2) {
-                    KeyBinding defs[PLEX_MAX_KEYBINDS];
-                    int defc = 0;
-                    keymap_set_defaults(defs, &defc);
-                    for (int i = 0; i < defc && cfg->keybind_count < PLEX_MAX_KEYBINDS; i++) {
-                        const KeyBinding *d = &defs[i];
-                        bool covered = false;
-                        for (int j = 0; j < cfg->keybind_count; j++) {
-                            if (str_ieq(cfg->keybinds[j].combo, d->combo)) {
-                                covered = true;
-                                break;
-                            }
-                        }
-                        if (!covered) cfg->keybinds[cfg->keybind_count++] = *d;
-                    }
-                }
-            }
-            cfg->restore_count = 0;
-            const cJSON *rarr = cJSON_GetObjectItemCaseSensitive(root, "restore_sessions");
-            if (cJSON_IsArray(rarr)) {
-                const cJSON *it = NULL;
-                cJSON_ArrayForEach(it, rarr) {
-                    if (!cJSON_IsObject(it) || cfg->restore_count >= PLEX_MAX_RESTORE_SESSIONS) continue;
-                    RestoreSession rs;
-                    memset(&rs, 0, sizeof rs);
-                    jstr(it, "id", rs.id, sizeof rs.id);
-                    jstr(it, "name", rs.name, sizeof rs.name);
-                    jstr(it, "host", rs.host, sizeof rs.host);
-                    int port = jint(it, "port", 22);
-                    if (port < 1 || port > 65535) port = 22;
-                    rs.port = port;
-                    char proto[16] = "ssh";
-                    jstr(it, "protocol", proto, sizeof proto);
-                    rs.protocol = str_ieq(proto, "telnet") ? PLEX_PROTO_TELNET : PLEX_PROTO_SSH;
-                    jstr(it, "username", rs.username, sizeof rs.username);
-                    if (!rs.host[0] && !rs.name[0]) continue;
-                    cfg->restore_sessions[cfg->restore_count++] = rs;
-                }
-            }
-            cfg->quick_cmd_count = 0;
-            const cJSON *qarr = cJSON_GetObjectItemCaseSensitive(root, "quick_cmds");
-            if (cJSON_IsArray(qarr)) {
-                const cJSON *it = NULL;
-                cJSON_ArrayForEach(it, qarr) {
-                    if (!cJSON_IsObject(it) || cfg->quick_cmd_count >= PLEX_MAX_QUICK_CMDS) continue;
-                    QuickCmd qc;
-                    memset(&qc, 0, sizeof qc);
-                    qc.enter = true;
-                    jstr(it, "name", qc.name, sizeof qc.name);
-                    jstr(it, "text", qc.text, sizeof qc.text);
-                    qc.enter = jbool(it, "enter", true);
-                    if (!qc.text[0]) continue;
-                    cfg->quick_cmds[cfg->quick_cmd_count++] = qc;
-                }
-            }
-            cJSON_Delete(root);
-        }
+        IniDoc *d = ini_parse(text, len, true);
         free(text);
+        if (d) {
+            load_settings_ini(cfg, d);
+            ini_free(d);
+        }
+    } else if (load_settings_json_legacy(cfg, jpath)) {
+        /* One-time migration: settings.json -> settings.ini. */
+        write_settings_ini(cfg, ipath);
+        MoveFileExW(jpath, bak, MOVEFILE_REPLACE_EXISTING);
     }
-
-    /* sessions.json */
-    wchar_t *sdir = NULL;
-    if (cfg->session_dir[0]) sdir = utf8_to_wide(cfg->session_dir);
-    if (!sdir || !sdir[0]) {
-        free(sdir);
-        sdir = dir_data();
-    }
-    wchar_t path[MAX_PATH];
-    _snwprintf(path, MAX_PATH, L"%ls\\%ls", sdir, SESSIONS_FILE);
-    path[MAX_PATH - 1] = 0;
-    read_profiles_file(cfg, path);
-    free(sdir);
     free(dir);
+
+    config_load_sessions_from_dir(cfg, NULL);
     return true;
 }
 
-static cJSON *profile_to_json(const Profile *p) {
-    cJSON *o = cJSON_CreateObject();
-    cJSON_AddStringToObject(o, "id", p->id);
-    cJSON_AddStringToObject(o, "name", p->name);
-    cJSON_AddStringToObject(o, "folder", p->folder);
-    cJSON_AddStringToObject(o, "description", p->description);
-    cJSON_AddStringToObject(o, "host", p->host);
-    cJSON_AddNumberToObject(o, "port", p->port);
-    cJSON_AddStringToObject(o, "protocol", p->protocol == PLEX_PROTO_TELNET ? "telnet" : "ssh");
-    cJSON_AddStringToObject(o, "username", p->username);
-    cJSON_AddStringToObject(o, "auth", auth_method_key(p->auth_method));
-    cJSON_AddBoolToObject(o, "remember_password", p->remember_password);
-    cJSON_AddStringToObject(o, "password_enc", p->remember_password ? p->password_enc : "");
-    cJSON_AddStringToObject(o, "key_path", p->key_path);
-    cJSON_AddBoolToObject(o, "remember_passphrase", p->remember_passphrase);
-    cJSON_AddStringToObject(o, "passphrase_enc", p->remember_passphrase ? p->passphrase_enc : "");
-    cJSON_AddBoolToObject(o, "log_auto", p->log_auto);
-    cJSON_AddStringToObject(o, "log_format", p->log_format == PLEX_LOG_HTML ? "html" : "txt");
-    cJSON_AddBoolToObject(o, "log_timestamps", p->log_timestamps);
-    cJSON_AddStringToObject(o, "log_dir", p->log_dir);
-    cJSON_AddStringToObject(o, "log_template", p->log_template[0] ? p->log_template : PLEX_LOG_DEFAULT_TEMPLATE);
-    cJSON_AddBoolToObject(o, "log_overwrite", p->log_overwrite);
-    cJSON_AddBoolToObject(o, "log_prompt_path", p->log_prompt_path);
-    cJSON_AddBoolToObject(o, "log_raw", p->log_raw);
-    cJSON_AddNumberToObject(o, "cols", p->cols);
-    cJSON_AddNumberToObject(o, "rows", p->rows);
-    cJSON_AddStringToObject(o, "color_scheme", p->color_scheme);
-    cJSON_AddStringToObject(o, "font_family", p->font_family);
-    cJSON_AddNumberToObject(o, "font_size", p->font_size);
-    cJSON_AddNumberToObject(o, "cursor_style", p->cursor_style);
-    return o;
-}
-
 bool config_save(const Config *cfg) {
+    if (!cfg) return false;
     wchar_t *dir = dir_data();
-    bool ok = true;
-
-    cJSON *sroot = cJSON_CreateObject();
-    cJSON_AddNumberToObject(sroot, "version", 2);
-    cJSON_AddStringToObject(sroot, "last_profile", cfg->last_profile);
-    cJSON_AddNumberToObject(sroot, "scrollback_lines", cfg->scrollback_lines);
-    cJSON_AddBoolToObject(sroot, "confirm_multiline_paste", cfg->confirm_multiline_paste);
-    cJSON_AddBoolToObject(sroot, "copy_on_select", cfg->copy_on_select);
-    cJSON_AddNumberToObject(sroot, "font_size", cfg->font_size);
-    cJSON_AddStringToObject(sroot, "font_family", cfg->font_family);
-    cJSON_AddStringToObject(sroot, "color_scheme", cfg->color_scheme);
-    cJSON_AddNumberToObject(sroot, "cursor_style", cfg->cursor_style);
-    cJSON_AddStringToObject(sroot, "log_dir", cfg->log_dir);
-    cJSON_AddStringToObject(sroot, "session_dir", cfg->session_dir);
-    cJSON_AddBoolToObject(sroot, "zmodem_enabled", cfg->zmodem_enabled);
-    cJSON_AddBoolToObject(sroot, "zmodem_close_on_done", cfg->zmodem_close_on_done);
-    cJSON_AddStringToObject(sroot, "zmodem_dir", cfg->zmodem_dir);
-    cJSON_AddStringToObject(sroot, "zmodem_upload_dir", cfg->zmodem_upload_dir);
-    cJSON_AddBoolToObject(sroot, "show_statusbar", cfg->show_statusbar);
-    cJSON_AddBoolToObject(sroot, "show_quick_cmd", cfg->show_quick_cmd);
-    cJSON_AddBoolToObject(sroot, "window_maximized", cfg->window_maximized);
-    cJSON_AddNumberToObject(sroot, "mouse_middle", cfg->mouse_middle);
-    cJSON_AddNumberToObject(sroot, "mouse_right", cfg->mouse_right);
-    cJSON_AddStringToObject(sroot, "word_delimiters", cfg->word_delimiters);
-    cJSON *sarr = cJSON_AddArrayToObject(sroot, "startup_sessions");
-    for (int i = 0; i < cfg->startup_count && i < PLEX_MAX_STARTUP_SESSIONS; i++) {
-        if (cfg->startup_sessions[i][0]) cJSON_AddItemToArray(sarr, cJSON_CreateString(cfg->startup_sessions[i]));
-    }
-    cJSON *karr = cJSON_AddArrayToObject(sroot, "keybindings");
-    for (int i = 0; i < cfg->keybind_count && i < PLEX_MAX_KEYBINDS; i++) {
-        const KeyBinding *kb = &cfg->keybinds[i];
-        if (!kb->combo[0]) continue;
-        cJSON *ko = cJSON_CreateObject();
-        if (!ko) continue;
-        cJSON_AddStringToObject(ko, "combo", kb->combo);
-        cJSON_AddNumberToObject(ko, "type", kb->type == PLEX_KB_TYPE_STRING ? PLEX_KB_TYPE_STRING : PLEX_KB_TYPE_MENU);
-        cJSON_AddNumberToObject(ko, "action", kb->action);
-        cJSON_AddStringToObject(ko, "param", kb->param);
-        cJSON_AddItemToArray(karr, ko);
-    }
-    cJSON *rarr = cJSON_AddArrayToObject(sroot, "restore_sessions");
-    for (int i = 0; i < cfg->restore_count && i < PLEX_MAX_RESTORE_SESSIONS; i++) {
-        const RestoreSession *rs = &cfg->restore_sessions[i];
-        cJSON *ro = cJSON_CreateObject();
-        if (!ro) continue;
-        cJSON_AddStringToObject(ro, "id", rs->id);
-        cJSON_AddStringToObject(ro, "name", rs->name);
-        cJSON_AddStringToObject(ro, "host", rs->host);
-        cJSON_AddNumberToObject(ro, "port", rs->port);
-        cJSON_AddStringToObject(ro, "protocol", rs->protocol == PLEX_PROTO_TELNET ? "telnet" : "ssh");
-        cJSON_AddStringToObject(ro, "username", rs->username);
-        cJSON_AddItemToArray(rarr, ro);
-    }
-    cJSON *qarr = cJSON_AddArrayToObject(sroot, "quick_cmds");
-    for (int i = 0; i < cfg->quick_cmd_count && i < PLEX_MAX_QUICK_CMDS; i++) {
-        cJSON *qo = cJSON_CreateObject();
-        if (!qo) continue;
-        cJSON_AddStringToObject(qo, "name", cfg->quick_cmds[i].name);
-        cJSON_AddStringToObject(qo, "text", cfg->quick_cmds[i].text);
-        cJSON_AddBoolToObject(qo, "enter", cfg->quick_cmds[i].enter);
-        cJSON_AddItemToArray(qarr, qo);
-    }
-    char *stext = cJSON_Print(sroot);
-    cJSON_Delete(sroot);
-    wchar_t spath[MAX_PATH];
-    _snwprintf(spath, MAX_PATH, L"%ls\\%ls", dir, SETTINGS_FILE);
-    if (!stext || !win_atomic_write(spath, stext, strlen(stext))) ok = false;
-    if (stext) free(stext);
-
-    cJSON *root = cJSON_CreateObject();
-    cJSON_AddNumberToObject(root, "version", 1);
-    cJSON *arr = cJSON_AddArrayToObject(root, "profiles");
-    for (int i = 0; i < cfg->profile_count; i++) {
-        cJSON_AddItemToArray(arr, profile_to_json(&cfg->profiles[i]));
-    }
-    char *text = cJSON_Print(root);
-    cJSON_Delete(root);
-    wchar_t *sdir = NULL;
-    if (cfg->session_dir[0]) sdir = utf8_to_wide(cfg->session_dir);
-    if (!sdir || !sdir[0]) {
-        free(sdir);
-        sdir = dir_data();
-    }
-    win_ensure_dir(sdir);
     wchar_t path[MAX_PATH];
-    _snwprintf(path, MAX_PATH, L"%ls\\%ls", sdir, SESSIONS_FILE);
+    _snwprintf(path, MAX_PATH, L"%ls\\%ls", dir, SETTINGS_INI);
     path[MAX_PATH - 1] = 0;
-    if (!text || !win_atomic_write(path, text, strlen(text))) ok = false;
-    if (text) free(text);
-    free(sdir);
+    bool ok = write_settings_ini(cfg, path);
     free(dir);
     return ok;
+}
+
+/* ---------------- session directory (.xsh) ---------------- */
+
+static int ci_cmp(const char *a, const char *b) {
+    const unsigned char *pa = (const unsigned char *)(a ? a : "");
+    const unsigned char *pb = (const unsigned char *)(b ? b : "");
+    while (*pa && *pb) {
+        int ca = tolower(*pa);
+        int cb = tolower(*pb);
+        if (ca != cb) return ca - cb;
+        pa++;
+        pb++;
+    }
+    return (int)*pa - (int)*pb;
+}
+
+static int cmp_folder(const void *a, const void *b) {
+    return ci_cmp((const char *)a, (const char *)b);
+}
+
+static int cmp_profile(const void *a, const void *b) {
+    const Profile *pa = (const Profile *)a;
+    const Profile *pb = (const Profile *)b;
+    int c = ci_cmp(pa->folder, pb->folder);
+    if (c != 0) return c;
+    return ci_cmp(pa->name, pb->name);
+}
+
+static bool has_folder_ci(const Config *cfg, const char *rel) {
+    for (int i = 0; i < cfg->session_folder_count; i++) {
+        if (str_ieq(cfg->session_folders[i], rel)) return true;
+    }
+    return false;
+}
+
+static void add_folder(Config *cfg, const char *rel) {
+    if (!rel || !rel[0]) return;
+    if (has_folder_ci(cfg, rel)) return;
+    if (cfg->session_folder_count >= PLEX_MAX_SESSION_FOLDERS) return;
+    str_copy(cfg->session_folders[cfg->session_folder_count++], 128, rel);
+}
+
+static bool is_xsh_name(const wchar_t *name) {
+    const wchar_t *dot = wcsrchr(name, L'.');
+    if (!dot) return false;
+    return _wcsicmp(dot, L".xsh") == 0;
+}
+
+static bool ensure_parent_dir(const wchar_t *path) {
+    wchar_t parent[MAX_PATH];
+    wcsncpy(parent, path, MAX_PATH - 1);
+    parent[MAX_PATH - 1] = 0;
+    wchar_t *slash = wcsrchr(parent, L'\\');
+    if (!slash) return false;
+    *slash = 0;
+    return win_ensure_dir(parent);
+}
+
+static bool build_session_path_w(const wchar_t *root, const char *folder, const char *name, wchar_t *out, size_t cap) {
+    if (!root || wcslen(root) + 2 >= cap) return false;
+    wcscpy(out, root);
+    size_t len = wcslen(out);
+    if (folder && folder[0]) {
+        const char *p = folder;
+        while (*p) {
+            const char *sl = strchr(p, '/');
+            size_t n = sl ? (size_t)(sl - p) : strlen(p);
+            if (n == 0 || n >= 128) return false;
+            char seg[128];
+            memcpy(seg, p, n);
+            seg[n] = 0;
+            wchar_t *ws = utf8_to_wide(seg);
+            if (!ws || !ws[0]) {
+                free(ws);
+                return false;
+            }
+            size_t wl = wcslen(ws);
+            if (len + 1 + wl + 8 >= cap) {
+                free(ws);
+                return false;
+            }
+            out[len++] = L'\\';
+            wcscpy(out + len, ws);
+            len += wl;
+            free(ws);
+            if (!sl) break;
+            p = sl + 1;
+        }
+    }
+    wchar_t *wn = utf8_to_wide(name ? name : "");
+    if (!wn) return false;
+    size_t wl = wcslen(wn);
+    if (len + 1 + wl + 5 >= cap) {
+        free(wn);
+        return false;
+    }
+    out[len++] = L'\\';
+    wcscpy(out + len, wn);
+    wcscat(out, L".xsh");
+    free(wn);
+    return true;
+}
+
+static bool build_folder_path_w(const wchar_t *root, const char *folder, wchar_t *out, size_t cap) {
+    if (!root || wcslen(root) + 2 >= cap) return false;
+    wcscpy(out, root);
+    size_t len = wcslen(out);
+    if (folder && folder[0]) {
+        const char *p = folder;
+        while (*p) {
+            const char *sl = strchr(p, '/');
+            size_t n = sl ? (size_t)(sl - p) : strlen(p);
+            if (n == 0 || n >= 128) return false;
+            char seg[128];
+            memcpy(seg, p, n);
+            seg[n] = 0;
+            wchar_t *ws = utf8_to_wide(seg);
+            if (!ws || !ws[0]) {
+                free(ws);
+                return false;
+            }
+            size_t wl = wcslen(ws);
+            if (len + 1 + wl + 2 >= cap) {
+                free(ws);
+                return false;
+            }
+            out[len++] = L'\\';
+            wcscpy(out + len, ws);
+            len += wl;
+            free(ws);
+            if (!sl) break;
+            p = sl + 1;
+        }
+    }
+    return true;
+}
+
+static wchar_t *session_root_w(const Config *cfg, const char *dir_utf8) {
+    char eff[512] = "";
+    if (dir_utf8 && dir_utf8[0]) str_copy(eff, sizeof eff, dir_utf8);
+    else config_effective_session_dir(cfg, eff, sizeof eff);
+    return utf8_to_wide(eff);
+}
+
+static bool profile_exists_in_folder(const Config *cfg, const char *folder, const char *name, int exclude_index) {
+    for (int i = 0; i < cfg->profile_count; i++) {
+        if (i == exclude_index) continue;
+        if (str_ieq(cfg->profiles[i].folder, folder ? folder : "") && str_ieq(cfg->profiles[i].name, name)) return true;
+    }
+    return false;
+}
+
+/* Make a legacy profile name/folder safe for use as a file/directory name. */
+static void sanitize_component(const char *in, char *out, size_t cap) {
+    if (!in) in = "";
+    wchar_t *w = utf8_to_wide(in);
+    if (!w) {
+        str_copy(out, cap, "会话");
+        return;
+    }
+    size_t n = wcslen(w);
+    for (size_t i = 0; i < n; i++) {
+        wchar_t c = w[i];
+        if (c < 0x20 || c == L'<' || c == L'>' || c == L':' || c == L'"' || c == L'/' || c == L'\\' ||
+            c == L'|' || c == L'?' || c == L'*')
+            w[i] = L'_';
+    }
+    while (n > 0 && (w[n - 1] == L' ' || w[n - 1] == L'.')) w[--n] = 0;
+    if (n == 0) {
+        free(w);
+        str_copy(out, cap, "会话");
+        return;
+    }
+    char *u = wide_to_utf8(w);
+    free(w);
+    if (!u) {
+        str_copy(out, cap, "会话");
+        return;
+    }
+    StrBuf err;
+    sb_init(&err);
+    if (!xsh_name_is_valid(u, &err)) {
+        /* Reserved device name (CON/PRN/...) or too long: prefix/shorten. */
+        char tmp[160];
+        snprintf(tmp, sizeof tmp, "_%.100s", u);
+        str_copy(out, cap, tmp);
+    } else {
+        str_copy(out, cap, u);
+    }
+    sb_free(&err);
+    free(u);
+}
+
+static void migrate_sessions_json(const Config *cfg, const wchar_t *root) {
+    wchar_t jpath[MAX_PATH], bak[MAX_PATH];
+    _snwprintf(jpath, MAX_PATH, L"%ls\\%ls", root, SESSIONS_JSON);
+    _snwprintf(bak, MAX_PATH, L"%ls\\%ls", root, SESSIONS_JSON_MIGRATED);
+    jpath[MAX_PATH - 1] = bak[MAX_PATH - 1] = 0;
+    size_t len = 0;
+    char *text = read_utf8_file(jpath, &len);
+    if (!text) return;
+    cJSON *jroot = cJSON_Parse(text);
+    free(text);
+    if (!jroot) return;
+    const cJSON *arr = cJSON_GetObjectItemCaseSensitive(jroot, "profiles");
+    if (cJSON_IsArray(arr)) {
+        const cJSON *it = NULL;
+        cJSON_ArrayForEach(it, arr) {
+            if (!cJSON_IsObject(it)) continue;
+            Profile p;
+            parse_profile_legacy(it, &p);
+            char safe_name[128] = "";
+            sanitize_component(p.name, safe_name, sizeof safe_name);
+            str_copy(p.name, sizeof p.name, safe_name);
+            xsh_normalize_folder(p.folder, sizeof p.folder);
+            StrBuf verr;
+            sb_init(&verr);
+            if (!xsh_folder_is_valid(p.folder, &verr)) p.folder[0] = 0;
+            sb_free(&verr);
+            wchar_t fdir[MAX_PATH];
+            if (build_folder_path_w(root, p.folder, fdir, MAX_PATH)) win_ensure_dir(fdir);
+            wchar_t target[MAX_PATH];
+            char use_name[128];
+            str_copy(use_name, sizeof use_name, p.name);
+            if (!build_session_path_w(root, p.folder, use_name, target, MAX_PATH)) continue;
+            for (int n = 2; n < 1000 && GetFileAttributesW(target) != INVALID_FILE_ATTRIBUTES; n++) {
+                snprintf(use_name, sizeof use_name, "%.112s (%d)", p.name, n);
+                if (!build_session_path_w(root, p.folder, use_name, target, MAX_PATH)) break;
+            }
+            if (GetFileAttributesW(target) != INVALID_FILE_ATTRIBUTES) continue;
+            StrBuf werr;
+            sb_init(&werr);
+            if (xsh_profile_write(target, &p, false, NULL, &werr)) {
+                str_copy(p.name, sizeof p.name, use_name);
+            }
+            sb_free(&werr);
+        }
+    }
+    cJSON_Delete(jroot);
+    if (GetFileAttributesW(jpath) != INVALID_FILE_ATTRIBUTES) MoveFileExW(jpath, bak, MOVEFILE_REPLACE_EXISTING);
+}
+
+static void scan_dir_rec(Config *cfg, const wchar_t *dir_w, const char *rel, int depth) {
+    wchar_t pattern[MAX_PATH];
+    if (wcslen(dir_w) + 3 >= MAX_PATH) return;
+    _snwprintf(pattern, MAX_PATH, L"%ls\\*", dir_w);
+    pattern[MAX_PATH - 1] = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+        wchar_t full[MAX_PATH];
+        if (wcslen(dir_w) + 1 + wcslen(fd.cFileName) >= MAX_PATH) continue;
+        _snwprintf(full, MAX_PATH, L"%ls\\%ls", dir_w, fd.cFileName);
+        full[MAX_PATH - 1] = 0;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (depth >= 8) continue;
+            char *seg = wide_to_utf8(fd.cFileName);
+            if (!seg) continue;
+            char child[128] = "";
+            if (rel[0]) _snprintf(child, sizeof child, "%s/%s", rel, seg);
+            else _snprintf(child, sizeof child, "%s", seg);
+            child[sizeof child - 1] = 0;
+            free(seg);
+            if (!child[0] || strlen(child) >= 128) continue;
+            add_folder(cfg, child);
+            scan_dir_rec(cfg, full, child, depth + 1);
+        } else if (is_xsh_name(fd.cFileName)) {
+            if (cfg->profile_count >= PLEX_MAX_PROFILES) continue;
+            Profile p;
+            bool id_added = false;
+            int r = xsh_profile_load(full, &p, &id_added);
+            if (r != XSH_LOAD_OK) continue;
+            str_copy(p.folder, sizeof p.folder, rel);
+            bool dup = false;
+            for (int i = 0; i < cfg->profile_count; i++) {
+                if (strcmp(cfg->profiles[i].id, p.id) == 0) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) {
+                char *nid = make_id();
+                str_copy(p.id, sizeof p.id, nid);
+                free(nid);
+                id_added = true;
+            }
+            if (id_added) {
+                StrBuf e;
+                sb_init(&e);
+                xsh_profile_write(full, &p, p.xsh_utf8, full, &e);
+                sb_free(&e);
+            }
+            cfg->profiles[cfg->profile_count++] = p;
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+bool config_load_sessions_from_dir(Config *cfg, const char *dir_utf8) {
+    if (!cfg) return false;
+    wchar_t *root = session_root_w(cfg, dir_utf8);
+    if (!root || !root[0]) {
+        free(root);
+        return false;
+    }
+    win_ensure_dir(root);
+    cfg->profile_count = 0;
+    cfg->session_folder_count = 0;
+    migrate_sessions_json(cfg, root);
+    scan_dir_rec(cfg, root, "", 0);
+    if (cfg->session_folder_count > 1) {
+        qsort(cfg->session_folders, (size_t)cfg->session_folder_count, sizeof cfg->session_folders[0], cmp_folder);
+    }
+    if (cfg->profile_count > 1) {
+        qsort(cfg->profiles, (size_t)cfg->profile_count, sizeof(Profile), cmp_profile);
+    }
+    free(root);
+    return true;
 }
 
 int config_find_profile_by_id(const Config *cfg, const char *id) {
@@ -718,6 +1101,15 @@ int config_find_profile_by_name(const Config *cfg, const char *name) {
     if (!name) return -1;
     for (int i = 0; i < cfg->profile_count; i++) {
         if (str_ieq(cfg->profiles[i].name, name)) return i;
+    }
+    return -1;
+}
+
+int config_find_profile_by_name_in_folder(const Config *cfg, const char *name, const char *folder) {
+    if (!name) return -1;
+    if (!folder) folder = "";
+    for (int i = 0; i < cfg->profile_count; i++) {
+        if (str_ieq(cfg->profiles[i].folder, folder) && str_ieq(cfg->profiles[i].name, name)) return i;
     }
     return -1;
 }
@@ -747,34 +1139,124 @@ bool profile_is_valid(const Profile *p, StrBuf *err) {
 }
 
 bool profile_add(Config *cfg, Profile *p, StrBuf *err) {
+    if (!cfg || !p) return false;
     if (cfg->profile_count >= PLEX_MAX_PROFILES) {
         if (err) sb_append_str(err, "会话数量已达上限。");
         return false;
     }
-    if (!p->id[0]) {
+    Profile np = *p;
+    xsh_normalize_folder(np.folder, sizeof np.folder);
+    if (!np.name[0]) {
+        if (err) sb_append_str(err, "会话名称不能为空。");
+        return false;
+    }
+    if (!xsh_name_is_valid(np.name, err)) return false;
+    if (!xsh_folder_is_valid(np.folder, err)) return false;
+    if (profile_exists_in_folder(cfg, np.folder, np.name, -1)) {
+        if (err) sb_appendf(err, "当前文件夹中已存在名为“%s”的会话，请换一个名称。", np.name);
+        return false;
+    }
+    if (!np.id[0] || config_find_profile_by_id(cfg, np.id) >= 0) {
         char *id = make_id();
-        str_copy(p->id, sizeof p->id, id);
+        str_copy(np.id, sizeof np.id, id);
         free(id);
     }
-    cfg->profiles[cfg->profile_count++] = *p;
+    wchar_t *root = session_root_w(cfg, NULL);
+    wchar_t path[MAX_PATH];
+    if (!root || !build_session_path_w(root, np.folder, np.name, path, MAX_PATH)) {
+        free(root);
+        if (err) sb_append_str(err, "会话路径过长或无效。");
+        return false;
+    }
+    if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+        free(root);
+        if (err) sb_appendf(err, "目标位置已存在同名会话文件：%s", np.name);
+        return false;
+    }
+    if (!ensure_parent_dir(path)) {
+        free(root);
+        if (err) sb_append_str(err, "无法创建会话文件夹。");
+        return false;
+    }
+    free(root);
+    np.xsh_utf8 = false;
+    if (!xsh_profile_write(path, &np, false, NULL, err)) return false;
+    add_folder(cfg, np.folder);
+    *p = np;
+    cfg->profiles[cfg->profile_count++] = np;
+    if (cfg->session_folder_count > 1) {
+        qsort(cfg->session_folders, (size_t)cfg->session_folder_count, sizeof cfg->session_folders[0], cmp_folder);
+    }
+    if (cfg->profile_count > 1) {
+        qsort(cfg->profiles, (size_t)cfg->profile_count, sizeof(Profile), cmp_profile);
+    }
     return true;
 }
 
 bool profile_update(Config *cfg, int index, const Profile *p, StrBuf *err) {
-    if (index < 0 || index >= cfg->profile_count) {
+    if (!cfg || !p || index < 0 || index >= cfg->profile_count) {
         if (err) sb_append_str(err, "会话不存在。");
         return false;
     }
-    Profile *dst = &cfg->profiles[index];
-    char old_id[PLEX_PROFILE_ID_LEN];
-    str_copy(old_id, sizeof old_id, dst->id);
-    *dst = *p;
-    str_copy(dst->id, sizeof dst->id, old_id);
+    Profile old = cfg->profiles[index];
+    Profile np = *p;
+    str_copy(np.id, sizeof np.id, old.id);
+    xsh_normalize_folder(np.folder, sizeof np.folder);
+    if (!np.name[0]) {
+        if (err) sb_append_str(err, "会话名称不能为空。");
+        return false;
+    }
+    if (!xsh_name_is_valid(np.name, err)) return false;
+    if (!xsh_folder_is_valid(np.folder, err)) return false;
+    if (profile_exists_in_folder(cfg, np.folder, np.name, index)) {
+        if (err) sb_appendf(err, "当前文件夹中已存在名为“%s”的会话，请换一个名称。", np.name);
+        return false;
+    }
+    wchar_t *root = session_root_w(cfg, NULL);
+    wchar_t oldpath[MAX_PATH], newpath[MAX_PATH];
+    if (!root || !build_session_path_w(root, old.folder, old.name, oldpath, MAX_PATH) ||
+        !build_session_path_w(root, np.folder, np.name, newpath, MAX_PATH)) {
+        free(root);
+        if (err) sb_append_str(err, "会话路径过长或无效。");
+        return false;
+    }
+    free(root);
+    bool same_path = _wcsicmp(oldpath, newpath) == 0;
+    if (!same_path && GetFileAttributesW(newpath) != INVALID_FILE_ATTRIBUTES) {
+        if (err) sb_append_str(err, "目标位置已存在同名会话文件。");
+        return false;
+    }
+    if (!same_path && !ensure_parent_dir(newpath)) {
+        if (err) sb_append_str(err, "无法创建会话文件夹。");
+        return false;
+    }
+    np.xsh_utf8 = old.xsh_utf8;
+    if (!xsh_profile_write(newpath, &np, old.xsh_utf8, oldpath, err)) return false;
+    if (!same_path) {
+        if (!DeleteFileW(oldpath)) {
+            DeleteFileW(newpath);
+            if (err) sb_append_str(err, "无法移除旧的会话文件。");
+            return false;
+        }
+    }
+    add_folder(cfg, np.folder);
+    cfg->profiles[index] = np;
+    if (cfg->profile_count > 1) {
+        qsort(cfg->profiles, (size_t)cfg->profile_count, sizeof(Profile), cmp_profile);
+    }
     return true;
 }
 
 bool profile_delete(Config *cfg, int index) {
-    if (index < 0 || index >= cfg->profile_count) return false;
+    if (!cfg || index < 0 || index >= cfg->profile_count) return false;
+    wchar_t *root = session_root_w(cfg, NULL);
+    wchar_t path[MAX_PATH];
+    bool ok = true;
+    if (root && build_session_path_w(root, cfg->profiles[index].folder, cfg->profiles[index].name, path, MAX_PATH)) {
+        if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES && !DeleteFileW(path)) ok = false;
+    }
+    free(root);
+    if (!ok) return false;
     if (index < cfg->profile_count - 1) {
         memmove(&cfg->profiles[index], &cfg->profiles[index + 1],
                 (size_t)(cfg->profile_count - index - 1) * sizeof(Profile));
@@ -782,4 +1264,266 @@ bool profile_delete(Config *cfg, int index) {
     cfg->profile_count--;
     memset(&cfg->profiles[cfg->profile_count], 0, sizeof(Profile));
     return true;
+}
+
+bool config_profile_path_utf8(const Config *cfg, int index, char *out, size_t cap) {
+    if (!cfg || index < 0 || index >= cfg->profile_count || !out || cap == 0) return false;
+    out[0] = 0;
+    wchar_t *root = session_root_w(cfg, NULL);
+    wchar_t path[MAX_PATH];
+    bool ok = root && build_session_path_w(root, cfg->profiles[index].folder, cfg->profiles[index].name, path, MAX_PATH);
+    free(root);
+    if (!ok) return false;
+    char *u = wide_to_utf8(path);
+    if (!u) return false;
+    str_copy(out, cap, u);
+    free(u);
+    return true;
+}
+
+/* ---------------- folders & links bar ---------------- */
+
+static bool write_folder_ini(const wchar_t *dir_w) {
+    wchar_t path[MAX_PATH];
+    _snwprintf(path, MAX_PATH, L"%ls\\folder.ini", dir_w);
+    path[MAX_PATH - 1] = 0;
+    if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return true;
+    static const char content[] = "[State]\r\nExpanded=1\r\n";
+    return win_atomic_write(path, content, sizeof content - 1);
+}
+
+static bool folder_prefix_match(const char *folder, const char *prefix, size_t plen) {
+    if (!folder || !prefix) return false;
+    if (strlen(folder) < plen) return false;
+    for (size_t i = 0; i < plen; i++) {
+        if (tolower((unsigned char)folder[i]) != tolower((unsigned char)prefix[i])) return false;
+    }
+    return folder[plen] == 0 || folder[plen] == '/';
+}
+
+bool sessions_create_folder(Config *cfg, const char *rel, StrBuf *err) {
+    if (!cfg || !rel || !rel[0]) {
+        if (err) sb_append_str(err, "文件夹名称不能为空。");
+        return false;
+    }
+    char norm[128];
+    str_copy(norm, sizeof norm, rel);
+    xsh_normalize_folder(norm, sizeof norm);
+    if (!norm[0]) {
+        if (err) sb_append_str(err, "文件夹名称不能为空。");
+        return false;
+    }
+    if (!xsh_folder_is_valid(norm, err)) return false;
+    wchar_t *root = session_root_w(cfg, NULL);
+    wchar_t dir_w[MAX_PATH];
+    if (!root || !build_folder_path_w(root, norm, dir_w, MAX_PATH)) {
+        free(root);
+        if (err) sb_append_str(err, "文件夹路径过长或无效。");
+        return false;
+    }
+    free(root);
+    DWORD attr = GetFileAttributesW(dir_w);
+    if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        if (err) sb_append_str(err, "同名文件已存在，无法创建文件夹。");
+        return false;
+    }
+    if (!win_ensure_dir(dir_w)) {
+        if (err) sb_append_str(err, "无法创建文件夹。");
+        return false;
+    }
+    write_folder_ini(dir_w);
+    /* Register the new folder and its parent prefixes. */
+    char prefix[128];
+    str_copy(prefix, sizeof prefix, norm);
+    for (;;) {
+        add_folder(cfg, prefix);
+        char *sl = strrchr(prefix, '/');
+        if (!sl) break;
+        *sl = 0;
+    }
+    if (cfg->session_folder_count > 1) {
+        qsort(cfg->session_folders, (size_t)cfg->session_folder_count, sizeof cfg->session_folders[0], cmp_folder);
+    }
+    return true;
+}
+
+bool sessions_rename_folder(Config *cfg, const char *old_rel, const char *new_name, StrBuf *err) {
+    if (!cfg || !old_rel || !old_rel[0] || !new_name || !new_name[0]) {
+        if (err) sb_append_str(err, "文件夹名称不能为空。");
+        return false;
+    }
+    char oldn[128];
+    str_copy(oldn, sizeof oldn, old_rel);
+    xsh_normalize_folder(oldn, sizeof oldn);
+    if (!oldn[0]) return false;
+    char parent[128] = "";
+    const char *sl = strrchr(oldn, '/');
+    if (sl) {
+        size_t plen = (size_t)(sl - oldn);
+        if (plen >= sizeof parent) plen = sizeof parent - 1;
+        memcpy(parent, oldn, plen);
+        parent[plen] = 0;
+    }
+    char newn[128];
+    char namecopy[128];
+    str_copy(namecopy, sizeof namecopy, new_name);
+    if (strchr(namecopy, '/') || strchr(namecopy, '\\')) {
+        if (err) sb_append_str(err, "文件夹名称不能包含 / 或 \\。");
+        return false;
+    }
+    xsh_normalize_folder(namecopy, sizeof namecopy);
+    if (parent[0]) {
+        size_t plen = strlen(parent), nlen = strlen(namecopy);
+        if (plen + 1 + nlen >= sizeof newn) {
+            if (err) sb_append_str(err, "文件夹路径过长（最多 127 字节）。");
+            return false;
+        }
+        memcpy(newn, parent, plen);
+        newn[plen] = '/';
+        memcpy(newn + plen + 1, namecopy, nlen + 1);
+    } else {
+        str_copy(newn, sizeof newn, namecopy);
+    }
+    if (!xsh_folder_is_valid(newn, err)) return false;
+    if (str_ieq(oldn, newn)) return true;
+    if (has_folder_ci(cfg, newn)) {
+        if (err) sb_appendf(err, "已存在名为“%s”的文件夹。", newn);
+        return false;
+    }
+    wchar_t *root = session_root_w(cfg, NULL);
+    wchar_t oldw[MAX_PATH], neww[MAX_PATH];
+    if (!root || !build_folder_path_w(root, oldn, oldw, MAX_PATH) || !build_folder_path_w(root, newn, neww, MAX_PATH)) {
+        free(root);
+        if (err) sb_append_str(err, "文件夹路径过长或无效。");
+        return false;
+    }
+    free(root);
+    DWORD attr = GetFileAttributesW(oldw);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        if (err) sb_append_str(err, "要重命名的文件夹不存在。");
+        return false;
+    }
+    if (GetFileAttributesW(neww) != INVALID_FILE_ATTRIBUTES) {
+        if (err) sb_append_str(err, "目标文件夹已存在。");
+        return false;
+    }
+    if (!MoveFileExW(oldw, neww, 0)) {
+        if (err) sb_append_str(err, "无法重命名文件夹（可能被其他程序占用）。");
+        return false;
+    }
+    size_t oldlen = strlen(oldn);
+    for (int i = 0; i < cfg->session_folder_count; i++) {
+        if (folder_prefix_match(cfg->session_folders[i], oldn, oldlen)) {
+            char upd[128];
+            snprintf(upd, sizeof upd, "%s%s", newn, cfg->session_folders[i] + oldlen);
+            str_copy(cfg->session_folders[i], 128, upd);
+        }
+    }
+    for (int i = 0; i < cfg->profile_count; i++) {
+        if (folder_prefix_match(cfg->profiles[i].folder, oldn, oldlen)) {
+            char upd[128];
+            snprintf(upd, sizeof upd, "%s%s", newn, cfg->profiles[i].folder + oldlen);
+            str_copy(cfg->profiles[i].folder, sizeof cfg->profiles[i].folder, upd);
+        }
+    }
+    if (cfg->session_folder_count > 1) {
+        qsort(cfg->session_folders, (size_t)cfg->session_folder_count, sizeof cfg->session_folders[0], cmp_folder);
+    }
+    if (cfg->profile_count > 1) {
+        qsort(cfg->profiles, (size_t)cfg->profile_count, sizeof(Profile), cmp_profile);
+    }
+    return true;
+}
+
+bool sessions_delete_folder(Config *cfg, const char *rel, StrBuf *err) {
+    if (!cfg || !rel || !rel[0]) return false;
+    char norm[128];
+    str_copy(norm, sizeof norm, rel);
+    xsh_normalize_folder(norm, sizeof norm);
+    if (!norm[0]) return false;
+    size_t nlen = strlen(norm);
+    for (int i = 0; i < cfg->profile_count; i++) {
+        if (folder_prefix_match(cfg->profiles[i].folder, norm, nlen)) {
+            if (err) sb_append_str(err, "文件夹中仍有会话，请先删除会话或将它们移出。");
+            return false;
+        }
+    }
+    for (int i = 0; i < cfg->session_folder_count; i++) {
+        if (str_ieq(cfg->session_folders[i], norm)) continue;
+        if (folder_prefix_match(cfg->session_folders[i], norm, nlen)) {
+            if (err) sb_append_str(err, "文件夹中包含子文件夹，请先删除子文件夹。");
+            return false;
+        }
+    }
+    wchar_t *root = session_root_w(cfg, NULL);
+    wchar_t dir_w[MAX_PATH];
+    if (!root || !build_folder_path_w(root, norm, dir_w, MAX_PATH)) {
+        free(root);
+        if (err) sb_append_str(err, "文件夹路径无效。");
+        return false;
+    }
+    free(root);
+    wchar_t pattern[MAX_PATH];
+    _snwprintf(pattern, MAX_PATH, L"%ls\\*", dir_w);
+    pattern[MAX_PATH - 1] = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+            if (_wcsicmp(fd.cFileName, L"folder.ini") == 0) continue;
+            FindClose(h);
+            if (err) sb_append_str(err, "文件夹不为空，无法删除。");
+            return false;
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    wchar_t ini_path[MAX_PATH];
+    _snwprintf(ini_path, MAX_PATH, L"%ls\\folder.ini", dir_w);
+    ini_path[MAX_PATH - 1] = 0;
+    if (GetFileAttributesW(ini_path) != INVALID_FILE_ATTRIBUTES) DeleteFileW(ini_path);
+    if (!RemoveDirectoryW(dir_w)) {
+        if (err) sb_append_str(err, "无法删除文件夹（可能被其他程序占用）。");
+        return false;
+    }
+    for (int i = 0; i < cfg->session_folder_count; i++) {
+        if (str_ieq(cfg->session_folders[i], norm)) {
+            for (int j = i; j < cfg->session_folder_count - 1; j++) {
+                str_copy(cfg->session_folders[j], 128, cfg->session_folders[j + 1]);
+            }
+            cfg->session_folder_count--;
+            memset(cfg->session_folders[cfg->session_folder_count], 0, sizeof cfg->session_folders[0]);
+            break;
+        }
+    }
+    return true;
+}
+
+bool sessions_move_profile(Config *cfg, int index, const char *new_folder, StrBuf *err) {
+    if (!cfg || index < 0 || index >= cfg->profile_count) {
+        if (err) sb_append_str(err, "会话不存在。");
+        return false;
+    }
+    Profile np = cfg->profiles[index];
+    str_copy(np.folder, sizeof np.folder, new_folder ? new_folder : "");
+    return profile_update(cfg, index, &np, err);
+}
+
+bool sessions_add_to_links(Config *cfg, int index, StrBuf *err) {
+    if (!cfg || index < 0 || index >= cfg->profile_count) {
+        if (err) sb_append_str(err, "会话不存在。");
+        return false;
+    }
+    if (str_ieq(cfg->profiles[index].folder, "Links")) return true;
+    Profile np = cfg->profiles[index];
+    str_copy(np.folder, sizeof np.folder, "Links");
+    if (profile_exists_in_folder(cfg, np.folder, np.name, index)) {
+        char base[128];
+        str_copy(base, sizeof base, np.name);
+        for (int n = 2; n < 1000; n++) {
+            snprintf(np.name, sizeof np.name, "%.100s (%d)", base, n);
+            if (!profile_exists_in_folder(cfg, np.folder, np.name, index)) break;
+        }
+    }
+    return profile_update(cfg, index, &np, err);
 }

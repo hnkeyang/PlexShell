@@ -3,7 +3,8 @@
 
 #include "core/util.h"
 
-#define PLEX_MAX_PROFILES 256
+#define PLEX_MAX_PROFILES 1024
+#define PLEX_MAX_SESSION_FOLDERS 128
 #define PLEX_PROFILE_ID_LEN 48
 #define PLEX_AUTH_PASSWORD 0
 #define PLEX_AUTH_PUBLICKEY 1
@@ -44,6 +45,8 @@ typedef struct {
     char font_family[64];
     int font_size;
     int cursor_style; /* 0 = block, 1 = underline, 2 = bar */
+    /* Transient: source .xsh file was UTF-8 (not persisted in Profile itself). */
+    bool xsh_utf8;
 } Profile;
 
 #define PLEX_MAX_QUICK_CMDS 12
@@ -89,6 +92,9 @@ typedef struct {
     int cursor_style; /* 0 = block, 1 = underline, 2 = bar */
     char log_dir[512];
     char session_dir[512]; /* Empty means the default data directory. */
+    /* Transient: sub-folders discovered in the session directory. */
+    char session_folders[PLEX_MAX_SESSION_FOLDERS][128];
+    int session_folder_count;
     bool zmodem_enabled;
     bool zmodem_close_on_done; /* Auto-close the ZMODEM progress window on completion. */
     char zmodem_dir[512];        /* Empty means Documents\PlexShell\Downloads. */
@@ -121,16 +127,28 @@ void config_effective_session_dir(const Config *cfg, char *out, size_t cap);
 void config_default_zmodem_dir(char *out, size_t cap);
 void config_effective_zmodem_dir(const Config *cfg, char *out, size_t cap);
 void config_effective_zmodem_upload_dir(const Config *cfg, char *out, size_t cap);
+
+/* Session directory (one .xsh per host, sub-directories are folders,
+   "Links" folder is the links bar). */
 bool config_load_sessions_from_dir(Config *cfg, const char *dir_utf8);
 
 void profile_init_defaults(Profile *p);
 void profile_copy(Profile *dst, const Profile *src);
 int config_find_profile_by_id(const Config *cfg, const char *id);
 int config_find_profile_by_name(const Config *cfg, const char *name);
+int config_find_profile_by_name_in_folder(const Config *cfg, const char *name, const char *folder);
 bool profile_is_valid(const Profile *p, StrBuf *err);
 bool profile_add(Config *cfg, Profile *p, StrBuf *err);
 bool profile_update(Config *cfg, int index, const Profile *p, StrBuf *err);
 bool profile_delete(Config *cfg, int index);
+bool config_profile_path_utf8(const Config *cfg, int index, char *out, size_t cap);
+
+/* Folder and links-bar file operations. */
+bool sessions_create_folder(Config *cfg, const char *rel, StrBuf *err);
+bool sessions_rename_folder(Config *cfg, const char *old_rel, const char *new_name, StrBuf *err);
+bool sessions_delete_folder(Config *cfg, const char *rel, StrBuf *err);
+bool sessions_move_profile(Config *cfg, int index, const char *new_folder, StrBuf *err);
+bool sessions_add_to_links(Config *cfg, int index, StrBuf *err);
 
 char *make_id(void);
 const char *auth_method_key(int m);

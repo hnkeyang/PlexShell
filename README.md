@@ -13,22 +13,22 @@
 ## 功能特性
 
 - **连接管理**
-  - 会话管理器：按文件夹分组展示会话，支持新建、编辑、复制、删除、右键菜单与双击连接
-  - 会话属性对话框采用 Xshell 5 风格的紧凑左右双栏布局：左侧类别树（连接 / 用户身份验证 / 终端 / 外观 / 日志记录），右侧为对应分组设置页；“连接”页包含“常规”分组（名称、协议（SSH / Telnet，默认 SSH）、主机、端口号带微调按钮、说明），新建时不填写文件夹，新建时标题为“新建会话属性”并自动填入唯一默认名称
+  - 会话管理器：按文件夹（会话目录中的子目录）分组展示会话，支持新建、编辑、复制、删除、右键菜单与双击连接；右键会话可“添加到链接栏”“移动到文件夹”；右键文件夹标题可新建会话/新建子文件夹/重命名文件夹/删除空文件夹；空白处右键可新建文件夹或刷新
+  - 会话属性对话框采用 Xshell 5 风格的紧凑左右双栏布局：左侧类别树（连接 / 用户身份验证 / 终端 / 外观 / 日志记录），右侧为对应分组设置页；“连接”页包含“常规”分组（名称、文件夹、协议（SSH / Telnet，默认 SSH）、主机、端口号带微调按钮、说明），新建时可预先填入右键所选文件夹；新建时标题为“新建会话属性”并自动填入唯一默认名称
   - 按 `Alt+P`（或 `文件 → 会话属性`、右键链接栏中的会话）打开当前会话属性；`外观` 页的配色方案、字体、字号与光标形状修改会立即应用到已打开的同一会话窗格，点击“确定”保存，取消则恢复原外观
   - Telnet 会话：在“连接”页把协议选为 `Telnet`（默认端口 `23`），无需用户名与认证配置，连接后状态栏显示 `TELNET host:port`
   - 快速连接：主机、端口、用户名、密码/键盘交互认证，可同时保存为会话
   - 三种认证方式：密码、公钥（`libssh2_userauth_publickey_frommemory`，支持 `.pub` 与口令）、键盘交互
   - 主机密钥校验：`known_hosts`（`SHA256:<base64>` 指纹），未知主机弹窗确认，密钥不匹配直接拒绝
-  - 密码与私钥口令使用 Windows DPAPI 加密保存，不落明文
+  - 密码与私钥口令写入 `.xsh` 会话文件的 `Password=` / `Passphrase=` 字段，采用与 Xshell 5.1/5.2 兼容的加密（RC4 + SHA-256 完整性校验，密钥由当前 Windows 用户 SID 派生），不落明文；可读取 Xshell 5.1–7.0 加密的会话文件，并尽量保持原文件其他字段与未知节不变
 - **多标签页**：标签栏切换、关闭、`+` 新建本地 Shell 终端、溢出滚动、双击空白新建；右键标签页提供“复制”（用当前会话配置重新建立连接）与“复制 SSH Channel”（复用当前 SSH 连接直接打开新通道，无需重新认证），双击标签页复制当前终端（SSH 已连接时优先复制 SSH Channel，否则回退为重新连接）；每个标签编号前显示连接状态圆点（绿色已连接、橙色连接中、蓝色认证/打开中、红色未连接或失败）；非当前标签有远端输出时状态变为蓝底白色叹号提醒，切换到该标签后恢复为连接状态圆点；标签标题始终按“序号 会话名”显示（不随远端 shell 标题变化）
-- **窗口状态与会话恢复**：主窗口上次关闭时是否为最大化会保存到 `settings.json` 的 `window_maximized`，下次启动按该状态最大化或还原；若关闭时仍有处于连接状态的 SSH/Telnet 会话，会记录到 `restore_sessions`，下次启动弹出“恢复会话”确认框列出这些会话，选择“是”逐个重新连接（首个恢复会话直接复用启动时的默认空标签，其余新开标签页；优先按会话 ID 匹配当前配置，找不到则按名称或快照字段建立临时会话），选择“否”则清空快照不再提示
-- **工具 → 选项**：仿 Xshell 的“选项”对话框，含“常规”与“键盘和鼠标”两页。常规页可设置**会话文件夹路径**（`sessions.json` 所在目录，修改后立即重载该目录中的会话并同步写回；点“重置”恢复为默认数据目录）与**启动时打开的会话**（从已保存会话中选择，启动时自动按列表顺序打开，已打开的会话会跳过，首个会话复用默认空标签），以及 **ZMODEM 文件传输** 分组（启用/关闭自动识别 `rz`/`sz`、设置默认下载目录，留空或重置为 `文档\PlexShell\Downloads`）；键盘和鼠标页可打开“自定义按键对应”编辑器（组合键 + 菜单功能/发送字符串，支持查找、新建、编辑、删除、重置为默认），并设置鼠标中间按钮/右按钮点击行为（不执行任何操作 / 打开弹出菜单 / 粘贴剪贴板内容）、选中文本后自动复制到剪贴板、双击选词使用的分隔符
-- **链接栏（Links）**：工具栏下方的链接栏显示 `folder` 为 `Links` 的会话（Xshell 的 Links 目录）；最左侧 Xshell 风格“小窗口+右箭头”按钮把当前会话加入链接栏（鼠标悬停显示“添加到链接栏”），链接项带书签图标，单击链接项连接会话，右键链接项弹出菜单（在新选项卡中打开 / 在新窗口中打开 / 删除 / 属性...），拖动链接项可调整顺序并保存到 `sessions.json`，下次启动保持新位置
-- **快速命令栏**：状态栏上方显示快速命令栏，可在 `查看 → 快速命令栏` 勾选显示或隐藏（默认显示）；双击空白处弹出“添加快速命令”对话框（名称可选、命令文本、发送时是否追加回车），每个按钮名称前显示序号（如 `1. 名称`，对应 `Ctrl+F1`），单击按钮或按 `Ctrl+F1`、`Ctrl+F2`… 依次触发第 1、2… 条命令并发送到当前活动终端（已连接会话或本地 Shell）；鼠标悬停按钮时提示命令内容与快捷键（如 `ifconfig(Ctrl+F1)`）；右键按钮可编辑/删除，命令与显示状态保存到 `settings.json`（最多 12 条）
+- **窗口状态与会话恢复**：主窗口上次关闭时是否为最大化会保存到 `settings.ini` 的 `WindowMaximized`，下次启动按该状态最大化或还原；若关闭时仍有处于连接状态的 SSH/Telnet 会话，会记录到 `[RestoreSession.N]`，下次启动弹出“恢复会话”确认框列出这些会话，选择“是”逐个重新连接（首个恢复会话直接复用启动时的默认空标签，其余新开标签页；优先按会话 ID 匹配当前配置，找不到则按名称或快照字段建立临时会话），选择“否”则清空快照不再提示
+- **工具 → 选项**：仿 Xshell 的“选项”对话框，含“常规”与“键盘和鼠标”两页。常规页可设置**会话文件夹路径**（存放 `.xsh` 会话文件的目录，修改后立即重载该目录中的会话；点“重置”恢复为默认数据目录）与**启动时打开的会话**（从已保存会话中选择，启动时自动按列表顺序打开，已打开的会话会跳过，首个会话复用默认空标签），以及 **ZMODEM 文件传输** 分组（启用/关闭自动识别 `rz`/`sz`、设置默认下载目录，留空或重置为 `文档\PlexShell\Downloads`）；键盘和鼠标页可打开“自定义按键对应”编辑器（组合键 + 菜单功能/发送字符串，支持查找、新建、编辑、删除、重置为默认），并设置鼠标中间按钮/右按钮点击行为（不执行任何操作 / 打开弹出菜单 / 粘贴剪贴板内容）、选中文本后自动复制到剪贴板、双击选词使用的分隔符
+- **链接栏（Links）**：工具栏下方的链接栏显示 `Links` 文件夹中的会话（Xshell 的 Links 目录）；最左侧 Xshell 风格“小窗口+右箭头”按钮把当前会话加入链接栏（鼠标悬停显示“添加到链接栏”），会话管理器右键菜单也有“添加到链接栏”。添加到链接栏会把会话的 `.xsh` 文件**移动**到 `Links\` 目录（原目录不再保留该会话；同名冲突时自动追加序号）。链接项带书签图标，单击链接项连接会话，右键链接项弹出菜单（在新选项卡中打开 / 在新窗口中打开 / 删除 / 属性...），其中“删除”会删除 `Links\` 中的该 `.xsh` 文件；链接项拖动排序仅在当前运行期间有效（磁盘按名称排序）
+- **快速命令栏**：状态栏上方显示快速命令栏，可在 `查看 → 快速命令栏` 勾选显示或隐藏（默认显示）；双击空白处弹出“添加快速命令”对话框（名称可选、命令文本、发送时是否追加回车），每个按钮名称前显示序号（如 `1. 名称`，对应 `Ctrl+F1`），单击按钮或按 `Ctrl+F1`、`Ctrl+F2`… 依次触发第 1、2… 条命令并发送到当前活动终端（已连接会话或本地 Shell）；鼠标悬停按钮时提示命令内容与快捷键（如 `ifconfig(Ctrl+F1)`）；右键按钮可编辑/删除，命令与显示状态保存到 `settings.ini` 的 `[QuickCommand.N]`（最多 12 条）
 - **本地 Shell**：新建的空标签、断开连接或远端退出后自动进入本地命令行（提示符 `[c:\~]$`），支持 `list` 查看保存的会话、`ssh <host> [port]` / `telnet <host> [port]` 直接连接（如 `ssh 192.168.23.6 61555`、`telnet 192.168.1.1 2323`，此时标签标题为 `IP:port`）、`open`、`clear`、`help`、`exit` 等命令（`Ctrl+D` 也可退出本地 Shell）；命令行支持行内编辑、历史记录与粘贴
 - **命令行启动（Xshell 5 兼容）**：支持 `-url telnet://host:port` / `-url ssh://[user@]host:port` 与 `-newtab <标题>`，可直接作为 **GNS3** 设备 Console 命令使用（如 `"D:\apps\PlexShell\PlexShell.exe" -url telnet://%h:%p -newtab %d`）；若已有 PlexShell 窗口在运行，会在该窗口中新开一个标签页连接并激活窗口，而不是再开一个新窗口
-- **外观配置**：配色方案（默认深色、Campbell、Solarized Dark/Light、One Dark、Dracula、亮色）、终端字体、字体大小与光标形状按**每个会话**独立配置，保存在 `sessions.json` 的会话属性中（会话属性对话框 → `外观` 页）；同一窗口内的不同会话/分屏窗格可各自使用不同配色、字体与字号。新建会话的默认字号固定为 9；`settings.json` 中的配色/字体/光标作为新建会话的初始值、`font_size` 供本地 Shell 使用（不再提供“工具 → 外观”菜单）
+- **外观配置**：配色方案（默认深色、Campbell、Solarized Dark/Light、One Dark、Dracula、亮色）、终端字体、字体大小与光标形状按**每个会话**独立配置，保存在各 `.xsh` 会话文件中（会话属性对话框 → `外观` 页；纯 Xshell 文件未写外观时继承全局默认）；同一窗口内的不同会话/分屏窗格可各自使用不同配色、字体与字号。新建会话的默认字号固定为 9；`settings.ini` 的 `[General]` 中配色/字体/光标作为新建会话的初始值、`FontSize` 供本地 Shell 使用（不再提供“工具 → 外观”菜单）
 - **分屏**：左右/上下分屏（二叉树嵌套，最多 16 个窗格），拖动分隔条调整比例、双击居中，关闭窗格
 - **复制粘贴**：鼠标选区（单击清除、拖动、双击选词、三击选行、边缘自动滚动）、`Ctrl+Insert` / `Ctrl+Shift+C` 复制、`Shift+Insert` / `Ctrl+V` 粘贴、`Ctrl+C` 发送中断、`Ctrl+Shift+A` 全选、多行粘贴确认、bracketed paste、右键菜单
 - **日志记录**：TXT 与 HTML（带 SGR 颜色、时间戳）两种格式；点击工具栏/菜单 **日志** 按钮弹出保存对话框（默认路径为程序目录下的 `logs`，默认文件名按会话中配置的模板展开，如 `%n_%Y-%m-%d_%t.log`），可直接确定或改选目录/文件名；会话属性中可设置自动记录、文件模板、覆盖、时间戳、终端代码与启动时选择路径；日志按钮在记录中会高亮为绿色并带红色记录点
@@ -97,7 +97,7 @@ cmake --build build
 
 ```bash
 ./build/plex_tests.exe
-# 期望输出：plex_tests: 1781 checks, 0 failures
+# 期望输出：plex_tests: 2048 checks, 0 failures
 ```
 
 ## 发布版本
@@ -122,10 +122,10 @@ cmake --build build
 
 - `-url <地址>`：要连接的目标。支持 `telnet://host[:port]`（默认端口 23，协议 Telnet）与 `ssh://[user@]host[:port]`（默认端口 22，协议 SSH，SSH 时未指定的用户名/认证等沿用名为 `default` 的会话，否则使用当前 Windows 用户名与密码认证）；协议名不区分大小写，IPv6 写作 `telnet://[::1]:5000`，也可以不写 `-url` 直接传入 `telnet://...` / `ssh://...`。
 - `-newtab <标题>`：把启动后首个标签页的会话名设为指定标题（如 GNS3 的 `%d` 设备名），标签栏和窗口标题显示该名称；未指定时使用 `host:port`。
-- `-profile <会话ID>`：直接连接 `sessions.json` 中指定 `id` 的已保存会话（链接栏“在新窗口中打开”使用该参数启动新窗口）；不影响带 `-url` 的转发规则。
+- `-profile <会话ID>`：直接连接会话目录中 `[PlexShell] Id` 为该 `id` 的已保存 `.xsh` 会话（链接栏“在新窗口中打开”使用该参数启动新窗口）；不影响带 `-url` 的转发规则。
 - 也支持 `-url=<地址>`、`-newtab=<标题>`、`-new-tab` 写法以及 `/url`、`/newtab`、`/profile` 前缀；未知参数忽略。参数顺序任意。
 - **复用已有窗口**：如果已有 PlexShell 窗口在运行，带 `-url` 的启动（包括 GNS3 连续打开多台设备 Console）会把连接请求转发给已有窗口，在其标签栏中新开一个标签页并切换过去，同时激活/还原已有窗口，启动进程随即退出；没有已有窗口时在首个标签页中连接（标签名为 `-newtab` 标题或 `host:port`）。不带任何参数的启动仍保持原行为（打开新窗口）。
-- 以命令行方式打开的会话是临时会话，不会写入 `sessions.json`；若地址无效会弹出提示并正常进入本地 Shell（不会转发给已有窗口）。
+- 以命令行方式打开的会话是临时会话，不会写入会话目录；若地址无效会弹出提示并正常进入本地 Shell（不会转发给已有窗口）。
 
 ### 本地 Shell
 
@@ -149,7 +149,7 @@ cmake --build build
 
 ### 快捷键
 
-快捷键默认绑定保存在 `settings.json` 的 `keybindings` 中，可在 **工具 → 选项 → 键盘和鼠标 → 编辑** 中自定义（菜单功能或发送字符串）；下表为默认值。
+快捷键默认绑定保存在 `settings.ini` 的 `[KeyBinding.N]` 中，可在 **工具 → 选项 → 键盘和鼠标 → 编辑** 中自定义（菜单功能或发送字符串）；下表为默认值。
 
 | 快捷键 | 功能 |
 | --- | --- |
@@ -188,10 +188,10 @@ cmake --build build
 
 - **下载（远端 `sz`）**：在远端 shell 执行 `sz file1 file2 ...`，PlexShell 检测到 ZMODEM 初始化帧后弹出“选择 ZMODEM 下载目录”（初始为上次选择的下载目录，未选择过时为选项里的默认目录 `文档\PlexShell\Downloads`；再次选择其他目录后会被记住为下次默认下载目录，与上传目录分别记忆），点击确定即开始接收；收到文件保存在所选目录，重名时自动追加 ` (1)`、` (2)` 等序号
 - **上传（远端 `rz`）**：在远端 shell 执行 `rz`，PlexShell 弹出多选文件对话框（初始为上次上传文件所在的目录，未选择过时为系统默认位置；选择其他目录后会被记住为下次默认上传目录），选择一个或多个本地文件后开始上传
-- **进度与速度**：传输时弹出非模态进度窗口，显示当前文件名、进度条、已传输/总字节数、百分比与实时速度（B/s、KB/s、MB/s），状态栏右侧同步显示进度文本；完成后显示完成信息与文件数。窗口内提供“传输完成后自动关闭此窗口(C)”复选框，勾选后立即保存到配置（`settings.json` 的 `zmodem_close_on_done`，默认不勾选），传输结束后自动关闭该窗口；下次打开传输窗口时回显上次的勾选状态。上传/下载均可在窗口中点击“取消”（等同 `Ctrl+C`）中止传输。下载时窗口提供“打开所在文件夹”按钮，可随时在资源管理器中打开目标目录，完成后仍可点击
+- **进度与速度**：传输时弹出非模态进度窗口，显示当前文件名、进度条、已传输/总字节数、百分比与实时速度（B/s、KB/s、MB/s），状态栏右侧同步显示进度文本；完成后显示完成信息与文件数。窗口内提供“传输完成后自动关闭此窗口(C)”复选框，勾选后立即保存到配置（`settings.ini` 的 `[Zmodem] CloseOnDone`，默认不勾选），传输结束后自动关闭该窗口；下次打开传输窗口时回显上次的勾选状态。上传/下载均可在窗口中点击“取消”（等同 `Ctrl+C`）中止传输。下载时窗口提供“打开所在文件夹”按钮，可随时在资源管理器中打开目标目录，完成后仍可点击
 - **取消**：在目录/文件选择对话框点击取消，或传输过程中按 `Ctrl+C`/点击进度窗口“取消”，PlexShell 会向远端发送标准 ZMODEM 取消序列并恢复终端；断线时自动中止传输
 - **失败/取消后的残留数据**：下载写盘失败或传输被取消后，远端 `sz` 可能忽略取消继续发送剩余数据；PlexShell 会在后台排空剩余的 ZMODEM 数据（不再转发到终端和日志），直到对端结束或超时，因此不会出现满屏二进制乱码；完成阶段即使对端丢失末尾 `OO` 握手字节，也会在收到首个普通输出（如 shell 提示符）或短超时后正常结束并保留该输出
-- **开关与默认目录**：**工具 → 选项 → 常规 → ZMODEM 文件传输** 可关闭自动识别（关闭后 `rz`/`sz` 的控制帧会按普通输出显示）并可修改默认下载目录；`settings.json` 对应字段为 `zmodem_enabled`、`zmodem_dir`（下载上次目录，空=默认下载目录）、`zmodem_upload_dir`（上传上次目录，空=系统默认）；`zmodem_close_on_done` 由传输窗口内的复选框控制并记住
+- **开关与默认目录**：**工具 → 选项 → 常规 → ZMODEM 文件传输** 可关闭自动识别（关闭后 `rz`/`sz` 的控制帧会按普通输出显示）并可修改默认下载目录；`settings.ini` 的 `[Zmodem]` 对应 `Enabled`、`Dir`（下载上次目录，空=默认下载目录）、`UploadDir`（上传上次目录，空=系统默认）；`CloseOnDone` 由传输窗口内的复选框控制并记住
 - 传输期间终端与日志不会混入 ZMODEM 二进制数据，键盘输入被抑制（仅响应 `Ctrl+C` 取消）；需要远端已安装 `lrzsz`（提供 `sz`/`rz` 命令）
 
 ### 日志记录
@@ -203,51 +203,82 @@ cmake --build build
 
 ## 配置文件与数据路径
 
+会话采用“一个主机一个 `.xsh` 文件、子目录即文件夹”的布局，可直接指向复制出来的 Xshell 会话目录（例如 `D:\kanbox\D.B\PlexShell_office_thx`）。默认会话目录为 `%APPDATA%\PlexShell\`（可用 `PLEXSHELL_DATA_DIR` 覆盖整个数据目录），也可在 **工具 → 选项 → 常规 → 会话文件夹路径** 中指定其他目录。
+
 | 文件 | 路径 | 说明 |
 | --- | --- | --- |
-| `sessions.json` | `%APPDATA%\PlexShell\` | 会话列表（含每个会话的外观：`color_scheme`、`font_family`、`font_size`、`cursor_style`），密码/口令字段为 DPAPI 加密后的 Base64 |
-| `settings.json` | `%APPDATA%\PlexShell\` | 全局设置（滚动缓冲行数、多行粘贴确认、选中即复制、状态栏与快速命令栏显示状态、快速命令、会话文件夹路径、启动时打开的会话、鼠标按键行为、选词分隔符、自定义按键对应、ZMODEM 启用与默认下载目录/上次上传目录，以及新建会话/本地 Shell 使用的默认外观、窗口最大化状态与待恢复会话快照） |
+| `<名称>.xsh` / `<文件夹>/<名称>.xsh` | `<会话目录>`（默认 `%APPDATA%\PlexShell\`） | 每个会话一个文件，文件名为会话名称；子目录即会话管理器中的文件夹（支持多级，如 `qn/other`）；`Links\` 子目录为链接栏；`folder.ini` 仅用于标记文件夹（`[State] Expanded=1`），不会作为会话加载 |
+| `folder.ini` | 各会话文件夹内 | 文件夹标记；新建文件夹时写入，删除空文件夹时一并删除 |
+| `settings.ini` | `%APPDATA%\PlexShell\` | 全局设置（UTF-8、CRLF），节包括 `[General]`、`[Zmodem]`、`[KeyBinding.N]`、`[QuickCommand.N]`、`[StartupSession.N]`、`[RestoreSession.N]` |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts` | 主机密钥记录，格式 `host[:port] algo base64key` |
 
-`settings.json` 常用字段（其中 `color_scheme`/`font_family`/`cursor_style` 作为新会话的初始外观，`font_size` 供无会话的本地 Shell 使用；新建会话字号固定默认 9，各会话自身的值存于 `sessions.json`；`window_maximized` 记录主窗口上次关闭时是否为最大化，下次启动按该状态最大化或还原；`restore_sessions` 记录上次关闭时仍处于连接状态的会话快照（`id`/`name`/`host`/`port`/`protocol`/`username`，最多 32 条），启动时据此询问是否恢复，确认或拒绝后即清空；`session_dir` 为空表示使用默认目录；`zmodem_enabled` 默认 `true`，控制是否自动识别 `rz`/`sz`；`zmodem_close_on_done` 默认 `false`，由传输窗口内“传输完成后自动关闭此窗口”复选框切换并记住，为 `true` 时 ZMODEM 传输完成后自动关闭进度窗口；`zmodem_dir` 记录上次下载目录，为空表示默认下载目录 `文档\PlexShell\Downloads`；`zmodem_upload_dir` 记录上次上传文件所在目录，为空表示使用系统默认位置；两者在对话框中选择其他位置后分别自动记忆并写回；`startup_sessions` 按会话 ID 列出启动时打开的会话（最多 16 条）；`mouse_middle`/`mouse_right` 为 0=不执行任何操作、1=打开弹出菜单、2=粘贴剪贴板内容（默认中键 0、右键 1）；`word_delimiters` 为双击选词分隔符；`keybindings` 为按键对应数组，每项 `{ "combo", "type", "action", "param" }`，`type` 0=菜单功能、1=发送字符串，`action` 为菜单命令 ID，`param` 为动作参数或待发送文本）：
+`.xsh` 文件说明：
 
-```json
-{
-  "scrollback_lines": 2000,
-  "confirm_multiline_paste": true,
-  "copy_on_select": false,
-  "font_size": 9,
-  "font_family": "Consolas",
-  "color_scheme": "classic",
-  "cursor_style": 0,
-  "log_dir": "C:\\Users\\<user>\\Documents\\PlexShell\\Logs",
-  "show_statusbar": true,
-  "show_quick_cmd": true,
-  "session_dir": "",
-  "zmodem_enabled": true,
-  "zmodem_close_on_done": false,
-  "zmodem_dir": "",
-  "zmodem_upload_dir": "",
-  "startup_sessions": [],
-  "mouse_middle": 0,
-  "mouse_right": 1,
-  "word_delimiters": "\\:;~`!@#$%^&*()-=+|[]{}'\",.<>/?",
-  "keybindings": [
-    { "combo": "Ctrl+Shift+C", "type": 0, "action": 1010, "param": "" }
-  ],
-  "window_maximized": false,
-  "restore_sessions": [],
-  "quick_cmds": [
-    { "name": "列出目录", "text": "ls -l", "enter": true }
-  ]
-}
+- 编码：读取时自动识别 UTF-8（带 BOM 或合法 UTF-8 高位字节）与系统 ANSI（中文 Windows 为 CP936）；保存时沿用原文件编码，纯 ASCII/可表示字符优先写 ANSI，否则回退 UTF-8。
+- 受管字段沿用 Xshell 键名：`[CONNECTION]` 的 `Host` / `Port` / `Protocol` / `Description`，`[CONNECTION:AUTHENTICATION]` 的 `UserName` / `Method`（0=密码、1=公钥、2=键盘交互）/ `Password` / `Passphrase`，`[TERMINAL]` 的 `Cols` / `Rows`，`[TERMINAL:WINDOW]` 的 `FontFace` / `FontSize`，`[LOGGING]` 的 `AutoStart` / `FilePath` / `Overwrite` / `Timestamp`。
+- `[SessionInfo]` 写入 PlexShell 自己的 `Version=0.1.0` 与 `Description=PlexShell session file`（不再保留 `Version=5.2` / `Xshell session file`）。
+- `Password` / `Passphrase` 使用与 Xshell 5.1/5.2 兼容的加密（RC4 密钥 = `SHA256(当前 Windows 用户 SID)`，密文 = RC4(明文) ‖ SHA256(明文)，Base64 编码）；读取时兼容 Xshell 5.3–7.0（`SHA256(用户名+SID)`）、5.1/5.2（`SHA256(SID)`）、7.1 反转变体以及更早的固定密钥版本。
+- `[PlexShell]` 节只保存 Xshell 没有对应项的少量字段：`Id`（GUID，供 `-profile`、启动会话、恢复会话等引用；从纯 Xshell 文件加载且缺失时自动生成并回写）、`KeyPath`、`ColorScheme`、`CursorStyle`、`LogFormat=html`、`LogDir`、`LogRaw`、`LogPromptPath`。
+- 读取纯 Xshell 文件时保留所有未知节/键/注释与行顺序；写回时只更新受管字段与 `[SessionInfo]`，并尽量少写 `[PlexShell]` 字段。`Protocol` 非 `SSH` / `TELNET`（如 `SERIAL`）的 `.xsh` 会被跳过，不显示也不修改。
+
+`settings.ini` 说明（值中的 `\` 写成 `\\`、换行写成 `\n`、回车写成 `\r`；布尔值为 `1`/`0`；`ColorScheme` / `FontFamily` / `CursorStyle` 作为新会话初始外观，`FontSize` 供无会话的本地 Shell 使用，新建会话字号固定默认 9；`SessionDir` 为空表示默认数据目录；`ScrollbackLines`、`ConfirmMultilinePaste` 等字段含义与原 JSON 配置一致）：
+
+```ini
+[General]
+Version=2
+LastProfile=
+ScrollbackLines=2000
+ConfirmMultilinePaste=1
+CopyOnSelect=0
+FontSize=9
+FontFamily=Consolas
+ColorScheme=classic
+CursorStyle=0
+LogDir=D:\\apps\\PlexShell\\logs
+SessionDir=
+MouseMiddle=0
+MouseRight=1
+ShowStatusBar=1
+ShowQuickCmd=1
+WindowMaximized=0
+WordDelimiters=\\:;~`!@#$%^&*()-=+|[]{}'",.<>/?
+
+[Zmodem]
+Enabled=1
+CloseOnDone=0
+Dir=
+UploadDir=
+
+[KeyBinding.0]
+Combo=Ctrl+Shift+C
+Type=0
+Action=1010
+Param=
+
+[QuickCommand.0]
+Name=列出目录
+Text=ls -l
+Enter=1
+
+[StartupSession.0]
+Id=<会话 Id>
+
+[RestoreSession.0]
+Id=
+Name=
+Host=
+Port=22
+Protocol=ssh
+Username=
 ```
+
+迁移：首次运行新版本时，旧版 `%APPDATA%\PlexShell\settings.json` 会迁移为 `settings.ini`，旧 `sessions.json`（位于会话目录）会拆分为每个会话一个 `.xsh`（重名自动追加 ` (2)`，旧 DPAPI 密码解密后按 Xshell 加密写入 `Password=`）；迁移完成后旧文件重命名为 `settings.json.migrated` / `sessions.json.migrated` 保留备份。
 
 测试或便携运行时可用环境变量隔离数据：
 
 | 环境变量 | 作用 |
 | --- | --- |
-| `PLEXSHELL_DATA_DIR` | 覆盖配置数据目录 |
+| `PLEXSHELL_DATA_DIR` | 覆盖配置数据目录（默认数据目录同时作为默认会话目录） |
 | `PLEXSHELL_KNOWN_HOSTS` | 覆盖 known_hosts 文件路径 |
 
 ## 项目结构
@@ -255,7 +286,7 @@ cmake --build build
 ```
 src/
   main.c            入口、菜单、主窗口消息分发、DPI
-  core/             util / config(JSON+DPAPI) / keymap / theme / known_hosts / logger / zmodem / style
+  core/             util / config(settings.ini + .xsh 会话目录) / ini / xsh / keymap / theme / known_hosts / logger / zmodem / style
   term/             term.c：libvterm 封装、滚动缓冲、快照、输入/鼠标编码、复制与选词
   ssh/              session.c：每会话 worker 线程、连接/握手/认证/PTY、非阻塞收发、日志
   ui/
@@ -268,13 +299,13 @@ src/
     plexshell.ico   应用图标（资源内嵌副本，16–256 px 多尺寸 ICO）
 assets/icons/       图标资源集：plexshell.ico（多尺寸）、plexshell.svg（矢量源）、
                     plexshell-{16,24,32,48,64,128,256,512,1024}.png
-tests/test_main.c   单元测试（1781 项检查）
+tests/test_main.c   单元测试（2048 项检查）
 docs/design.md      详细设计文档
 ```
 
 ## 当前状态与路线图
 
-第一阶段功能已实现，单元测试全部通过（1781/1781）。真实 SSH 服务器的端到端登录与终端画面视觉效果仍需在桌面环境实测确认。ZMODEM 文件传输已与真实 `lrzsz` 0.12.21 双向互操作并在模拟 SSH 会话中完成端到端验证（`sz` 下载、`rz` 上传、取消、进度窗口与速度显示、下载打开所在文件夹、上传/下载分别记忆上次目录、传输窗口内“传输完成后自动关闭此窗口”复选框及配置记忆），并在真实 SSH 服务器上验证大文件下载、失败/取消后不泄漏二进制数据以及完成阶段容忍对端丢失 `OO`。
+第一阶段功能已实现，单元测试全部通过（2048/2048）。会话目录改为类似 Xshell 的 `.xsh` 布局，并支持读取/回写 Xshell 5.1–7.0 会话文件（密码使用兼容加密）。真实 SSH 服务器的端到端登录与终端画面视觉效果仍需在桌面环境实测确认。ZMODEM 文件传输已与真实 `lrzsz` 0.12.21 双向互操作并在模拟 SSH 会话中完成端到端验证（`sz` 下载、`rz` 上传、取消、进度窗口与速度显示、下载打开所在文件夹、上传/下载分别记忆上次目录、传输窗口内“传输完成后自动关闭此窗口”复选框及配置记忆），并在真实 SSH 服务器上验证大文件下载、失败/取消后不泄漏二进制数据以及完成阶段容忍对端丢失 `OO`。
 
 后续阶段候选：
 

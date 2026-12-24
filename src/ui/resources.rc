@@ -32,17 +32,19 @@ FONT 9, "Microsoft YaHei UI"
 BEGIN
     LTEXT           "连接", -1, 2, 0, 120, 10
     GROUPBOX        "常规", -1, 0, 14, 202, 112
-    LTEXT           "名称(N):", -1, 8, 31, 52, 9
-    EDITTEXT        IDC_NAME, 64, 28, 130, 12, ES_AUTOHSCROLL
-    LTEXT           "协议(P):", -1, 8, 44, 52, 9
-    COMBOBOX        IDC_PROTO, 64, 41, 130, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT           "主机(H):", -1, 8, 57, 52, 9
-    EDITTEXT        IDC_HOST, 64, 54, 130, 12, ES_AUTOHSCROLL
-    LTEXT           "端口号(O):", -1, 8, 70, 52, 9
-    EDITTEXT        IDC_PORT, 64, 67, 52, 12, ES_AUTOHSCROLL | ES_NUMBER
-    CONTROL         "", IDC_PORT_SPIN, "msctls_updown32", UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 117, 67, 9, 12
-    LTEXT           "说明(D):", -1, 8, 84, 52, 9
-    EDITTEXT        IDC_DESC, 64, 81, 130, 34, ES_MULTILINE | ES_AUTOVSCROLL
+    LTEXT           "名称(N):", -1, 8, 29, 52, 9
+    EDITTEXT        IDC_NAME, 64, 26, 130, 12, ES_AUTOHSCROLL
+    LTEXT           "文件夹(F):", -1, 8, 42, 52, 9
+    EDITTEXT        IDC_FOLDER, 64, 39, 130, 12, ES_AUTOHSCROLL
+    LTEXT           "协议(P):", -1, 8, 55, 52, 9
+    COMBOBOX        IDC_PROTO, 64, 52, 130, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "主机(H):", -1, 8, 68, 52, 9
+    EDITTEXT        IDC_HOST, 64, 65, 130, 12, ES_AUTOHSCROLL
+    LTEXT           "端口号(O):", -1, 8, 81, 52, 9
+    EDITTEXT        IDC_PORT, 64, 78, 52, 12, ES_AUTOHSCROLL | ES_NUMBER
+    CONTROL         "", IDC_PORT_SPIN, "msctls_updown32", UDS_SETBUDDYINT | UDS_ARROWKEYS | UDS_NOTHOUSANDS, 117, 78, 9, 12
+    LTEXT           "说明(D):", -1, 8, 95, 52, 9
+    EDITTEXT        IDC_DESC, 64, 92, 130, 28, ES_MULTILINE | ES_AUTOVSCROLL
 END
 
 IDD_PAGE_AUTH DIALOGEX 0, 0, 202, 130
@@ -57,7 +59,7 @@ BEGIN
     COMBOBOX        IDC_AUTH, 64, 41, 130, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "密码(P):", -1, 8, 57, 52, 9
     EDITTEXT        IDC_PASSWORD, 64, 54, 130, 12, ES_PASSWORD | ES_AUTOHSCROLL
-    CONTROL         "记住密码（DPAPI 加密保存）", IDC_REMEMBER, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 64, 69, 130, 10
+    CONTROL         "记住密码（Xshell 加密保存）", IDC_REMEMBER, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 64, 69, 130, 10
     LTEXT           "用户密钥(K):", -1, 8, 85, 52, 9
     EDITTEXT        IDC_KEYFILE, 64, 82, 96, 12, ES_AUTOHSCROLL
     PUSHBUTTON      "浏览...", IDC_BROWSE_KEY, 164, 81, 30, 14
@@ -131,7 +133,7 @@ BEGIN
     COMBOBOX        IDC_Q_AUTH, 54, 79, 164, 50, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT           "密码:", -1, 14, 103, 34, 9
     EDITTEXT        IDC_Q_PASSWORD, 54, 100, 164, 13, ES_PASSWORD | ES_AUTOHSCROLL
-    CONTROL         "记住密码（DPAPI 加密保存）", IDC_Q_REMEMBER, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 54, 117, 164, 10
+    CONTROL         "记住密码（Xshell 加密保存）", IDC_Q_REMEMBER, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 54, 117, 164, 10
     CONTROL         "将本连接保存为会话", IDC_Q_SAVE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 14, 133, 120, 10
     LTEXT           "会话名称:", -1, 14, 152, 42, 9
     EDITTEXT        IDC_Q_NAME, 60, 149, 158, 13, ES_AUTOHSCROLL

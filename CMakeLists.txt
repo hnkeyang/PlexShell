@@ -28,6 +28,8 @@ set(PLEX_WARNINGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initial
 # ---------------- core library (shared by app and tests) ----------------
 add_library(plexcore STATIC
     src/core/util.c
+    src/core/ini.c
+    src/core/xsh.c
     src/core/config.c
     src/core/keymap.c
     src/core/theme.c
@@ -39,7 +41,7 @@ add_library(plexcore STATIC
 target_include_directories(plexcore PUBLIC src)
 target_compile_definitions(plexcore PUBLIC ${PLEX_COMMON_DEFS})
 target_compile_options(plexcore PRIVATE ${PLEX_WARNINGS})
-target_link_libraries(plexcore PUBLIC deps crypt32 bcrypt shell32 ole32 uuid user32)
+target_link_libraries(plexcore PUBLIC deps crypt32 bcrypt shell32 ole32 uuid user32 advapi32)
 
 # ---------------- application ----------------
 set(CMAKE_RC_FLAGS "${CMAKE_RC_FLAGS} -c 65001")

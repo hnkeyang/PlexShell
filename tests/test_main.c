@@ -4,6 +4,8 @@
 #include <wchar.h>
 
 #include "core/config.h"
+#include "core/ini.h"
+#include "core/xsh.h"
 #include "core/keymap.h"
 #include "ui/resource.h"
 #include "core/known_hosts.h"
@@ -123,18 +125,26 @@ static void test_config_secret(void) {
     CHECK(err.len == 0);
     sb_free(&err);
 
-    wchar_t path[MAX_PATH];
-    _snwprintf(path, MAX_PATH, L"%ls\\sessions.json", g_tmp);
-    char *json = read_file_utf8(path, NULL);
-    CHECK(json != NULL);
-    if (json) {
-        CHECK(strstr(json, "secret123!") == NULL);
-        CHECK(strstr(json, "测试会话") != NULL);
-        CHECK(strstr(json, "password_enc") != NULL);
-        free(json);
+    char xsh_path[1024] = "";
+    CHECK(config_profile_path_utf8(cfg, config_find_profile_by_id(cfg, p->id), xsh_path, sizeof xsh_path));
+    CHECK(strstr(xsh_path, "测试会话.xsh") != NULL);
+    CHECK(strstr(xsh_path, "生产") != NULL);
+    wchar_t wpath[MAX_PATH];
+    wchar_t *wu = utf8_to_wide(xsh_path);
+    wcscpy(wpath, wu ? wu : L"");
+    free(wu);
+    CHECK(GetFileAttributesW(wpath) != INVALID_FILE_ATTRIBUTES);
+    char *raw = read_file_utf8(wpath, NULL);
+    CHECK(raw != NULL);
+    if (raw) {
+        CHECK(strstr(raw, "secret123!") == NULL);
+        CHECK(strstr(raw, "Password=") != NULL);
+        CHECK(strstr(raw, "[PlexShell]") != NULL);
+        free(raw);
     }
-    _snwprintf(path, MAX_PATH, L"%ls\\settings.json", g_tmp);
-    char *settings = read_file_utf8(path, NULL);
+    wchar_t spath[MAX_PATH];
+    _snwprintf(spath, MAX_PATH, L"%ls\\settings.ini", g_tmp);
+    char *settings = read_file_utf8(spath, NULL);
     CHECK(settings != NULL);
     free(settings);
 
@@ -142,20 +152,28 @@ static void test_config_secret(void) {
     config_load(cfg2);
     CHECK(cfg2->profile_count == 1);
     CHECK_STR_EQ(cfg2->profiles[0].name, "测试会话");
+    CHECK_STR_EQ(cfg2->profiles[0].folder, "生产");
     CHECK(cfg2->profiles[0].port == 2222);
     char pw2[128] = "";
     CHECK(profile_get_password(&cfg2->profiles[0], pw2, sizeof pw2));
     CHECK_STR_EQ(pw2, "secret123!");
     CHECK(config_find_profile_by_name(cfg2, "测试会话") == 0);
+    CHECK(config_find_profile_by_name_in_folder(cfg2, "测试会话", "生产") == 0);
 
     /* profile without remember must not keep ciphertext */
     Profile q = cfg2->profiles[0];
     profile_set_password(&q, "x", false);
     CHECK(!q.remember_password && q.password_enc[0] == 0);
 
+    char del_path[1024] = "";
+    CHECK(config_profile_path_utf8(cfg2, 0, del_path, sizeof del_path));
     CHECK(profile_delete(cfg2, 0));
     CHECK(cfg2->profile_count == 0);
-    free(q.id[0] ? NULL : NULL);
+    wchar_t *dwu = utf8_to_wide(del_path);
+    if (dwu) {
+        CHECK(GetFileAttributesW(dwu) == INVALID_FILE_ATTRIBUTES);
+        free(dwu);
+    }
     free(cfg2);
     free(p);
     free(cfg);
@@ -454,6 +472,7 @@ static void test_config_options(void) {
 
     Config *cfg = xcalloc(1, sizeof(Config));
     config_defaults(cfg);
+    str_copy(cfg->session_dir, sizeof cfg->session_dir, alt_utf8);
     Profile *p = xcalloc(1, sizeof(Profile));
     profile_init_defaults(p);
     str_copy(p->name, sizeof p->name, "选项会话");
@@ -463,7 +482,6 @@ static void test_config_options(void) {
     sb_init(&err);
     CHECK(profile_add(cfg, p, &err));
     CHECK(cfg->profile_count == 1);
-    str_copy(cfg->session_dir, sizeof cfg->session_dir, alt_utf8);
     str_copy(cfg->startup_sessions[0], PLEX_PROFILE_ID_LEN, cfg->profiles[0].id);
     cfg->startup_count = 1;
     str_copy(cfg->startup_sessions[1], PLEX_PROFILE_ID_LEN, "missing-id");
@@ -482,27 +500,25 @@ static void test_config_options(void) {
     sb_free(&err);
 
     wchar_t spath[MAX_PATH];
-    _snwprintf(spath, MAX_PATH, L"%ls\\settings.json", g_tmp);
-    char *json = read_file_utf8(spath, NULL);
-    CHECK(json != NULL);
-    if (json) {
-        CHECK(strstr(json, "\"mouse_middle\"") != NULL);
-        CHECK(strstr(json, "\"mouse_right\"") != NULL);
-        CHECK(strstr(json, "\"word_delimiters\"") != NULL);
-        CHECK(strstr(json, "\"session_dir\"") != NULL);
-        CHECK(strstr(json, "\"Ctrl+Shift+K\"") != NULL);
-        CHECK(strstr(json, "\"startup_sessions\"") != NULL);
-        CHECK(strstr(json, "\"keybindings\"") != NULL);
-        free(json);
+    _snwprintf(spath, MAX_PATH, L"%ls\\settings.ini", g_tmp);
+    char *ini = read_file_utf8(spath, NULL);
+    CHECK(ini != NULL);
+    if (ini) {
+        CHECK(strstr(ini, "MouseMiddle=2") != NULL);
+        CHECK(strstr(ini, "MouseRight=0") != NULL);
+        CHECK(strstr(ini, "WordDelimiters=:") != NULL);
+        CHECK(strstr(ini, "SessionDir=") != NULL);
+        CHECK(strstr(ini, "Combo=Ctrl+Shift+K") != NULL);
+        CHECK(strstr(ini, "[StartupSession.0]") != NULL);
+        CHECK(strstr(ini, "[KeyBinding.0]") != NULL);
+        free(ini);
     }
-    wchar_t spath2[MAX_PATH];
-    _snwprintf(spath2, MAX_PATH, L"%ls\\sessions.json", alt);
-    char *json2 = read_file_utf8(spath2, NULL);
-    CHECK(json2 != NULL);
-    if (json2) {
-        CHECK(strstr(json2, "选项会话") != NULL);
-        free(json2);
-    }
+    char xsh_path2[1024] = "";
+    CHECK(config_profile_path_utf8(cfg, config_find_profile_by_name(cfg, "选项会话"), xsh_path2, sizeof xsh_path2));
+    CHECK(strstr(xsh_path2, "选项会话.xsh") != NULL);
+    wchar_t *xw2 = utf8_to_wide(xsh_path2);
+    CHECK(xw2 && GetFileAttributesW(xw2) != INVALID_FILE_ATTRIBUTES);
+    free(xw2);
 
     Config *back = xcalloc(1, sizeof(Config));
     CHECK(config_load(back));
@@ -547,7 +563,12 @@ static void test_config_options(void) {
     CHECK(back->keybind_count == 54);
 
     /* version 1 settings only had the original shortcut set: newer defaults are merged in */
+    wchar_t spath2[MAX_PATH];
+    _snwprintf(spath, MAX_PATH, L"%ls\\settings.ini", g_tmp);
+    DeleteFileW(spath);
     _snwprintf(spath, MAX_PATH, L"%ls\\settings.json", g_tmp);
+    _snwprintf(spath2, MAX_PATH, L"%ls\\settings.json.migrated", g_tmp);
+    DeleteFileW(spath2);
     write_file_utf8(spath,
                     "{\"version\":1,\"keybindings\":[{\"combo\":\"Ctrl+Shift+K\",\"type\":0,\"action\":1010,"
                     "\"param\":\"\"}]}");
@@ -565,6 +586,10 @@ static void test_config_options(void) {
         for (int j = i + 1; j < mig->keybind_count; j++) CHECK(!str_ieq(mig->keybinds[i].combo, mig->keybinds[j].combo));
     }
     CHECK(mig_altn && mig_f1);
+    CHECK(GetFileAttributesW(spath) == INVALID_FILE_ATTRIBUTES);
+    CHECK(GetFileAttributesW(spath2) != INVALID_FILE_ATTRIBUTES);
+    _snwprintf(spath, MAX_PATH, L"%ls\\settings.ini", g_tmp);
+    CHECK(GetFileAttributesW(spath) != INVALID_FILE_ATTRIBUTES);
     free(mig);
 
     free(q);
@@ -932,6 +957,621 @@ static void test_zmodem(void) {
     free(big);
 }
 
+static void dir_to_utf8(const wchar_t *w, char *out, size_t cap) {
+    char *u = wide_to_utf8(w);
+    str_copy(out, cap, u ? u : "");
+    free(u);
+}
+
+static void test_ini(void) {
+    const char *src = "; header comment\r\n[Sec]\r\nA=hello\\nworld\\\\x\r\nB= keep spaces \r\n[Other]\r\nX=1\r\n";
+    IniDoc *d = ini_parse(src, strlen(src), true);
+    CHECK(d != NULL);
+    const char *v = ini_get(d, "sec", "a");
+    CHECK(v && strcmp(v, "hello\nworld\\x") == 0);
+    v = ini_get(d, "Sec", "b");
+    CHECK(v && strcmp(v, "keep spaces") == 0);
+    CHECK(ini_has_section(d, "other"));
+    CHECK(!ini_has_section(d, "missing"));
+    CHECK(ini_set(d, "Sec", "B", "new value"));
+    CHECK(strcmp(ini_get(d, "Sec", "B"), "new value") == 0);
+    CHECK(ini_set(d, "NewSec", "K", "line1\nline2"));
+    CHECK(ini_has_section(d, "NewSec"));
+    CHECK(ini_remove(d, "Other", "X"));
+    CHECK(ini_get(d, "Other", "X") == NULL);
+    size_t len = 0;
+    char *out = ini_serialize(d, &len);
+    CHECK(out && strstr(out, "; header comment") != NULL);
+    CHECK(out && strstr(out, "[Other]") != NULL);
+    CHECK(out && strstr(out, "B=new value") != NULL);
+    CHECK(out && strstr(out, "K=line1\\nline2") != NULL);
+    CHECK(out && strstr(out, "A=hello\\nworld\\\\x") != NULL);
+    free(out);
+    ini_free(d);
+
+    const char *raw = "[S]\r\nKey=  spaced value  \r\n";
+    IniDoc *r = ini_parse(raw, strlen(raw), false);
+    v = ini_get(r, "S", "Key");
+    CHECK(v && strcmp(v, "  spaced value  ") == 0);
+    ini_free(r);
+
+    const char *bom = "\xEF\xBB\xBF[S]\nK=v\n";
+    IniDoc *b = ini_parse(bom, strlen(bom), true);
+    v = ini_get(b, "S", "K");
+    CHECK(v && strcmp(v, "v") == 0);
+    ini_free(b);
+}
+
+static void test_xsh_crypto_validation(void) {
+    char plain[128] = "";
+    CHECK(xsh_password_decrypt_with("hIMxIyQ3HbJsVIdbbunHvh7ZAvuN1NSJl8ZFL11+UJ+82+KAixa89O3OTAfRTg==",
+                                    "S-1-5-21-917267712-1342860078-1792151419-512", "anyuser", plain, sizeof plain));
+    CHECK_STR_EQ(plain, "This is a test");
+    CHECK(!xsh_password_decrypt_with("not-base64!!!", "S-1-5-21-917267712-1342860078-1792151419-512", "u", plain,
+                                     sizeof plain));
+
+    char b64[1024] = "";
+    CHECK(xsh_password_encrypt("p@ss 中文 123", b64, sizeof b64));
+    CHECK(b64[0] != 0);
+    CHECK(strstr(b64, "p@ss") == NULL);
+    char back[128] = "";
+    CHECK(xsh_password_decrypt(b64, back, sizeof back));
+    CHECK_STR_EQ(back, "p@ss 中文 123");
+
+    StrBuf err;
+    sb_init(&err);
+    CHECK(xsh_name_is_valid("abc", NULL));
+    CHECK(xsh_name_is_valid("中文会话", NULL));
+    CHECK(!xsh_name_is_valid("", NULL));
+    CHECK(!xsh_name_is_valid("a/b", NULL));
+    CHECK(!xsh_name_is_valid("a\\b", NULL));
+    CHECK(!xsh_name_is_valid("CON", NULL));
+    CHECK(!xsh_name_is_valid("con.txt", NULL));
+    CHECK(!xsh_name_is_valid("abc.", NULL));
+    CHECK(!xsh_name_is_valid("abc ", NULL));
+    char longname[140];
+    memset(longname, 'a', 121);
+    longname[121] = 0;
+    CHECK(!xsh_name_is_valid(longname, NULL));
+    memset(longname, 'a', 120);
+    longname[120] = 0;
+    CHECK(xsh_name_is_valid(longname, NULL));
+
+    CHECK(xsh_folder_is_valid("", NULL));
+    CHECK(xsh_folder_is_valid("office", NULL));
+    CHECK(xsh_folder_is_valid("office/qn", NULL));
+    CHECK(!xsh_folder_is_valid("../office", NULL));
+    CHECK(!xsh_folder_is_valid("office/../x", NULL));
+    CHECK(!xsh_folder_is_valid("office//qn", NULL));
+    CHECK(!xsh_folder_is_valid("office/", NULL));
+    CHECK(!xsh_folder_is_valid("office\\qn", NULL));
+    CHECK(!xsh_folder_is_valid("bad:name", NULL));
+    CHECK(!xsh_name_is_valid("a:b", &err));
+    CHECK(err.len > 0);
+    sb_free(&err);
+
+    char norm[64] = " \\office\\qn\\ ";
+    xsh_normalize_folder(norm, sizeof norm);
+    CHECK_STR_EQ(norm, "office/qn");
+}
+
+static void test_xsh_profile_roundtrip(void) {
+    wchar_t dir[MAX_PATH];
+    _snwprintf(dir, MAX_PATH, L"%ls\\xsh_round", g_tmp);
+    CreateDirectoryW(dir, NULL);
+    wchar_t path[MAX_PATH];
+    _snwprintf(path, MAX_PATH, L"%ls\\Fixture.xsh", dir);
+    const char *fixture =
+        "[SessionInfo]\r\nVersion=5.2\r\nDescription=Xshell session file\r\n"
+        "[CONNECTION]\r\nHost=192.0.2.1\r\nPort=2200\r\nProtocol=SSH\r\nDescription=测试说明\r\n"
+        "[CONNECTION:AUTHENTICATION]\r\nUserName=alice\r\nMethod=0\r\nPassword=\r\nPassphrase=\r\n"
+        "[TERMINAL]\r\nCols=90\r\nRows=30\r\n"
+        "[TERMINAL:WINDOW]\r\nFontFace=Courier New\r\nFontSize=11\r\n"
+        "[LOGGING]\r\nAutoStart=1\r\nFilePath=log_%n.txt\r\nOverwrite=0\r\nTimestamp=1\r\n"
+        "[Custom]\r\nKeepMe=Yes\r\n";
+    write_file_utf8(path, fixture);
+    Profile p;
+    bool id_added = false;
+    CHECK(xsh_profile_load(path, &p, &id_added) == XSH_LOAD_OK);
+    CHECK(id_added);
+    CHECK(p.id[0] != 0);
+    CHECK_STR_EQ(p.name, "Fixture");
+    CHECK_STR_EQ(p.host, "192.0.2.1");
+    CHECK(p.port == 2200);
+    CHECK_STR_EQ(p.username, "alice");
+    CHECK_STR_EQ(p.description, "测试说明");
+    CHECK(p.cols == 90 && p.rows == 30);
+    CHECK_STR_EQ(p.font_family, "Courier New");
+    CHECK(p.font_size == 11);
+    CHECK(p.log_auto);
+    CHECK_STR_EQ(p.log_template, "log_%n.txt");
+    CHECK(!p.log_overwrite);
+    CHECK(p.log_timestamps);
+    CHECK(p.xsh_utf8);
+
+    profile_set_password(&p, "secret-pw", true);
+    str_copy(p.key_path, sizeof p.key_path, "C:\\keys\\id_rsa");
+    p.auth_method = PLEX_AUTH_PUBLICKEY;
+    profile_set_passphrase(&p, "key-pass", true);
+    str_copy(p.color_scheme, sizeof p.color_scheme, "classic");
+    p.cursor_style = 2;
+    p.log_format = PLEX_LOG_HTML;
+    StrBuf err;
+    sb_init(&err);
+    CHECK(xsh_profile_write(path, &p, p.xsh_utf8, path, &err));
+    CHECK(err.len == 0);
+    sb_free(&err);
+
+    char *raw = read_file_utf8(path, NULL);
+    CHECK(raw != NULL);
+    if (raw) {
+        CHECK(strstr(raw, "[Custom]") != NULL && strstr(raw, "KeepMe=Yes") != NULL);
+        CHECK(strstr(raw, "Version=0.1.0") != NULL);
+        CHECK(strstr(raw, "Description=PlexShell session file") != NULL);
+        CHECK(strstr(raw, "Xshell session file") == NULL);
+        CHECK(strstr(raw, "secret-pw") == NULL);
+        CHECK(strstr(raw, "key-pass") == NULL);
+        CHECK(strstr(raw, "Description=测试说明") != NULL);
+        CHECK(strstr(raw, "[PlexShell]") != NULL);
+        CHECK(strstr(raw, "CursorStyle=2") != NULL);
+        CHECK(strstr(raw, "LogFormat=html") != NULL);
+        free(raw);
+    }
+
+    Profile q;
+    bool id_added2 = true;
+    CHECK(xsh_profile_load(path, &q, &id_added2) == XSH_LOAD_OK);
+    CHECK(!id_added2);
+    CHECK_STR_EQ(q.id, p.id);
+    char pw[128] = "";
+    CHECK(profile_get_password(&q, pw, sizeof pw));
+    CHECK_STR_EQ(pw, "secret-pw");
+    char pp[128] = "";
+    CHECK(profile_get_passphrase(&q, pp, sizeof pp));
+    CHECK_STR_EQ(pp, "key-pass");
+    CHECK(q.auth_method == PLEX_AUTH_PUBLICKEY);
+    CHECK_STR_EQ(q.key_path, "C:\\keys\\id_rsa");
+    CHECK_STR_EQ(q.description, "测试说明");
+    CHECK(q.xsh_utf8);
+    CHECK_STR_EQ(q.color_scheme, "classic");
+    CHECK(q.cursor_style == 2);
+    CHECK(q.log_format == PLEX_LOG_HTML);
+    CHECK(!q.log_overwrite && q.log_timestamps && q.log_auto);
+
+    wchar_t serial[MAX_PATH];
+    _snwprintf(serial, MAX_PATH, L"%ls\\Serial.xsh", dir);
+    write_file_utf8(serial, "[CONNECTION]\r\nProtocol=SERIAL\r\nHost=x\r\n");
+    Profile sp;
+    CHECK(xsh_profile_load(serial, &sp, NULL) == XSH_LOAD_SKIP);
+
+    wchar_t fresh[MAX_PATH];
+    _snwprintf(fresh, MAX_PATH, L"%ls\\Fresh.xsh", dir);
+    Profile fp;
+    profile_init_defaults(&fp);
+    char *id = make_id();
+    str_copy(fp.id, sizeof fp.id, id);
+    free(id);
+    str_copy(fp.name, sizeof fp.name, "Fresh");
+    str_copy(fp.host, sizeof fp.host, "192.0.2.9");
+    fp.port = 22;
+    sb_init(&err);
+    CHECK(xsh_profile_write(fresh, &fp, false, NULL, &err));
+    sb_free(&err);
+    Profile fr;
+    bool added3 = true;
+    CHECK(xsh_profile_load(fresh, &fr, &added3) == XSH_LOAD_OK);
+    CHECK(!added3 && strcmp(fr.id, fp.id) == 0);
+    CHECK_STR_EQ(fr.host, "192.0.2.9");
+    CHECK_STR_EQ(fr.name, "Fresh");
+}
+
+static bool add_test_profile(Config *cfg, const char *name, const char *folder, const char *host) {
+    Profile p;
+    profile_init_defaults(&p);
+    str_copy(p.name, sizeof p.name, name);
+    str_copy(p.folder, sizeof p.folder, folder);
+    str_copy(p.host, sizeof p.host, host);
+    str_copy(p.username, sizeof p.username, "root");
+    StrBuf err;
+    sb_init(&err);
+    bool ok = profile_add(cfg, &p, &err);
+    sb_free(&err);
+    return ok;
+}
+
+static void test_config_folders_links(void) {
+    wchar_t dir[MAX_PATH];
+    _snwprintf(dir, MAX_PATH, L"%ls\\sess_folders", g_tmp);
+    char diru[512];
+    dir_to_utf8(dir, diru, sizeof diru);
+
+    Config *cfg = xcalloc(1, sizeof(Config));
+    config_defaults(cfg);
+    str_copy(cfg->session_dir, sizeof cfg->session_dir, diru);
+    CHECK(config_load_sessions_from_dir(cfg, diru));
+    CHECK(cfg->profile_count == 0);
+    CHECK(cfg->session_folder_count == 0);
+
+    CHECK(add_test_profile(cfg, "Alpha", "", "10.0.0.1"));
+    CHECK(add_test_profile(cfg, "Beta", "office", "10.0.0.2"));
+    CHECK(add_test_profile(cfg, "Gamma", "office/sub", "10.0.0.3"));
+    CHECK(add_test_profile(cfg, "Delta", "qn", "10.0.0.4"));
+    CHECK(cfg->profile_count == 4);
+    CHECK(cfg->session_folder_count == 3);
+    CHECK_STR_EQ(cfg->session_folders[0], "office");
+    CHECK_STR_EQ(cfg->session_folders[1], "office/sub");
+    CHECK_STR_EQ(cfg->session_folders[2], "qn");
+
+    int i_alpha = config_find_profile_by_name_in_folder(cfg, "Alpha", "");
+    int i_beta = config_find_profile_by_name_in_folder(cfg, "Beta", "office");
+    int i_gamma = config_find_profile_by_name_in_folder(cfg, "Gamma", "office/sub");
+    int i_delta = config_find_profile_by_name_in_folder(cfg, "Delta", "qn");
+    CHECK(i_alpha >= 0 && i_beta >= 0 && i_gamma >= 0 && i_delta >= 0);
+    CHECK(config_find_profile_by_name_in_folder(cfg, "Beta", "") < 0);
+
+    char path[1024] = "";
+    CHECK(config_profile_path_utf8(cfg, i_beta, path, sizeof path));
+    CHECK(strstr(path, "office") != NULL && strstr(path, "Beta.xsh") != NULL);
+    wchar_t *wp = utf8_to_wide(path);
+    CHECK(wp && GetFileAttributesW(wp) != INVALID_FILE_ATTRIBUTES);
+    free(wp);
+
+    /* Duplicate in the same folder is rejected, other folders are fine. */
+    Profile dup = cfg->profiles[i_beta];
+    dup.id[0] = 0;
+    StrBuf err;
+    sb_init(&err);
+    CHECK(!profile_add(cfg, &dup, &err));
+    CHECK(err.len > 0);
+    sb_free(&err);
+    CHECK(add_test_profile(cfg, "Beta", "", "10.0.0.5"));
+    int i_beta_root = config_find_profile_by_name_in_folder(cfg, "Beta", "");
+    CHECK(i_beta_root >= 0);
+    char beta_root_path[1024] = "";
+    CHECK(config_profile_path_utf8(cfg, i_beta_root, beta_root_path, sizeof beta_root_path));
+    CHECK(profile_delete(cfg, i_beta_root));
+    wchar_t *wbrp = utf8_to_wide(beta_root_path);
+    CHECK(wbrp && GetFileAttributesW(wbrp) == INVALID_FILE_ATTRIBUTES);
+    free(wbrp);
+    CHECK(cfg->profile_count == 4);
+
+    /* Rename keeps the id and removes the old file. */
+    i_alpha = config_find_profile_by_name_in_folder(cfg, "Alpha", "");
+    char alpha_id[PLEX_PROFILE_ID_LEN];
+    str_copy(alpha_id, sizeof alpha_id, cfg->profiles[i_alpha].id);
+    char old_alpha_path[1024] = "";
+    CHECK(config_profile_path_utf8(cfg, i_alpha, old_alpha_path, sizeof old_alpha_path));
+    Profile up = cfg->profiles[i_alpha];
+    str_copy(up.name, sizeof up.name, "Alpha2");
+    sb_init(&err);
+    CHECK(profile_update(cfg, i_alpha, &up, &err));
+    sb_free(&err);
+    int i_alpha2 = config_find_profile_by_id(cfg, alpha_id);
+    CHECK(i_alpha2 >= 0);
+    CHECK_STR_EQ(cfg->profiles[i_alpha2].name, "Alpha2");
+    wchar_t *woa = utf8_to_wide(old_alpha_path);
+    CHECK(woa && GetFileAttributesW(woa) == INVALID_FILE_ATTRIBUTES);
+    free(woa);
+    CHECK(config_profile_path_utf8(cfg, i_alpha2, path, sizeof path));
+    CHECK(strstr(path, "Alpha2.xsh") != NULL);
+    wp = utf8_to_wide(path);
+    CHECK(wp && GetFileAttributesW(wp) != INVALID_FILE_ATTRIBUTES);
+    free(wp);
+
+    /* Move between folders via session_move_profile. */
+    i_delta = config_find_profile_by_name_in_folder(cfg, "Delta", "qn");
+    char old_delta_path[1024] = "";
+    CHECK(config_profile_path_utf8(cfg, i_delta, old_delta_path, sizeof old_delta_path));
+    sb_init(&err);
+    CHECK(sessions_move_profile(cfg, i_delta, "office/sub", &err));
+    sb_free(&err);
+    i_delta = config_find_profile_by_name_in_folder(cfg, "Delta", "office/sub");
+    CHECK(i_delta >= 0);
+    wchar_t *wod = utf8_to_wide(old_delta_path);
+    CHECK(wod && GetFileAttributesW(wod) == INVALID_FILE_ATTRIBUTES);
+    free(wod);
+
+    /* Folder operations. */
+    sb_init(&err);
+    CHECK(sessions_create_folder(cfg, "empty", &err));
+    CHECK(sessions_create_folder(cfg, "office/child", &err));
+    sb_free(&err);
+    wchar_t fdir[MAX_PATH];
+    _snwprintf(fdir, MAX_PATH, L"%ls\\empty", dir);
+    CHECK(GetFileAttributesW(fdir) != INVALID_FILE_ATTRIBUTES);
+    wchar_t fini[MAX_PATH];
+    _snwprintf(fini, MAX_PATH, L"%ls\\folder.ini", fdir);
+    CHECK(GetFileAttributesW(fini) != INVALID_FILE_ATTRIBUTES);
+    bool has_empty = false, has_child = false;
+    for (int i = 0; i < cfg->session_folder_count; i++) {
+        if (str_ieq(cfg->session_folders[i], "empty")) has_empty = true;
+        if (str_ieq(cfg->session_folders[i], "office/child")) has_child = true;
+    }
+    CHECK(has_empty && has_child);
+
+    sb_init(&err);
+    CHECK(sessions_rename_folder(cfg, "empty", "empty2", &err));
+    CHECK(!sessions_rename_folder(cfg, "empty2", "qn", &err));
+    CHECK(!sessions_rename_folder(cfg, "empty2", "a/b", &err));
+    CHECK(!sessions_rename_folder(cfg, "empty2", "bad:name", &err));
+    CHECK(!sessions_delete_folder(cfg, "office", &err));
+    CHECK(sessions_delete_folder(cfg, "office/child", &err));
+    CHECK(sessions_delete_folder(cfg, "empty2", &err));
+    sb_free(&err);
+    wchar_t edir2[MAX_PATH];
+    _snwprintf(edir2, MAX_PATH, L"%ls\\empty2", dir);
+    CHECK(GetFileAttributesW(edir2) == INVALID_FILE_ATTRIBUTES);
+    bool still_empty = false;
+    for (int i = 0; i < cfg->session_folder_count; i++) {
+        if (str_ieq(cfg->session_folders[i], "empty2") || str_ieq(cfg->session_folders[i], "office/child")) {
+            still_empty = true;
+        }
+    }
+    CHECK(!still_empty);
+
+    /* Add to links moves the .xsh file into Links\. */
+    i_gamma = config_find_profile_by_name_in_folder(cfg, "Gamma", "office/sub");
+    CHECK(i_gamma >= 0);
+    char gamma_id[PLEX_PROFILE_ID_LEN];
+    str_copy(gamma_id, sizeof gamma_id, cfg->profiles[i_gamma].id);
+    char old_gamma_path[1024] = "";
+    CHECK(config_profile_path_utf8(cfg, i_gamma, old_gamma_path, sizeof old_gamma_path));
+    sb_init(&err);
+    CHECK(sessions_add_to_links(cfg, i_gamma, &err));
+    sb_free(&err);
+    int i_gamma_links = config_find_profile_by_id(cfg, gamma_id);
+    CHECK(i_gamma_links >= 0);
+    CHECK_STR_EQ(cfg->profiles[i_gamma_links].folder, "Links");
+    wchar_t *wog = utf8_to_wide(old_gamma_path);
+    CHECK(wog && GetFileAttributesW(wog) == INVALID_FILE_ATTRIBUTES);
+    free(wog);
+    CHECK(config_profile_path_utf8(cfg, i_gamma_links, path, sizeof path));
+    CHECK(strstr(path, "Links") != NULL && strstr(path, "Gamma.xsh") != NULL);
+    wp = utf8_to_wide(path);
+    CHECK(wp && GetFileAttributesW(wp) != INVALID_FILE_ATTRIBUTES);
+    free(wp);
+
+    /* A same-named profile moved to Links gets a unique name. */
+    CHECK(add_test_profile(cfg, "Gamma", "office/sub", "10.0.0.6"));
+    int i_gamma2 = config_find_profile_by_name_in_folder(cfg, "Gamma", "office/sub");
+    CHECK(i_gamma2 >= 0);
+    sb_init(&err);
+    CHECK(sessions_add_to_links(cfg, i_gamma2, &err));
+    sb_free(&err);
+    int i_renamed = config_find_profile_by_name_in_folder(cfg, "Gamma (2)", "Links");
+    CHECK(i_renamed >= 0);
+
+    /* Reload from disk: everything persists. */
+    Config *cfg2 = xcalloc(1, sizeof(Config));
+    config_defaults(cfg2);
+    str_copy(cfg2->session_dir, sizeof cfg2->session_dir, diru);
+    CHECK(config_load_sessions_from_dir(cfg2, diru));
+    CHECK(cfg2->profile_count == cfg->profile_count);
+    CHECK(config_find_profile_by_name_in_folder(cfg2, "Alpha2", "") >= 0);
+    CHECK(config_find_profile_by_name_in_folder(cfg2, "Beta", "office") >= 0);
+    CHECK(config_find_profile_by_name_in_folder(cfg2, "Delta", "office/sub") >= 0);
+    CHECK(config_find_profile_by_name_in_folder(cfg2, "Gamma", "Links") >= 0);
+    CHECK(config_find_profile_by_name_in_folder(cfg2, "Gamma (2)", "Links") >= 0);
+    CHECK(config_find_profile_by_id(cfg2, gamma_id) >= 0);
+    bool folder_office = false, folder_sub = false;
+    for (int i = 0; i < cfg2->session_folder_count; i++) {
+        if (str_ieq(cfg2->session_folders[i], "office")) folder_office = true;
+        if (str_ieq(cfg2->session_folders[i], "office/sub")) folder_sub = true;
+    }
+    CHECK(folder_office && folder_sub);
+
+    /* Delete a linked profile removes the file under Links\. */
+    char links_del[1024] = "";
+    CHECK(config_profile_path_utf8(cfg2, config_find_profile_by_name_in_folder(cfg2, "Gamma (2)", "Links"), links_del,
+                                   sizeof links_del));
+    CHECK(profile_delete(cfg2, config_find_profile_by_name_in_folder(cfg2, "Gamma (2)", "Links")));
+    wchar_t *wld = utf8_to_wide(links_del);
+    CHECK(wld && GetFileAttributesW(wld) == INVALID_FILE_ATTRIBUTES);
+    free(wld);
+    free(cfg2);
+    free(cfg);
+}
+
+static void test_settings_and_migration(void) {
+    wchar_t sdir[MAX_PATH];
+    _snwprintf(sdir, MAX_PATH, L"%ls\\sess_settings", g_tmp);
+    char sdiru[512];
+    dir_to_utf8(sdir, sdiru, sizeof sdiru);
+
+    Config *cfg = xcalloc(1, sizeof(Config));
+    config_defaults(cfg);
+    str_copy(cfg->session_dir, sizeof cfg->session_dir, sdiru);
+    cfg->mouse_middle = 2;
+    cfg->mouse_right = 0;
+    cfg->copy_on_select = true;
+    cfg->zmodem_close_on_done = true;
+    cfg->zmodem_upload_dir[0] = 0;
+    str_copy(cfg->zmodem_upload_dir, sizeof cfg->zmodem_upload_dir, "D:\\up");
+    str_copy(cfg->word_delimiters, sizeof cfg->word_delimiters, ":");
+    cfg->scrollback_lines = 5000;
+    cfg->font_size = 12;
+    str_copy(cfg->last_profile, sizeof cfg->last_profile, "id-one");
+    str_copy(cfg->keybinds[0].combo, sizeof cfg->keybinds[0].combo, "Ctrl+Shift+K");
+    cfg->keybinds[0].type = PLEX_KB_TYPE_STRING;
+    cfg->keybinds[0].action = 0;
+    str_copy(cfg->keybinds[0].param, sizeof cfg->keybinds[0].param, "echo hi\n");
+    cfg->quick_cmd_count = 1;
+    str_copy(cfg->quick_cmds[0].name, sizeof cfg->quick_cmds[0].name, "qc");
+    str_copy(cfg->quick_cmds[0].text, sizeof cfg->quick_cmds[0].text, "ls -l");
+    cfg->quick_cmds[0].enter = true;
+    cfg->startup_count = 2;
+    str_copy(cfg->startup_sessions[0], PLEX_PROFILE_ID_LEN, "id-one");
+    str_copy(cfg->startup_sessions[1], PLEX_PROFILE_ID_LEN, "id-two");
+    cfg->restore_count = 1;
+    str_copy(cfg->restore_sessions[0].id, sizeof cfg->restore_sessions[0].id, "rid");
+    str_copy(cfg->restore_sessions[0].name, sizeof cfg->restore_sessions[0].name, "恢复会话");
+    str_copy(cfg->restore_sessions[0].host, sizeof cfg->restore_sessions[0].host, "192.0.2.44");
+    cfg->restore_sessions[0].port = 2323;
+    cfg->restore_sessions[0].protocol = PLEX_PROTO_TELNET;
+    str_copy(cfg->restore_sessions[0].username, sizeof cfg->restore_sessions[0].username, "tuser");
+    CHECK(config_save(cfg));
+
+    wchar_t ipath[MAX_PATH];
+    _snwprintf(ipath, MAX_PATH, L"%ls\\settings.ini", g_tmp);
+    char *ini = read_file_utf8(ipath, NULL);
+    CHECK(ini != NULL);
+    if (ini) {
+        CHECK(strstr(ini, "[General]") != NULL);
+        CHECK(strstr(ini, "MouseMiddle=2") != NULL);
+        CHECK(strstr(ini, "MouseRight=0") != NULL);
+        CHECK(strstr(ini, "CopyOnSelect=1") != NULL);
+        CHECK(strstr(ini, "ScrollbackLines=5000") != NULL);
+        CHECK(strstr(ini, "WordDelimiters=:") != NULL);
+        CHECK(strstr(ini, "SessionDir=") != NULL);
+        CHECK(strstr(ini, "[Zmodem]") != NULL);
+        CHECK(strstr(ini, "CloseOnDone=1") != NULL);
+        CHECK(strstr(ini, "UploadDir=D:\\\\up") != NULL);
+        CHECK(strstr(ini, "[KeyBinding.0]") != NULL);
+        CHECK(strstr(ini, "Combo=Ctrl+Shift+K") != NULL);
+        CHECK(strstr(ini, "Param=echo hi\\n") != NULL);
+        CHECK(strstr(ini, "[QuickCommand.0]") != NULL);
+        CHECK(strstr(ini, "Text=ls -l") != NULL);
+        CHECK(strstr(ini, "[StartupSession.1]") != NULL);
+        CHECK(strstr(ini, "[RestoreSession.0]") != NULL);
+        CHECK(strstr(ini, "Host=192.0.2.44") != NULL);
+        free(ini);
+    }
+    wchar_t jpath[MAX_PATH];
+    _snwprintf(jpath, MAX_PATH, L"%ls\\settings.json", g_tmp);
+    CHECK(GetFileAttributesW(jpath) == INVALID_FILE_ATTRIBUTES);
+
+    Config *back = xcalloc(1, sizeof(Config));
+    CHECK(config_load(back));
+    CHECK_STR_EQ(back->session_dir, sdiru);
+    CHECK(back->mouse_middle == 2 && back->mouse_right == 0);
+    CHECK(back->copy_on_select && back->zmodem_close_on_done);
+    CHECK_STR_EQ(back->zmodem_upload_dir, "D:\\up");
+    CHECK_STR_EQ(back->word_delimiters, ":");
+    CHECK(back->scrollback_lines == 5000);
+    CHECK(back->font_size == 12);
+    CHECK_STR_EQ(back->last_profile, "id-one");
+    CHECK(back->keybind_count == 54);
+    CHECK_STR_EQ(back->keybinds[0].combo, "Ctrl+Shift+K");
+    CHECK(back->keybinds[0].type == PLEX_KB_TYPE_STRING);
+    CHECK_STR_EQ(back->keybinds[0].param, "echo hi\n");
+    CHECK(back->quick_cmd_count == 1);
+    CHECK_STR_EQ(back->quick_cmds[0].name, "qc");
+    CHECK_STR_EQ(back->quick_cmds[0].text, "ls -l");
+    CHECK(back->quick_cmds[0].enter);
+    CHECK(back->startup_count == 2);
+    CHECK_STR_EQ(back->startup_sessions[0], "id-one");
+    CHECK_STR_EQ(back->startup_sessions[1], "id-two");
+    CHECK(back->restore_count == 1);
+    CHECK_STR_EQ(back->restore_sessions[0].id, "rid");
+    CHECK_STR_EQ(back->restore_sessions[0].name, "恢复会话");
+    CHECK_STR_EQ(back->restore_sessions[0].host, "192.0.2.44");
+    CHECK(back->restore_sessions[0].port == 2323);
+    CHECK(back->restore_sessions[0].protocol == PLEX_PROTO_TELNET);
+    CHECK_STR_EQ(back->restore_sessions[0].username, "tuser");
+    free(back);
+
+    /* Legacy settings.json -> settings.ini migration. */
+    DeleteFileW(ipath);
+    wchar_t migrated[MAX_PATH];
+    _snwprintf(migrated, MAX_PATH, L"%ls\\settings.json.migrated", g_tmp);
+    DeleteFileW(migrated);
+    write_file_utf8(jpath,
+                    "{\"version\":1,\"mouse_middle\":1,\"session_dir\":\"\","
+                    "\"startup_sessions\":[\"a\",\"b\"],"
+                    "\"quick_cmds\":[{\"name\":\"q\",\"text\":\"pwd\",\"enter\":false}],"
+                    "\"restore_sessions\":[{\"id\":\"r1\",\"name\":\"R\",\"host\":\"h\",\"port\":23,"
+                    "\"protocol\":\"telnet\",\"username\":\"u\"}],"
+                    "\"keybindings\":[{\"combo\":\"Ctrl+Shift+K\",\"type\":0,\"action\":1010,\"param\":\"\"}]}");
+    Config *mig = xcalloc(1, sizeof(Config));
+    CHECK(config_load(mig));
+    CHECK(GetFileAttributesW(jpath) == INVALID_FILE_ATTRIBUTES);
+    CHECK(GetFileAttributesW(migrated) != INVALID_FILE_ATTRIBUTES);
+    CHECK(GetFileAttributesW(ipath) != INVALID_FILE_ATTRIBUTES);
+    CHECK(mig->mouse_middle == 1);
+    CHECK(mig->startup_count == 2);
+    CHECK_STR_EQ(mig->startup_sessions[0], "a");
+    CHECK(mig->quick_cmd_count == 1 && !mig->quick_cmds[0].enter);
+    CHECK(mig->restore_count == 1 && mig->restore_sessions[0].port == 23);
+    CHECK_STR_EQ(mig->restore_sessions[0].protocol == PLEX_PROTO_TELNET ? "telnet" : "", "telnet");
+    CHECK(mig->keybind_count >= 54);
+    CHECK_STR_EQ(mig->keybinds[0].combo, "Ctrl+Shift+K");
+    char *mig_ini = read_file_utf8(ipath, NULL);
+    CHECK(mig_ini && strstr(mig_ini, "MouseMiddle=1") != NULL);
+    free(mig_ini);
+    free(mig);
+
+    /* Legacy sessions.json -> per-host .xsh migration. */
+    wchar_t mdir[MAX_PATH];
+    _snwprintf(mdir, MAX_PATH, L"%ls\\sess_migrate", g_tmp);
+    CreateDirectoryW(mdir, NULL);
+    char mdiru[512];
+    dir_to_utf8(mdir, mdiru, sizeof mdiru);
+    char *enc = secret_protect_b64("oldpass123");
+    CHECK(enc != NULL);
+    StrBuf sb;
+    sb_init(&sb);
+    sb_appendf(&sb,
+               "{\"profiles\":["
+               "{\"id\":\"oldid1\",\"name\":\"旧会话\",\"folder\":\"\",\"host\":\"192.0.2.30\",\"port\":2222,"
+               "\"username\":\"root\",\"protocol\":\"ssh\",\"auth\":\"password\",\"remember_password\":true,"
+               "\"password_enc\":\"%s\",\"log_template\":\"x.log\",\"cols\":100,\"rows\":40,\"font_size\":10},"
+               "{\"id\":\"oldid2\",\"name\":\"旧会话\",\"folder\":\"\",\"host\":\"192.0.2.31\",\"port\":22,"
+               "\"username\":\"root\",\"protocol\":\"ssh\",\"auth\":\"password\"},"
+               "{\"id\":\"oldid3\",\"name\":\"Telnet 会话\",\"folder\":\"office\",\"host\":\"192.0.2.32\",\"port\":23,"
+               "\"username\":\"\",\"protocol\":\"telnet\",\"auth\":\"password\"}]}",
+               enc ? enc : "");
+    free(enc);
+    wchar_t sj[MAX_PATH];
+    _snwprintf(sj, MAX_PATH, L"%ls\\sessions.json", mdir);
+    write_file_utf8(sj, sb.data ? sb.data : "");
+    sb_free(&sb);
+
+    Config *mcfg = xcalloc(1, sizeof(Config));
+    config_defaults(mcfg);
+    str_copy(mcfg->session_dir, sizeof mcfg->session_dir, mdiru);
+    CHECK(config_load_sessions_from_dir(mcfg, mdiru));
+    CHECK(GetFileAttributesW(sj) == INVALID_FILE_ATTRIBUTES);
+    wchar_t smig[MAX_PATH];
+    _snwprintf(smig, MAX_PATH, L"%ls\\sessions.json.migrated", mdir);
+    CHECK(GetFileAttributesW(smig) != INVALID_FILE_ATTRIBUTES);
+    CHECK(mcfg->profile_count == 3);
+    int p1 = config_find_profile_by_name_in_folder(mcfg, "旧会话", "");
+    int p2 = config_find_profile_by_name_in_folder(mcfg, "旧会话 (2)", "");
+    int p3 = config_find_profile_by_name_in_folder(mcfg, "Telnet 会话", "office");
+    CHECK(p1 >= 0 && p2 >= 0 && p3 >= 0);
+    if (p1 >= 0) {
+        CHECK_STR_EQ(mcfg->profiles[p1].id, "oldid1");
+        CHECK(mcfg->profiles[p1].port == 2222);
+        CHECK(mcfg->profiles[p1].cols == 100 && mcfg->profiles[p1].rows == 40);
+        char pw[128] = "";
+        CHECK(profile_get_password(&mcfg->profiles[p1], pw, sizeof pw));
+        CHECK_STR_EQ(pw, "oldpass123");
+        char xp[1024] = "";
+        CHECK(config_profile_path_utf8(mcfg, p1, xp, sizeof xp));
+        wchar_t *xw = utf8_to_wide(xp);
+        char *xraw = xw ? read_file_utf8(xw, NULL) : NULL;
+        free(xw);
+        CHECK(xraw != NULL);
+        if (xraw) {
+            CHECK(strstr(xraw, "Version=0.1.0") != NULL);
+            CHECK(strstr(xraw, "oldpass123") == NULL);
+            IniDoc *xd = ini_parse(xraw, strlen(xraw), false);
+            const char *pwf = ini_get(xd, "CONNECTION:AUTHENTICATION", "Password");
+            char dec[128] = "";
+            CHECK(pwf && xsh_password_decrypt(pwf, dec, sizeof dec));
+            CHECK_STR_EQ(dec, "oldpass123");
+            ini_free(xd);
+            free(xraw);
+        }
+    }
+    if (p3 >= 0) {
+        CHECK(mcfg->profiles[p3].protocol == PLEX_PROTO_TELNET);
+        CHECK(mcfg->profiles[p3].port == 23);
+    }
+    free(mcfg);
+    free(cfg);
+}
+
 int main(void) {
     init_tmp();
     test_util();
@@ -941,6 +1581,11 @@ int main(void) {
     test_term();
     test_keymap();
     test_config_options();
+    test_ini();
+    test_xsh_crypto_validation();
+    test_xsh_profile_roundtrip();
+    test_config_folders_links();
+    test_settings_and_migration();
     test_zmodem();
     printf("plex_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
