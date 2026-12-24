@@ -16,7 +16,9 @@ PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH / Tel
 ┌ 标题栏（会话标题 - PlexShell）────────────────────────────────────────┐
 │ 文件  编辑  查看  工具  标签页  帮助                                   │ 菜单栏
 ├ [新建][快速连接] | [会话管理器][左右分屏][上下分屏] | [复制][粘贴] | [日志][断开] ┤ 工具栏
-├ [ 1 新会话 × ][ 2 新会话 × ] [ + ]                                   ┤ 标签栏
+├ [ 1 新会话 × ][ 2 新会话 × ][ + ]   │ [ 1 新会话 × ][ + ]            ┤ 分组标签栏（每组独立）
+├────────────────────────────────────┼─────────────────────────────────┤
+│ 分组 1（多终端标签）                │ 分组 2（多终端标签）            │
 ├──────────────┬──────────────────────────┬───────────────────────────┤
 │ 会话管理器    │ 窗格 1（活动窗格边框）     │ 窗格 2                    │
 │  文件夹      │  PlexPane + Direct2D      │  PlexPane                 │
@@ -33,8 +35,7 @@ PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH / Tel
 | 能力 | 说明 |
 | --- | --- |
 | 连接管理 | 会话管理器（文件夹分组、新建/编辑/复制/删除）、快速连接、主机密钥校验、密码/公钥/键盘交互认证 |
-| 多标签 | 标签栏切换、关闭、新建、溢出滚动 |
-| 分屏 | 左右/上下分屏（二叉树嵌套）、拖动分隔条、双击居中、关闭窗格 |
+| 多标签与分组 | 分组独立标签栏（每组可含多个终端标签）、标签切换/关闭/新建/溢出滚动、标签拖动排序/跨组移动/拖到边缘新建分组 |
 | 复制粘贴 | 鼠标选区（单击/拖动/双击选词/三击选行）、复制/粘贴、全选、多行粘贴确认、bracketed paste |
 | 日志记录 | TXT / HTML 两种格式，自动或手动启停，可选时间戳 |
 
@@ -67,8 +68,8 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 ```
 ┌──────────────────────────────── UI 层（src/main.c, src/ui/）────────────────────────────────┐
 │ main.c     入口 / 菜单 / WM_COMMAND 分发 / 关闭确认 / DPI                          │
-│ app.c      App 全局逻辑：标签与分屏树、焦点、会话路由、标题、字体与缩放              │
-│ chrome.c   经典控件：工具栏、标签栏、会话管理器、状态栏、TabView、分隔条、布局      │
+│ app.c      App 全局逻辑：分组/标签、焦点、会话路由、标题、字体与缩放            │
+│ chrome.c   经典控件：工具栏、分组标签栏（拖动）、会话管理器、状态栏、TabView、分隔条│
 │ pane.c     终端窗格：键盘/IME/鼠标输入、选区、剪贴板、右键菜单、会话事件处理        │
 │ render.c   Direct2D/DirectWrite 终端渲染（背景、文本、光标、选区、IME 预览、滚动条）│
 │ dialogs.c  会话属性 / 快速连接 / 提示框 / 文件与目录选择                            │
@@ -98,7 +99,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | --- | --- | --- |
 | `src/main.c` | 入口 `wWinMain`、命令行参数解析（`-url`/`-newtab`/`-profile`）、DPI 感知、菜单构建、菜单 `Alt` 快捷键拦截、主窗口过程、`WM_COMMAND` 分发、删除/复制会话、窗口状态与待恢复会话快照、启动时打开指定会话、退出清理 | `main_proc`、`build_menu`、`menu_alt_command`、`cli_parse_args`、`cli_connect_target`、`cli_connect_saved_profile`、`collect_restore_session`、`maybe_restore_sessions`、`open_startup_sessions` |
 | `src/ui/app.h` | UI 公共数据结构与函数声明 | `App`、`Tab`、`SplitNode`、`Pane`、`App_*` |
-| `src/ui/app.c` | 全局 `g_app`、标签/分屏树操作、焦点与标题、面板分组重建、字体/DPI/缩放、会话外观即时预览、删除会话、日志与重连命令 | `App_NewEmptyTab`、`App_SplitActive`、`App_CloseTab`、`App_ConnectPane`、`App_ApplyDpi`、`App_PreviewProfileAppearance`、`App_DeleteProfile` |
+| `src/ui/app.c` | 全局 `g_app`、分组/标签与分组分割树操作、焦点与标题、面板分组重建、字体/DPI/缩放、会话外观即时预览、删除会话、日志与重连命令 | `App_NewEmptyTab`、`App_NewEmptyTabInGroup`、`App_SetActiveTabInGroup`、`App_SplitActive`、`App_CloseTab`、`App_DropTabAt`、`App_LocalExit`、`App_CloseAllTabsForExit`、`App_ConnectPane`、`App_ApplyDpi`、`App_PreviewProfileAppearance`、`App_DeleteProfile` |
 | `src/ui/pane.c` | 终端窗格窗口类 `PlexPane`、本地 Shell 与行编辑、输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_display_term`、`pane_proc` |
 | `src/ui/chrome.c` | 八个自绘控件窗口类（工具栏、链接栏、标签栏、会话管理器、状态栏、快速命令栏、TabView、分隔条）、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
 | `src/ui/render.c` | Direct2D/DirectWrite 渲染器 | `renderer_create`、`renderer_paint`、`renderer_set_font` |
@@ -117,40 +118,46 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/core/logger.c` | 日志记录器 | `logger_start`、`logger_feed`、`logger_stop` |
 | `src/core/zmodem.c` / `zmodem.h` | ZMODEM 协议（XMODEM-CRC16 / CRC32 校验、HEX/ZBIN/ZBIN32 帧、ZDLE 转义、子包、接收端 ZRINIT/ZRPOS/ZACK/ZEOF/ZFIN 流程、发送端 ZSINIT/ZFILE/ZDATA/ZEOF/ZFIN 流程、文件重名与取消、失败后残留流排空） | `zmodem_receiver_create`、`zmodem_sender_create`、`zmodem_feed`、`zmodem_pump`、`zmodem_abort/cancel`、`zmodem_draining`、`zmodem_stop_drain`、`zmodem_waiting_fin_oo`、`zmodem_finish_fin_oo`、`zmodem_crc16/32`、`zmodem_build_hex_header` |
 | `src/core/style.h` | 主题与调色板 | `PLEX_THEME_*`、`PLEX_PALETTE`、`plex_xterm256` |
-| `tests/test_main.c` | 单元测试（2048 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem` |
+| `tests/test_main.c` | 单元测试（2325 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem` |
 
 ---
 
 ## 4. 数据模型
 
-### 4.1 窗口层级：Window → Tab → SplitNode → Pane
+### 4.1 窗口层级：Window → Group 分割树 → Group → Tab → Pane
 
 ```
 g_app (App)
- ├─ tabs[32]                     最多 32 个标签页
- │   └─ Tab { id, view(HWND), root(SplitNode*), active(Pane*), title[256], title_from_remote }
- │        └─ SplitNode（二叉树，最多 16 个叶子）
- │             ├─ leaf=true  → pane(Pane*)
- │             └─ leaf=false → dir(0=左右,1=上下), ratio(0.5), a, b, splitter(HWND), rect(RECT)
- │                  └─ Pane { hwnd(HWND), session, profile, has_profile, local_term, local_line/history, frame, cols/rows, 选区, 状态, 日志, renderer ... }
- ├─ toolbar / linkbar / tabbar / panel / status / quickbar (HWND)
+ ├─ group_root (GroupNode*)        分组分割树（二叉树，最多 16 个分组叶子）
+ │   ├─ leaf=true  → group(Group*), rect(RECT)
+ │   └─ leaf=false → dir(0=左右,1=上下), ratio(0.5), a, b, splitter(HWND), rect(RECT)
+ ├─ groups[16]
+ │   └─ Group { id, tabbar(HWND), tabs[32], tab_count, active_tab, tab_scroll, geom(TabBarGeom), rect(RECT), hover/tracking 状态 }
+ │        └─ Tab { id, group(Group*), view(HWND), root(SplitNode*，单叶子), active(Pane*), title[256], title_from_remote, unread_output }
+ │             └─ Pane { hwnd(HWND), session, profile, has_profile, local_term, local_line/history, frame, cols/rows, 选区, 状态, 日志, renderer ... }
+ ├─ toolbar / linkbar / panel / status / quickbar (HWND)；quickbar 为全局共用
  └─ cfg (Config*), show_panel/toolbar/tabbar/statusbar/quickcmd, dpi, menu/menu_view/menu_tools ...
 ```
 
-- 每个 `Tab` 拥有一个 `PlexTabView` 子窗口（`tab->view`），其子窗口为所有 `PlexPane` 与 `PlexSplitter`。
+- 工作区（面板右侧、快速命令栏上方）由 `GroupNode` 分割树划分为若干分组；每个 `Group` 拥有独立的 `PlexTabBar` 窗口（`group->tabbar`）和自己的标签数组；每个 `Tab` 只承载一个 `Pane`（旧的“标签内嵌套分屏”改为“分屏即新建分组，分组内多终端用标签”）。
+- 每个 `Tab` 拥有一个 `PlexTabView` 子窗口（`tab->view`），其子窗口为该标签的 `PlexPane`；非当前标签的视图隐藏。
 - 每个 `Pane` 拥有一个 `PlexPane` 子窗口；`Session` 在连接时创建，断开后保留（终端内容与滚动缓冲仍可查看），重连时销毁重建。
 - 每个 `Pane` 在创建时还会创建一个独立的本地终端 `local_term`（libvterm 实例）作为本地 Shell；当窗格未连接、断开或连接失败时，`pane_display_term()` 返回 `local_term`，渲染、选区、复制、滚动与鼠标操作均作用于当前显示的那个终端。
-- 每个 `Tab` 记录活动窗格 `tab->active`；全局记录 `g_app.active_tab`。窗格获得焦点（`WM_SETFOCUS` / 鼠标点击）触发 `App_OnPaneFocused`，同步活动标签与窗格、重排视觉边框、刷新菜单/工具栏/状态栏。
-- 视觉状态：非活动窗格光标为空心方框，活动窗格光标为半透明亮块，活动窗格四周绘制 2px `#3A6EA5` 边框。
+- 全局记录 `g_app.active_group`（活动分组下标）与各分组 `group->active_tab`。窗格获得焦点（`WM_SETFOCUS` / 鼠标点击）触发 `App_OnPaneFocused`，同步活动分组/标签/窗格、重排视觉边框、刷新菜单/工具栏/状态栏；`App_ActiveTab()`/`App_ActivePane()` 取活动分组当前标签的终端。
+- 视觉状态：非活动窗格光标为空心方框，活动窗格光标为半透明亮块，活动窗格四周绘制 2px `#3A6EA5` 边框；仅活动分组（`active_group`）的当前标签窗格为活动窗格。
 
-### 4.2 分屏树操作（`src/ui/app.c`）
+### 4.2 分组与标签操作（`src/ui/app.c`）
 
 | 操作 | 算法 |
 | --- | --- |
-| 分屏 `App_SplitActive(dir)` | 找到当前窗格叶子节点在树中的链接指针 `SplitNode **link`；创建新 `Pane` 与新叶子；新建内部节点 `nn = {leaf=false, dir, ratio=0.5, a=旧叶子, b=新叶子}` 并替换 `*link`；在 `tab->view` 中创建 `PlexSplitter` 子窗口；`tab->active` 设为新窗格；若原窗格已配置过档案（`has_profile && session`），自动以同一档案在新窗格发起连接（即“克隆会话”）。叶子数上限 16。 |
-| 关闭窗格 `App_ClosePane(p)` | 若标签页只剩一个叶子，则转为关闭标签页（带确认）；否则 `remove_leaf_node(&tab->root, p)`：若某个内部节点的直接子节点是该叶子，则用兄弟节点替换该内部节点并释放内部节点与分隔条窗口；销毁 `Pane`；若关闭的是活动窗格则选新树的首个叶子为活动窗格。 |
-| 关闭标签页 `App_CloseTab(tab, confirm)` | 若含活动会话（非 IDLE/DISCONNECTED/FAILED 状态）则弹出确认框；`node_destroy` 递归销毁分隔条与窗格（含 `session_destroy` 停线程）；销毁 `tab->view`；从 `tabs[]` 移除并修正 `active_tab`；重新布局、聚焦新活动窗格。 |
-| 布局 `chrome_layout → node_layout` | 递归按 `ratio` 切分 `rect`，分隔条宽/高为 `MulDiv(6, dpi, 96)`；左右分屏分隔条放在 `a` 右侧，上下分屏放在 `a` 下方。分隔条拖动时把指针位置换算为 `ratio`，限制在 `[0.08, 0.92]`；双击重置为 `0.5`。 |
+| 新建标签 `App_NewEmptyTabInGroup(g)` | 在指定分组创建 `Tab` + `tab->view` + `Pane`，加入 `g->tabs[]` 并设为该分组活动标签，激活该分组并聚焦窗格；`App_NewEmptyTab()` 作用于当前活动分组，若无分组则先创建根分组（最多 32 个标签/组）。 |
+| 分屏新建分组 `App_SplitActive(dir)` | 找到当前活动分组在 `g_app.group_root` 中的叶子链接指针；创建新 `Group`（新标签栏）并在其中新建一个终端标签；新建内部节点 `nn = {leaf=false, dir, ratio=0.5, a=旧叶子, b=新叶子}`（dir=0 新分组在右侧，dir=1 在下方）并替换 `*link`，在 `g_app.main` 中创建 `PlexSplitter` 子窗口；若原窗格已配置过档案（`has_profile && session`），自动以同一档案在新窗格发起连接（即“克隆会话”）。分组数上限 16。 |
+| 激活标签 `App_SetActiveTabInGroup(g, index)` / `App_SetActiveTab(index)` | 设置 `active_group` 与 `g->active_tab`，清除未读标记，重新布局、更新视觉与标题、聚焦该标签窗格；`App_SetActiveTab` 作用于当前活动分组。 |
+| 关闭终端 `App_CloseTab(tab, confirm)` | 若所属终端会话处于活动状态（非 IDLE/DISCONNECTED/FAILED）则弹确认框；`node_destroy` 销毁窗格（含 `session_destroy` 停线程）并销毁 `tab->view`；从分组 `tabs[]` 移除并修正 `active_tab`；分组变空时：若不是唯一分组则从分组树移除并销毁该分组标签栏，若是唯一分组则保留空分组（标签栏保留 `+` 供新建）；随后重新布局并聚焦活动分组的新活动标签。 |
+| 关闭窗格/本地退出 `App_ClosePane(p)` / `App_LocalExit(p)` | `App_ClosePane` 关闭该窗格所在标签（带确认）；本地 Shell 的 `exit`/`quit`/`Ctrl+D` 调用 `App_LocalExit`：当全局终端标签总数 > 1 时只关闭当前终端标签（分组内最后一个终端退出时移除该分组），仅当只剩最后一个终端时才发送 `WM_CLOSE` 关闭窗口。 |
+| 拖动标签 `App_DropTabAt(tab, screen_pt)` | 标签栏 `WM_LBUTTONDOWN` 记录起始点并 `SetCapture`，移动超过拖拽阈值进入拖动并显示插入线/边缘提示；松开时：落点在目标分组标签栏按标签中点计算插入位置（同组则调整顺序，异组则移入该组，源分组变空时移除）；落点在目标分组终端区则追加到该组（同组保持不动）；落点在工作区外缘约 48px（按 DPI 缩放）内则 `drop_tab_to_edge`：把标签从源分组分离（源分组变空则移除）→ 新建分组并放入该标签 → 在分组树根按对应方向（左/右/上/下）分裂出新分组。 |
+| 布局 `chrome_layout → group_layout` | 先布置工具栏、链接栏、会话管理器、状态栏与全局快速命令栏；剩余区域为工作区。递归按 `ratio` 切分 `GroupNode->rect`，分隔条宽/高为 `MulDiv(6, dpi, 96)`；叶子分组顶部放置自己的 `PlexTabBar`（高 24px，可在查看菜单隐藏），下方放置该分组当前活动标签视图，其他标签视图隐藏但仍随区域调整尺寸。分隔条拖动换算 `ratio` 限制在 `[0.08, 0.92]`，双击重置为 0.5。 |
+| 退出清理 `App_CloseAllTabsForExit()` | `WM_DESTROY` 先收集需要恢复的会话，再遍历所有分组销毁各标签的窗格/视图/标签对象与标签栏窗口，最后释放分组分割树并清空 `groups[]`。 |
 
 ### 4.3 配置模型（`src/core/config.h`）
 
@@ -442,15 +449,16 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `PlexShellMainWindow` | `main.c` | 顶层窗口：系统标题栏与菜单栏；客户区放工具栏、标签栏、会话管理器、标签视图区、状态栏；无边框拖拽逻辑交给系统 |
 | `PlexToolbar` | `chrome_create` | 经典工具栏：9 个带自绘图标的按钮（新建、会话、左右分屏、上下分屏、复制、粘贴、查找、日志、断开；快速连接仅保留在文件菜单）；“会话”按钮右侧紧邻一个小三角下拉按钮（`g_tb_arrow_rc`，`toolbar_open_session_menu`），点击弹出目录树菜单：顶部“打开(O)... Alt+O”（`dialogs_show_sessions` 弹出会话窗口）与“本地Shell(L)”（新建本地 Shell 标签），分隔线后按文件夹生成子菜单（默认折叠、鼠标悬停展开，嵌套文件夹逐级展开；根目录会话直接列出在末尾），选择会话经 `App_ConnectInActivePaneOrNewTab` 连接；“会话”按钮本身（`IDM_VIEW_PANEL`）与 `查看 → 会话... Alt+O` 同样弹出会话窗口；悬停高亮、按下效果、禁用变灰；不可用时按钮点击无效并提示；每个按钮通过 `ToolbarItem.tip` 与子窗口 tooltip（`TTF_SUBCLASS`，`toolbar_sync_tips` 在按钮矩形/DPI 变化时重建工具）悬停显示功能名称与快捷键（如 `新建会话 (Alt+N)`、`复制选区 (Ctrl+Insert / Ctrl+Shift+C)`） |
 | `PlexLinkBar` | `chrome_create` | 链接栏（工具栏与标签栏之间）：显示 `folder` 为 `Links` 的会话（即 `Links\` 目录下的 `.xsh` 文件）；最左侧为 Xshell 风格的“小窗口+右箭头”添加按钮（悬停提示“添加到链接栏”，`App_AddActiveSessionToLinks` 把当前活动窗格的会话移入 `Links\` 目录：已有会话用 `sessions_add_to_links` 移动 `.xsh` 文件，临时会话先在 `Links\` 新建 `.xsh`，同文件夹重名追加序号）；链接项带书签图标，点击通过 `App_ConnectInActivePaneOrNewTab` 打开会话（活动窗格为本地 Shell 时直接复用当前窗格，否则在新标签页连接）；按住拖动可调整链接顺序（`App_MoveLinkSession`，仅调整运行期内存顺序，不写回文件） |
-| `PlexTabBar` | `chrome_create` | 标签栏：标签显示为“序号 标题”（序号为标签在 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），编号左侧绘制连接状态圆点（绿=已连接、橙=连接中、蓝=认证/打开中、红=未连接/失败；非当前标签收到远端输出时改为蓝底白色叹号徽标，切回后恢复为状态圆点）；宽度随显示文本自适应（最小 68 px、最大 224 px，含圆点预留，标签上边距 2px、关闭按钮 14px，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建标签页并直接进入本地 Shell（不弹出快速连接；`+` 按钮宽 24 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白同样新建本地 Shell 标签 |
+| `PlexTabBar` | `group_tabbar_create` | 分组标签栏（每个 `Group` 一个实例）：标签显示为“序号 标题”（序号为标签在该分组 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），编号左侧绘制连接状态圆点（绿=已连接、橙=连接中、蓝=认证/打开中、红=未连接/失败；非当前标签或非活动分组收到远端输出时改为蓝底白色叹号徽标，切回后恢复为状态圆点）；宽度随显示文本自适应（最小 68 px、最大 224 px，含圆点预留，标签上边距 2px、关闭按钮 14px，标题过长时截断）；活动标签高亮（活动分组顶部显示主题蓝条）；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 在该分组新建标签页并直接进入本地 Shell；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白同样新建本地 Shell 标签；标签可拖动：同组调整顺序、跨组移动或拖到工作区边缘新建分组（显示插入线/边缘高亮，详见 4.2） |
 | `PlexPanel` | `chrome_create` | 会话管理器面板：标题“会话管理器”；按文件夹分组显示会话（文件夹头行 + 会话行，根目录空串分组排最前，其余按名称不区分大小写排序）；底部“新建/编辑/复制/删除”按钮；右键菜单：会话项“连接/编辑/复制/删除/添加到链接栏（非 Links 时）/移动到文件夹...”，文件夹头“新建会话.../新建(子)文件夹.../重命名文件夹.../删除文件夹/刷新（Links 文件夹不显示重命名/删除）”，空白处“新建文件夹.../刷新”；双击会话连接；选中项高亮；滚轮滚动 |
 | `PlexStatusBar` | `chrome_create` | 状态栏：连接状态圆点与 `SSH2 user@host:port 状态`（Telnet 会话为 `TELNET host:port 状态`，串口会话为 `SERIAL 端口 波特率 8N1 状态`；失败时显示错误摘要）、当前窗格尺寸 `尺寸: 列x行`、日志状态 `日志: 记录中/关闭`、`PlexShell 版本` |
 | `PlexQuickBar` | `chrome_create` | 快速命令栏（状态栏上方，高 24px 按 DPI 缩放）：按 `quick_cmds` 顺序绘制命令按钮（名称前加序号如 `1. 名称`，对应第 1 条命令的 `Ctrl+F1`；名称优先，否则命令文本，自适应宽度并省略过长文本），悬停高亮；左键单击按钮调用 `App_TriggerQuickCommand` 向活动窗格发送命令；双击空白处弹出“添加快速命令”对话框；右键按钮弹出“编辑/删除”菜单；空栏显示提示“双击空白处添加快速命令（快捷键 Ctrl+F1 起）” |
-| `PlexTabView` | `tabview_create` | 每个标签页的容器窗口，负责布局子窗格与分隔条（`WM_SIZE` → `tabview_layout`）；隐藏非活动标签视图 |
-| `PlexSplitter` | `app.c`（`node_new_split`） | 6px（DPI 缩放）分隔条，悬停/拖动调整 `ratio`，双击恢复 50/50 |
+| `PlexTabView` | `tabview_create` | 每个终端标签的容器窗口（单窗格铺满，`WM_SIZE` → `tabview_layout`）；非活动标签视图隐藏 |
+| `PlexSplitter` | `app.c`（`group_node_new_split`） | 分组间的 6px（DPI 缩放）分隔条（父窗口为主窗口），悬停/拖动调整分组分割树 `GroupNode.ratio` 并调用 `App_Layout`，双击恢复 50/50 |
+| `PlexDragPreview` | `chrome.c`（`drag_preview_show`） | 标签拖拽到工作区边缘时的预览块：`WS_EX_LAYERED \| WS_EX_TRANSPARENT \| WS_EX_TOOLWINDOW \| WS_EX_NOACTIVATE \| WS_EX_TOPMOST` 的弹出窗口（属主为主窗口），半透明主题蓝填充 + 白色 2px 内边框，`WM_NCHITTEST` 返回 `HTTRANSPARENT` 不拦截鼠标；懒创建，随拖动目标边缘移动到工作区对应的一半区域，离开边缘/取消/松开时 `SW_HIDE` |
 | `PlexPane` | `pane_create` | 终端窗格：绘制终端（远端会话或本地 Shell）、所有键盘/IME/鼠标交互、右键菜单、会话事件处理 |
 
-`chrome_layout(app)`（`WM_SIZE` 与显示/隐藏切换时调用）自顶向下计算：工具栏高度 `chrome_toolbar_height()`（20px）、链接栏 `chrome_linkbar_height()`（24px）、标签栏 `chrome_tabbar_height()`（24px）、会话管理器宽度 `chrome_panel_width()`；底部自下而上放置状态栏（`chrome_status_height()`，22px）与快速命令栏（`chrome_quickbar_height()`，24px，位于状态栏上方），以上像素值均在 96 DPI 下定义并按 DPI 缩放；随后放置各控件窗口、活动标签视图（其余标签视图隐藏并保持尺寸）、以及各标签的 `tabview_layout`。会话管理器行高：标题 24px、文件夹头 20px、会话行 22px、底部按钮区 28px。主窗口设置最小尺寸 640×420（按 DPI 缩放）。
+`chrome_layout(app)`（`WM_SIZE` 与显示/隐藏切换时调用）自顶向下计算：工具栏高度 `chrome_toolbar_height()`（20px）、链接栏 `chrome_linkbar_height()`（24px）；底部自下而上放置状态栏（`chrome_status_height()`，22px）与快速命令栏（`chrome_quickbar_height()`，24px，位于状态栏上方）；会话管理器宽度 `chrome_panel_width()` 占据左侧。剩余工作区交给 `group_layout(g_app.group_root, ...)`：每个分组叶子在区域顶部放置自己的标签栏（`chrome_tabbar_height()`，24px；可在查看菜单隐藏），下方放置该分组的活动标签视图，其余标签视图隐藏并保持尺寸；分组之间由 6px `PlexSplitter` 分隔并可按 `ratio` 拖动。以上像素值均在 96 DPI 下定义并按 DPI 缩放。会话管理器行高：标题 24px、文件夹头 20px、会话行 22px、底部按钮区 28px。主窗口设置最小尺寸 640×420（按 DPI 缩放）。快速命令栏为全局唯一控件，命令发送到 `App_ActivePane()`（活动分组当前标签）。
 
 ### 9.2 菜单与命令
 
@@ -515,14 +523,14 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `Ctrl+Shift+A` | 全选当前屏幕 |
 | `Ctrl+F` | 打开查找窗口（`IDM_EDIT_FIND`，非模态；窗口已打开时聚焦输入框） |
 | `F3` / `Shift+F3` | 查找下一个 / 向上查找（`IDM_EDIT_FIND_NEXT` / `IDM_EDIT_FIND_PREV`，无上次查询时打开查找窗口） |
-| `Ctrl+T` / `Ctrl+W` | 新建标签页 / 关闭标签页 |
+| `Ctrl+T` / `Ctrl+W` | 在当前分组新建标签页 / 关闭当前标签页 |
 | `Ctrl+Shift+R` | 重新连接当前终端（通过 `IDM_TOOLS_RECONNECT` 调用 `App_ReconnectPane`，无关联会话时忽略） |
 | `Ctrl+F1`…`Ctrl+F12` | 触发快速命令栏第 1…12 条命令（`PostMessage(WM_COMMAND, IDM_QUICKCMD_BASE + index)` → `App_TriggerQuickCommand`） |
-| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个标签页 |
-| `Alt+1`…`Alt+9` | 切换到指定编号的标签页（`App_SetActiveTab`，编号为标签标题前的序号；超出标签数时忽略） |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | 当前分组内下一个 / 上一个标签页 |
+| `Alt+1`…`Alt+9` | 切换到当前分组指定编号的标签页（`App_SetActiveTab`，编号为标签标题前的序号；超出标签数时忽略） |
 | `Alt+N` / `Alt+Q` / `Alt+P` | 新建会话 / 快速连接 / 当前会话属性（`IDM_FILE_PROPERTIES` 打开当前活动窗格所关联已保存会话的属性） |
 | `Alt+O` / `Alt+T` / `Alt+B` / `Alt+U` / `Alt+K` | 切换会话管理器 / 工具栏 / 标签栏 / 状态栏 / 快速命令栏 |
-| `Alt+H` / `Alt+V` / `Alt+W` | 左右分屏 / 上下分屏 / 关闭窗格 |
+| `Alt+H` / `Alt+V` / `Alt+W` | 左右分屏（新建分组）/ 上下分屏（新建分组）/ 关闭当前终端标签页 |
 | `Alt+L` / `Alt+D` / `Alt+R` | 日志记录 / 断开连接 / 重新连接 |
 | `Alt+X` / `Alt+A` | 退出 / 关于 PlexShell |
 | `Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` | 放大 / 缩小 / 重置终端字号（重置为默认 9；有会话时保存到该会话的 `.xsh`，否则保存到 `settings.ini`） |
@@ -578,18 +586,19 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 ### 9.8 标签页
 
-- 标题来源：连接时默认取 `profile.name`；远端通过 OSC 0/2 设置标题后由 `App_SetPaneTitle` 记录在窗格的 `remote_title`，但标签页始终优先使用会话名（仅在窗格没有关联档案时才使用远端标题）；一个标签内有多个窗格时，标签标题跟随当前活动窗格。标签栏绘制时统一格式化为 `"%d %ls"`（序号 + 标题）。
+- 标题来源：连接时默认取 `profile.name`；远端通过 OSC 0/2 设置标题后由 `App_SetPaneTitle` 记录在窗格的 `remote_title`，但标签页始终优先使用会话名（仅在窗格没有关联档案时才使用远端标题）；每个标签只承载一个终端窗格，标题跟随该窗格。标签栏绘制时统一格式化为 `"%d %ls"`（分组内序号 + 标题）。
 - 状态圆点：标签栏在每个标签编号左侧绘制一个直径 9px（按 DPI 缩放）的圆点，颜色取自该标签活动窗格（`tab->active`）的会话状态（`tab_status_color`）：已连接 `SS_CONNECTED` 为绿色、`SS_CONNECTING`/`SS_HANDSHAKING` 为橙色、`SS_HOSTKEY`/`SS_AUTHENTICATING`/`SS_OPENING` 为蓝色、无会话/`SS_DISCONNECTED`/`SS_FAILED` 等其他状态为红色。标签宽度计算会为圆点额外预留约 14px（最小/最大宽度同步加宽），宽度公式为 `文字宽度 + 30 + 圆点预留`（最小 `58 + 圆点预留`，最大 `210 + 圆点预留`），文字右侧留白约 2px，关闭按钮宽 16px、距右边缘和文字各 2px。`SEV_STATE` 触发的 `App_RefreshChrome` 会重绘标签栏，圆点随连接状态实时更新。
-- 未读输出提示：`Tab.unread_output` 记录非当前标签是否收到过远端输出。`pane_handle_event` 处理 `SEV_TERM` 时若所属标签不是 `App_ActiveTab()` 则置位并刷新标签栏；标签栏对非活动且 `unread_output` 为真的标签绘制略大的蓝底白色叹号徽标（`draw_tab_notify_badge`，直径 11px 按 DPI 缩放）替代状态圆点。切换到该标签（`App_SetActiveTab` / `App_OnPaneFocused`）时清除标记，徽标恢复为连接状态圆点。
-- 关闭：标签栏 `X` 或 `Ctrl+W`/菜单/右键；若含活动连接弹确认框。
+- 未读输出提示：`Tab.unread_output` 记录非当前标签是否收到过远端输出。`pane_handle_event` 处理 `SEV_TERM` 时若所属标签不是 `App_ActiveTab()` 或所属分组不是 `App_ActiveGroup()` 则置位并刷新标签栏；标签栏对非活动且 `unread_output` 为真的标签绘制略大的蓝底白色叹号徽标（`draw_tab_notify_badge`，直径 11px 按 DPI 缩放）替代状态圆点。切换到该标签（`App_SetActiveTabInGroup` / `App_SetActiveTab` / `App_OnPaneFocused`）时清除标记，徽标恢复为连接状态圆点。
+- 关闭：标签栏 `X` 或 `Ctrl+W`/菜单/右键；若含活动连接弹确认框。关闭分组最后一个标签时移除该分组（若仍有其他分组）；唯一的空分组保留标签栏以便继续新建标签。
+- 拖动：标签栏支持拖动标签（`WM_LBUTTONDOWN` 记录起点并 `SetCapture`，超过阈值进入拖动）：同一分组标签栏内按中点调整顺序；拖到其他分组标签栏或终端区域移入该分组（源分组变空时移除）；拖到工作区左/右/上/下边缘约 48px 内则新建分组并通过分裂根节点放到对应一侧。拖动期间在目标标签栏绘制插入竖线，在边缘拖动时于光标所在分组标签栏绘制主题色边缘提示，并通过 `PlexDragPreview` 半透明蓝色预览块（穿透鼠标的置顶分层窗口）显示新分组将占据的工作区一半区域（按左/右/上/下边缘取左半/右半/上半/下半，间隔 6px 按 DPI 缩放）；离开边缘或松开后预览块隐藏；`WM_CAPTURECHANGED` 取消拖动。
 - 右键与双击：标签栏 `WM_RBUTTONUP` 命中的标签先设为活动标签，再弹出包含“复制”和“复制 SSH Channel”的菜单（SSH 未连接或非 SSH 时后者置灰）；双击标签页（`WM_LBUTTONDBLCLK`，不包含关闭按钮区域）复制当前终端，SSH 已连接时优先通过共享连接打开新通道，否则复用当前窗格的 `profile` 建立新的连接（详见 6.8）。
-- 新建空标签为“新会话”，终端区直接进入本地 Shell（见 9.9）。
+- 新建空标签为“新会话”，终端区直接进入本地 Shell（见 9.9）；新建标签始终加入当前活动分组。
 
 ### 9.9 本地 Shell
 
 - 每个 `Pane` 创建时建立独立的 `local_term`（libvterm 实例），并在窗格首次获得真实尺寸后打印欢迎语与提示符 `[c:\~]$ `（当前盘符的小写字母）。新建空标签、断开连接、远端 shell 退出或连接失败后，`pane_showing_local()` 为真，终端显示本地 Shell。
 - 输入路由：`pane_on_keydown` / `pane_on_char` / IME 提交 / 粘贴均先判断是否显示本地 Shell；本地 Shell 自行维护行缓冲 `local_line[1024]`、UTF-8 字节光标 `local_pos` 与历史 `local_hist[32][512]`，不经过 libvterm 输入编码。
-  - 编辑：可打印字符与中文在当前光标处插入；`Backspace`/`Delete` 按 UTF-8 码点删除；左右方向键、`Home`/`End` 移动光标；上下方向键浏览历史；`Enter` 执行；`Ctrl+C` 取消当前行（输出 `^C`）；`Ctrl+D` 退出本地 Shell（多个标签时关闭当前标签，仅一个标签时关闭主窗口，与 `quit`/`exit` 一致）；`Ctrl+L` 清屏（重建 `local_term`）；`Ctrl+U` 清空当前行；粘贴内容逐字符插入，换行逐条执行。
+  - 编辑：可打印字符与中文在当前光标处插入；`Backspace`/`Delete` 按 UTF-8 码点删除；左右方向键、`Home`/`End` 移动光标；上下方向键浏览历史；`Enter` 执行；`Ctrl+C` 取消当前行（输出 `^C`）；`Ctrl+D` 退出本地 Shell（与 `quit`/`exit` 一致：多个终端时只关闭当前终端标签，分组内最后一个终端退出时移除分组，仅最后一个终端时才关闭主窗口，由 `App_LocalExit` 统一处理）；`Ctrl+L` 清屏（重建 `local_term`）；`Ctrl+U` 清空当前行；粘贴内容逐字符插入，换行逐条执行。
   - 重绘：每次编辑通过 `\r\x1b[K` + 提示符 + 当前行重绘，并按 UTF-8/CJK 显示宽度（宽字符占 2 列）用 `\x1b[<n>D` 把光标移回正确位置。
 - 命令（`local_execute`，大小写不敏感）：
   - `list` / `ls`：输出 “Directory of PlexShell sessions” 表头（Name / Host / Protocol / User Name），先列出非空文件夹（`folder/`），再按 `cfg->profiles` 列出全部会话（Protocol 列显示 `Telnet` / `Serial` / `SSH`；Host 列对串口显示串口端口，非默认端口时显示为 `host:port`，Telnet 默认端口 23、SSH 默认端口 22）。
@@ -738,7 +747,7 @@ cmake --build build
 
 ### 11.4 测试
 
-`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **2048 项检查全部通过**：
+`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **2325 项检查全部通过**：
 
 | 测试函数 | 覆盖内容 |
 | --- | --- |
@@ -768,8 +777,8 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 
 ### 12.1 当前限制
 
-- 分屏仅支持二叉树嵌套，每个标签页叶子数上限 16，标签页总数上限 32，会话档案上限 1024（`PLEX_MAX_PROFILES`）；会话目录内文件夹路径上限 128 个（`PLEX_MAX_SESSION_FOLDERS`）。
-- 不支持分离窗格拖动到新标签页、标签拖拽重排、窗口外拖拽。
+- 分组数上限 16（`PLEX_MAX_GROUPS`），每个分组标签数上限 32（`PLEX_MAX_TABS`），每个标签仅含一个终端窗格；会话档案上限 1024（`PLEX_MAX_PROFILES`）；会话目录内文件夹路径上限 128 个（`PLEX_MAX_SESSION_FOLDERS`）。
+- 不支持把终端拖出主窗口成为独立窗口；分组分割树仅支持二叉树嵌套（无交叉网格布局）。
 - 外观（配色/字体/字号/光标形状）按会话保存（会话属性 → 外观页）；`settings.ini` 中 `[General]` 的全局默认外观用于新建会话的配色/字体/光标与本地 Shell 外观，新建会话字号固定默认 9，不再提供全局外观菜单；`ScrollbackLines`、`ConfirmMultilinePaste`、`CopyOnSelect` 仍通过 `settings.ini` 修改；字号也可用缩放快捷键调整。
 - 仅支持 `password` / `publickey`（libssh2 内存私钥，支持 `.pub` 可选） / `keyboard-interactive` 三种认证；不支持 PuTTY `.ppk` 专用格式转换、智能卡、Kerberos/GSSAPI。
 - 终端画布未做光标闪烁、未支持用户自定义配色（内置预设之外）与选中文本后按键自动清除选区等细节。

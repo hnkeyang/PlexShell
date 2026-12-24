@@ -352,7 +352,7 @@ static bool dispatch_alt_binding(WPARAM vk, bool shift) {
         if (!keymap_match(kb->combo, (int)vk, false, shift, true)) continue;
         if (kb->action == IDM_TAB_GOTO) {
             int n = atoi(kb->param);
-            if (n >= 1 && n <= g_app.tab_count) App_SetActiveTab(n - 1);
+            if (n >= 1 && n <= App_ActiveTabCount()) App_SetActiveTab(n - 1);
         } else {
             PostMessageW(g_app.main, WM_COMMAND, (WPARAM)kb->action, 0);
         }
@@ -606,9 +606,7 @@ static bool profile_is_open(const char *id) {
     OpenCheck c;
     c.id = id;
     c.found = false;
-    for (int i = 0; i < g_app.tab_count && !c.found; i++) {
-        if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], check_open_profile, &c);
-    }
+    App_ForEachPaneAll(check_open_profile, &c);
     return c.found;
 }
 
@@ -635,6 +633,16 @@ static void open_startup_sessions(void) {
 }
 
 /* ---------------- window procedure ---------------- */
+
+typedef struct {
+    HWND hwnd;
+    Pane *pane;
+} FindPaneCtx;
+
+static void find_pane_by_hwnd_cb(Pane *p, void *ctx) {
+    FindPaneCtx *fc = (FindPaneCtx *)ctx;
+    if (!fc->pane && p && p->hwnd == fc->hwnd) fc->pane = p;
+}
 
 static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
@@ -810,25 +818,31 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     App_NewEmptyTab();
                     focus_active_pane();
                     break;
-                case IDM_TAB_CLOSE:
-                    App_CloseTabByIndex(g_app.active_tab, true);
+                case IDM_TAB_CLOSE: {
+                    Group *ag = App_ActiveGroup();
+                    if (ag) App_CloseTabByIndex(ag->active_tab, true);
                     break;
+                }
                 case IDM_TAB_DUPLICATE:
                     App_DuplicateActiveTab(false);
                     break;
                 case IDM_TAB_DUPLICATE_CHANNEL:
                     App_DuplicateActiveTab(true);
                     break;
-                case IDM_TAB_NEXT:
-                    if (g_app.tab_count > 1 && g_app.active_tab >= 0) {
-                        App_SetActiveTab((g_app.active_tab + 1) % g_app.tab_count);
+                case IDM_TAB_NEXT: {
+                    Group *ag = App_ActiveGroup();
+                    if (ag && ag->tab_count > 1 && ag->active_tab >= 0) {
+                        App_SetActiveTab((ag->active_tab + 1) % ag->tab_count);
                     }
                     break;
-                case IDM_TAB_PREV:
-                    if (g_app.tab_count > 1 && g_app.active_tab >= 0) {
-                        App_SetActiveTab((g_app.active_tab + g_app.tab_count - 1) % g_app.tab_count);
+                }
+                case IDM_TAB_PREV: {
+                    Group *ag = App_ActiveGroup();
+                    if (ag && ag->tab_count > 1 && ag->active_tab >= 0) {
+                        App_SetActiveTab((ag->active_tab + ag->tab_count - 1) % ag->tab_count);
                     }
                     break;
+                }
                 case IDM_HELP_ABOUT:
                     show_about();
                     break;
@@ -844,6 +858,12 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     }
                     break;
             }
+            return 0;
+        }
+        case PLEX_WM_LOCAL_EXIT: {
+            FindPaneCtx fc = {(HWND)wp, NULL};
+            App_ForEachPaneAll(find_pane_by_hwnd_cb, &fc);
+            if (fc.pane) App_LocalExit(fc.pane);
             return 0;
         }
         case WM_NOTIFY:
@@ -879,18 +899,9 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             dialogs_find_close();
             if (g_app.cfg) {
                 g_app.cfg->restore_count = 0;
-                for (int i = 0; i < g_app.tab_count; i++) {
-                    if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], collect_restore_session, NULL);
-                }
+                App_ForEachPaneAll(collect_restore_session, NULL);
             }
-            while (g_app.tab_count > 0) {
-                Tab *tab = g_app.tabs[g_app.tab_count - 1];
-                if (!tab) {
-                    g_app.tab_count--;
-                    continue;
-                }
-                App_CloseTab(tab, false);
-            }
+            App_CloseAllTabsForExit();
             {
                 WINDOWPLACEMENT wpl;
                 memset(&wpl, 0, sizeof wpl);
@@ -971,7 +982,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     g_app.show_statusbar = g_app.cfg->show_statusbar;
     g_app.show_quickcmd = g_app.cfg->show_quick_cmd;
     g_app.panel_selected = g_app.cfg->profile_count > 0 ? 0 : -1;
-    g_app.active_tab = -1;
+    g_app.active_group = -1;
     g_app.dpi = 96;
     g_app.icon = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON,
                                    GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0);

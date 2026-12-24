@@ -521,8 +521,14 @@ static bool local_cmd_open(Pane *p, const char *args) {
     return true;
 }
 
+static void local_request_exit(Pane *p) {
+    if (!p || !p->hwnd) return;
+    p->local_exit_pending = true;
+    PostMessageW(g_app.main, PLEX_WM_LOCAL_EXIT, (WPARAM)p->hwnd, 0);
+}
+
 static void local_execute(Pane *p) {
-    if (!p || !p->local_term) return;
+    if (!p || !p->local_term || p->local_exit_pending) return;
     char line[1024];
     memcpy(line, p->local_line, (size_t)p->local_len);
     line[p->local_len] = 0;
@@ -560,11 +566,7 @@ static void local_execute(Pane *p) {
                 local_puts(p, "没有可重新连接的会话。\r\n");
             }
         } else if (str_ieq(cmd, "quit") || str_ieq(cmd, "exit")) {
-            if (g_app.tab_count > 1) {
-                PostMessageW(g_app.main, WM_COMMAND, IDM_TAB_CLOSE, 0);
-            } else {
-                PostMessageW(g_app.main, WM_CLOSE, 0, 0);
-            }
+            local_request_exit(p);
             return;
         } else {
             local_puts(p, "未识别的命令: ");
@@ -635,6 +637,7 @@ static void local_delete(Pane *p) {
 }
 
 static bool local_on_keydown(Pane *p, WPARAM vk) {
+    if (p->local_exit_pending) return true;
     if (p->pw_retry) {
         switch (vk) {
             case VK_RETURN:
@@ -705,7 +708,7 @@ static bool local_on_keydown(Pane *p, WPARAM vk) {
 }
 
 static void local_on_char(Pane *p, wchar_t ch) {
-    if (ch == 0) return;
+    if (ch == 0 || p->local_exit_pending) return;
     if (p->pw_retry) {
         if (ch >= 1 && ch < 0x20) {
             switch (ch) {
@@ -756,11 +759,7 @@ static void local_on_char(Pane *p, wchar_t ch) {
                 local_print_prompt(p);
                 break;
             case 0x04: /* Ctrl+D: exit local shell (like quit/exit) */
-                if (g_app.tab_count > 1) {
-                    PostMessageW(g_app.main, WM_COMMAND, IDM_TAB_CLOSE, 0);
-                } else {
-                    PostMessageW(g_app.main, WM_CLOSE, 0, 0);
-                }
+                local_request_exit(p);
                 break;
             case 0x0C: /* Ctrl+L */
                 local_clear_term(p);
@@ -1344,7 +1343,7 @@ void pane_resize_now(Pane *p) {
         p->rows = rows;
         if (p->session && had_size) session_resize(p->session, cols, rows);
         if (p->local_term && had_size) term_resize(p->local_term, rows, cols);
-        if (p->tab && p->tab->active == p) App_StatusRefresh();
+        if (p == App_ActivePane()) App_StatusRefresh();
     }
     if (p->local_term && p->local_need_greet) {
         p->local_need_greet = false;
@@ -1569,7 +1568,7 @@ static bool pane_try_keybindings(Pane *p, WPARAM vk, bool ctrl, bool shift, bool
         switch (kb->action) {
             case IDM_TAB_GOTO: {
                 int n = atoi(kb->param);
-                if (n >= 1 && n <= g_app.tab_count) App_SetActiveTab(n - 1);
+                if (n >= 1 && n <= App_ActiveTabCount()) App_SetActiveTab(n - 1);
                 break;
             }
             case IDM_VIEW_ZOOM_IN:
@@ -1884,7 +1883,9 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
                 }
                 session_ack_update(p->session);
             }
-            if (p->tab && p->tab != App_ActiveTab() && !p->tab->unread_output) {
+            if (p->tab &&
+                (p->tab != App_ActiveTab() || p->tab->group != App_ActiveGroup()) &&
+                !p->tab->unread_output) {
                 p->tab->unread_output = true;
                 App_TabbarRefresh();
             }
@@ -2059,7 +2060,7 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
             } else if (ev->code == PLEX_ZMODEM_EV_DONE) {
                 dialogs_zmodem_done(p, ev->state == 1, p->zmodem_status, wdir);
             }
-            if (p->tab && p->tab->active == p) App_StatusRefresh();
+            if (p == App_ActivePane()) App_StatusRefresh();
             break;
         }
         case SEV_TITLE:

@@ -11,11 +11,152 @@ App g_app;
 
 /* ---------------- small helpers ---------------- */
 
-static int tab_index_of(Tab *tab) {
-    for (int i = 0; i < g_app.tab_count; i++) {
-        if (g_app.tabs[i] == tab) return i;
+static int group_index_of(Group *g) {
+    if (!g) return -1;
+    for (int i = 0; i < g_app.group_count; i++) {
+        if (g_app.groups[i] == g) return i;
     }
     return -1;
+}
+
+static int tab_index_in_group(Group *g, Tab *tab) {
+    if (!g || !tab) return -1;
+    for (int i = 0; i < g->tab_count; i++) {
+        if (g->tabs[i] == tab) return i;
+    }
+    return -1;
+}
+
+static GroupNode *group_node_new_leaf(Group *g) {
+    GroupNode *n = xcalloc(1, sizeof *n);
+    n->leaf = true;
+    n->group = g;
+    n->ratio = 0.5f;
+    return n;
+}
+
+static GroupNode *group_node_new_split(int dir, GroupNode *a, GroupNode *b) {
+    GroupNode *n = xcalloc(1, sizeof *n);
+    n->leaf = false;
+    n->dir = dir;
+    n->ratio = 0.5f;
+    n->a = a;
+    n->b = b;
+    n->splitter = CreateWindowExW(0, L"PlexSplitter", L"", WS_CHILD | WS_VISIBLE, 0, 0, 6, 6, g_app.main, NULL,
+                                  g_app.inst, n);
+    return n;
+}
+
+static void group_node_free(GroupNode *n) {
+    if (!n) return;
+    if (!n->leaf) {
+        if (n->splitter) DestroyWindow(n->splitter);
+        group_node_free(n->a);
+        group_node_free(n->b);
+    }
+    free(n);
+}
+
+static GroupNode **group_leaf_link(GroupNode **link, Group *g) {
+    GroupNode *n = *link;
+    if (!n) return NULL;
+    if (n->leaf) return n->group == g ? link : NULL;
+    GroupNode **r = group_leaf_link(&n->a, g);
+    if (r) return r;
+    return group_leaf_link(&n->b, g);
+}
+
+static GroupNode *group_leaf_node(Group *g) {
+    if (!g) return NULL;
+    GroupNode **link = group_leaf_link(&g_app.group_root, g);
+    return link ? *link : NULL;
+}
+
+static bool group_remove_leaf(GroupNode **link, Group *g) {
+    GroupNode *n = *link;
+    if (!n || n->leaf) return false;
+    if (n->a && n->a->leaf && n->a->group == g) {
+        GroupNode *b = n->b;
+        if (n->splitter) DestroyWindow(n->splitter);
+        free(n->a);
+        free(n);
+        *link = b;
+        return true;
+    }
+    if (n->b && n->b->leaf && n->b->group == g) {
+        GroupNode *a = n->a;
+        if (n->splitter) DestroyWindow(n->splitter);
+        free(n->b);
+        free(n);
+        *link = a;
+        return true;
+    }
+    return group_remove_leaf(&n->a, g) || group_remove_leaf(&n->b, g);
+}
+
+static Group *group_create_new(void) {
+    if (g_app.group_count >= PLEX_MAX_GROUPS) return NULL;
+    Group *g = xcalloc(1, sizeof *g);
+    if (!g) return NULL;
+    g->id = ++g_app.next_group_id;
+    g->active_tab = -1;
+    g->tabbar = group_tabbar_create(g);
+    if (!g->tabbar) {
+        free(g);
+        return NULL;
+    }
+    g_app.groups[g_app.group_count++] = g;
+    if (g_app.active_group < 0) g_app.active_group = g_app.group_count - 1;
+    return g;
+}
+
+/* Remove a group from the flat list and free it. When remove_from_tree is true
+   its leaf is also removed from the workspace split tree. */
+static void group_destroy(Group *g, bool remove_from_tree) {
+    if (!g) return;
+    if (remove_from_tree && g_app.group_root) {
+        if (g_app.group_root->leaf && g_app.group_root->group == g) {
+            free(g_app.group_root);
+            g_app.group_root = NULL;
+        } else {
+            group_remove_leaf(&g_app.group_root, g);
+        }
+    }
+    if (g->tabbar) group_tabbar_destroy(g);
+    int gi = group_index_of(g);
+    if (gi >= 0) {
+        for (int i = gi; i < g_app.group_count - 1; i++) g_app.groups[i] = g_app.groups[i + 1];
+        g_app.group_count--;
+        g_app.groups[g_app.group_count] = NULL;
+        if (g_app.active_group == gi) {
+            g_app.active_group = gi < g_app.group_count ? gi : g_app.group_count - 1;
+        } else if (g_app.active_group > gi) {
+            g_app.active_group--;
+        }
+    }
+    free(g);
+}
+
+static void group_detach_tab(Group *g, Tab *tab) {
+    int ti = tab_index_in_group(g, tab);
+    if (ti < 0) return;
+    for (int i = ti; i < g->tab_count - 1; i++) g->tabs[i] = g->tabs[i + 1];
+    g->tab_count--;
+    g->tabs[g->tab_count] = NULL;
+    if (g->active_tab == ti) g->active_tab = g->tab_count > 0 ? (ti < g->tab_count ? ti : g->tab_count - 1) : -1;
+    else if (g->active_tab > ti) g->active_tab--;
+    tab->group = NULL;
+}
+
+static void group_attach_tab(Group *g, Tab *tab, int index) {
+    if (!g || !tab) return;
+    if (index < 0 || index > g->tab_count) index = g->tab_count;
+    for (int i = g->tab_count; i > index; i--) g->tabs[i] = g->tabs[i - 1];
+    g->tabs[index] = tab;
+    g->tab_count++;
+    tab->group = g;
+    if (g->active_tab < 0) g->active_tab = index;
+    else if (g->active_tab >= index) g->active_tab++;
 }
 
 static SplitNode *node_new_leaf(Pane *p) {
@@ -23,17 +164,6 @@ static SplitNode *node_new_leaf(Pane *p) {
     n->leaf = true;
     n->pane = p;
     n->ratio = 0.5f;
-    return n;
-}
-
-static SplitNode *node_new_split(int dir, SplitNode *a, SplitNode *b, HWND parent) {
-    SplitNode *n = xcalloc(1, sizeof *n);
-    n->leaf = false;
-    n->dir = dir;
-    n->ratio = 0.5f;
-    n->a = a;
-    n->b = b;
-    n->splitter = CreateWindowExW(0, L"PlexSplitter", L"", WS_CHILD | WS_VISIBLE, 0, 0, 6, 6, parent, NULL, g_app.inst, n);
     return n;
 }
 
@@ -47,43 +177,6 @@ static void node_destroy(SplitNode *n, bool destroy_panes) {
         pane_destroy(n->pane);
     }
     free(n);
-}
-
-static SplitNode **find_leaf_link(SplitNode **link, Pane *p) {
-    SplitNode *n = *link;
-    if (!n) return NULL;
-    if (n->leaf) return n->pane == p ? link : NULL;
-    SplitNode **r = find_leaf_link(&n->a, p);
-    if (r) return r;
-    return find_leaf_link(&n->b, p);
-}
-
-static bool remove_leaf_node(SplitNode **link, Pane *p) {
-    SplitNode *n = *link;
-    if (!n || n->leaf) return false;
-    if (n->a && n->a->leaf && n->a->pane == p) {
-        SplitNode *b = n->b;
-        if (n->splitter) DestroyWindow(n->splitter);
-        free(n->a);
-        free(n);
-        *link = b;
-        return true;
-    }
-    if (n->b && n->b->leaf && n->b->pane == p) {
-        SplitNode *a = n->a;
-        if (n->splitter) DestroyWindow(n->splitter);
-        free(n->b);
-        free(n);
-        *link = a;
-        return true;
-    }
-    return remove_leaf_node(&n->a, p) || remove_leaf_node(&n->b, p);
-}
-
-static int count_leaves(SplitNode *n) {
-    if (!n) return 0;
-    if (n->leaf) return 1;
-    return count_leaves(n->a) + count_leaves(n->b);
 }
 
 static void node_for_each(SplitNode *n, void (*fn)(Pane *, void *), void *ctx) {
@@ -107,10 +200,14 @@ static void node_visual(SplitNode *n, bool tab_active, Pane *active) {
 }
 
 static void update_visuals(void) {
-    for (int i = 0; i < g_app.tab_count; i++) {
-        Tab *tab = g_app.tabs[i];
-        if (!tab) continue;
-        node_visual(tab->root, i == g_app.active_tab, tab->active);
+    for (int gi = 0; gi < g_app.group_count; gi++) {
+        Group *g = g_app.groups[gi];
+        if (!g) continue;
+        for (int ti = 0; ti < g->tab_count; ti++) {
+            Tab *tab = g->tabs[ti];
+            if (!tab) continue;
+            node_visual(tab->root, gi == g_app.active_group && ti == g->active_tab, tab->active);
+        }
     }
 }
 
@@ -150,14 +247,34 @@ static bool node_any_busy(SplitNode *n) {
 
 /* ---------------- query ---------------- */
 
+Group *App_ActiveGroup(void) {
+    if (g_app.group_count <= 0) return NULL;
+    if (g_app.active_group < 0 || g_app.active_group >= g_app.group_count) return g_app.groups[0];
+    return g_app.groups[g_app.active_group];
+}
+
 Tab *App_ActiveTab(void) {
-    if (g_app.active_tab < 0 || g_app.active_tab >= g_app.tab_count) return NULL;
-    return g_app.tabs[g_app.active_tab];
+    Group *g = App_ActiveGroup();
+    if (!g || g->active_tab < 0 || g->active_tab >= g->tab_count) return NULL;
+    return g->tabs[g->active_tab];
 }
 
 Pane *App_ActivePane(void) {
     Tab *tab = App_ActiveTab();
     return tab ? tab->active : NULL;
+}
+
+int App_ActiveTabCount(void) {
+    Group *g = App_ActiveGroup();
+    return g ? g->tab_count : 0;
+}
+
+int App_TotalTabCount(void) {
+    int n = 0;
+    for (int gi = 0; gi < g_app.group_count; gi++) {
+        if (g_app.groups[gi]) n += g_app.groups[gi]->tab_count;
+    }
+    return n;
 }
 
 Pane *App_FirstPane(Tab *tab) {
@@ -175,9 +292,22 @@ void App_ForEachPane(Tab *tab, void (*fn)(Pane *, void *), void *ctx) {
     node_for_each(tab->root, fn, ctx);
 }
 
+void App_ForEachPaneAll(void (*fn)(Pane *, void *), void *ctx) {
+    if (!fn) return;
+    for (int gi = 0; gi < g_app.group_count; gi++) {
+        Group *g = g_app.groups[gi];
+        if (!g) continue;
+        for (int ti = 0; ti < g->tab_count; ti++) App_ForEachPane(g->tabs[ti], fn, ctx);
+    }
+}
+
 bool App_AnySessionConnected(void) {
-    for (int i = 0; i < g_app.tab_count; i++) {
-        if (g_app.tabs[i] && node_any_connected(g_app.tabs[i]->root)) return true;
+    for (int gi = 0; gi < g_app.group_count; gi++) {
+        Group *g = g_app.groups[gi];
+        if (!g) continue;
+        for (int ti = 0; ti < g->tab_count; ti++) {
+            if (g->tabs[ti] && node_any_connected(g->tabs[ti]->root)) return true;
+        }
     }
     return false;
 }
@@ -228,7 +358,10 @@ void App_ToolbarRefresh(void) {
 }
 
 void App_TabbarRefresh(void) {
-    if (g_app.tabbar) InvalidateRect(g_app.tabbar, NULL, FALSE);
+    for (int gi = 0; gi < g_app.group_count; gi++) {
+        Group *g = g_app.groups[gi];
+        if (g && g->tabbar) InvalidateRect(g->tabbar, NULL, FALSE);
+    }
 }
 
 void App_SaveConfig(void) {
@@ -415,9 +548,7 @@ void App_ApplyDpi(int dpi) {
     if (dpi < 72) dpi = 96;
     g_app.dpi = dpi;
     make_ui_fonts(dpi);
-    for (int i = 0; i < g_app.tab_count; i++) {
-        if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], pane_apply_metrics, &dpi);
-    }
+    App_ForEachPaneAll(pane_apply_metrics, &dpi);
     chrome_apply_fonts(&g_app);
     App_Layout();
 }
@@ -456,9 +587,7 @@ void App_ZoomFont(int delta) {
             sb_free(&err);
         }
         ZoomCtx z = { ap->profile.id, fs };
-        for (int i = 0; i < g_app.tab_count; i++) {
-            if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], pane_zoom_apply, &z);
-        }
+        App_ForEachPaneAll(pane_zoom_apply, &z);
         App_RefreshChrome();
         return;
     }
@@ -468,9 +597,7 @@ void App_ZoomFont(int delta) {
     if (fs == g_app.cfg->font_size) return;
     g_app.cfg->font_size = fs;
     ZoomCtx z = { NULL, fs };
-    for (int i = 0; i < g_app.tab_count; i++) {
-        if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], pane_zoom_apply, &z);
-    }
+    App_ForEachPaneAll(pane_zoom_apply, &z);
     App_RefreshChrome();
     config_save(g_app.cfg);
 }
@@ -494,16 +621,12 @@ static void pane_profile_preview(Pane *p, void *ctx) {
 
 void App_PreviewProfileAppearance(const Profile *np) {
     if (!np || !np->id[0]) return;
-    for (int i = 0; i < g_app.tab_count; i++) {
-        if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], pane_profile_preview, (void *)np);
-    }
+    App_ForEachPaneAll(pane_profile_preview, (void *)np);
 }
 
 void App_OnProfileUpdated(const Profile *np) {
     if (!np) return;
-    for (int i = 0; i < g_app.tab_count; i++) {
-        if (g_app.tabs[i]) App_ForEachPane(g_app.tabs[i], pane_profile_updated, (void *)np);
-    }
+    App_ForEachPaneAll(pane_profile_updated, (void *)np);
     App_RefreshChrome();
 }
 
@@ -626,19 +749,21 @@ void App_MoveLinkSession(int from_pos, int to_pos) {
 void App_OnPaneFocused(Pane *p) {
     if (!p || !p->tab) return;
     Tab *tab = p->tab;
-    int ti = tab_index_of(tab);
-    if (ti < 0) return;
+    Group *g = tab->group;
+    int gi = group_index_of(g);
+    int ti = tab_index_in_group(g, tab);
+    if (gi < 0 || ti < 0) return;
     bool changed = false;
     if (tab->unread_output) {
         tab->unread_output = false;
         changed = true;
     }
-    if (g_app.active_tab != ti) {
-        g_app.active_tab = ti;
-        for (int i = 0; i < g_app.tab_count; i++) {
-            Tab *t = g_app.tabs[i];
-            if (t && t->view) ShowWindow(t->view, i == ti ? SW_SHOW : SW_HIDE);
-        }
+    if (g_app.active_group != gi) {
+        g_app.active_group = gi;
+        changed = true;
+    }
+    if (g->active_tab != ti) {
+        g->active_tab = ti;
         changed = true;
     }
     if (tab->active != p) {
@@ -654,34 +779,37 @@ void App_OnPaneFocused(Pane *p) {
     App_RefreshChrome();
 }
 
-void App_SetActiveTab(int index) {
-    if (index < 0 || index >= g_app.tab_count) return;
-    g_app.active_tab = index;
-    for (int i = 0; i < g_app.tab_count; i++) {
-        Tab *t = g_app.tabs[i];
-        if (t && t->view) ShowWindow(t->view, i == index ? SW_SHOW : SW_HIDE);
-    }
+void App_SetActiveTabInGroup(Group *g, int index) {
+    int gi = group_index_of(g);
+    if (gi < 0 || index < 0 || index >= g->tab_count) return;
+    g_app.active_group = gi;
+    g->active_tab = index;
+    Tab *tab = g->tabs[index];
+    if (!tab) return;
+    tab->unread_output = false;
+    Pane *p = tab->active ? tab->active : App_FirstPane(tab);
+    tab->active = p;
+    sync_tab_title(tab);
     App_Layout();
-    Tab *tab = g_app.tabs[index];
-    if (tab) {
-        tab->unread_output = false;
-        Pane *p = tab->active ? tab->active : App_FirstPane(tab);
-        tab->active = p;
-        sync_tab_title(tab);
-        update_visuals();
-        if (p) {
-            if (p->hwnd) SetFocus(p->hwnd);
-            App_OnPaneFocused(p);
-        }
-    }
+    update_visuals();
     App_RefreshChrome();
     App_UpdateWindowTitle();
+    if (p) {
+        if (p->hwnd) SetFocus(p->hwnd);
+        App_OnPaneFocused(p);
+    }
 }
 
-Tab *App_NewEmptyTab(void) {
-    if (g_app.tab_count >= PLEX_MAX_TABS) return NULL;
+void App_SetActiveTab(int index) {
+    App_SetActiveTabInGroup(App_ActiveGroup(), index);
+}
+
+static Tab *tab_create_in_group(Group *g) {
+    if (!g || g->tab_count >= PLEX_MAX_TABS) return NULL;
     Tab *tab = xcalloc(1, sizeof *tab);
+    if (!tab) return NULL;
     tab->id = ++g_app.next_tab_id;
+    tab->group = g;
     tab->view = tabview_create(tab);
     if (!tab->view) {
         free(tab);
@@ -697,11 +825,32 @@ Tab *App_NewEmptyTab(void) {
     tab->active = p;
     wcsncpy(tab->title, L"新会话", 255);
     tab->title[255] = 0;
-    int idx = g_app.tab_count;
-    g_app.tabs[g_app.tab_count++] = tab;
-    g_app.active_tab = idx;
-    App_SetActiveTab(idx);
+    int idx = g->tab_count;
+    g->tabs[g->tab_count++] = tab;
+    g->active_tab = idx;
     return tab;
+}
+
+Tab *App_NewEmptyTabInGroup(Group *g) {
+    if (!g) return NULL;
+    Tab *tab = tab_create_in_group(g);
+    if (!tab) return NULL;
+    int ti = tab_index_in_group(g, tab);
+    App_SetActiveTabInGroup(g, ti);
+    return tab;
+}
+
+Tab *App_NewEmptyTab(void) {
+    Group *g = App_ActiveGroup();
+    if (!g) {
+        g = group_create_new();
+        if (!g) return NULL;
+        if (!g_app.group_root) g_app.group_root = group_node_new_leaf(g);
+        g_app.active_group = group_index_of(g);
+    } else if (!g_app.group_root) {
+        g_app.group_root = group_node_new_leaf(g);
+    }
+    return App_NewEmptyTabInGroup(g);
 }
 
 Tab *App_NewTabWithProfile(const Profile *profile, bool connect) {
@@ -723,12 +872,18 @@ void App_ConnectPane(Pane *p, const Profile *profile) {
     Profile prof = *profile;
     pane_connect(p, &prof);
     Tab *tab = p->tab;
-    int ti = tab_index_of(tab);
-    if (ti >= 0 && tab) {
-        g_app.active_tab = ti;
-        tab->active = p;
+    if (tab && tab->group) {
+        Group *g = tab->group;
+        int gi = group_index_of(g);
+        int ti = tab_index_in_group(g, tab);
+        if (gi >= 0 && ti >= 0) {
+            g_app.active_group = gi;
+            g->active_tab = ti;
+            tab->active = p;
+        }
     }
     App_SetPaneTitle(p, "");
+    App_Layout();
     update_visuals();
     App_RefreshChrome();
     App_UpdateWindowTitle();
@@ -786,68 +941,55 @@ Pane *App_ConnectInActivePaneOrNewTab(const Profile *profile, bool connect) {
 }
 
 void App_SplitActive(int dir) {
-    Tab *tab = App_ActiveTab();
-    if (!tab || !tab->active) return;
-    Pane *cur = tab->active;
-    SplitNode **link = find_leaf_link(&tab->root, cur);
-    if (!link) return;
-    if (count_leaves(tab->root) >= 16) {
+    Group *curg = App_ActiveGroup();
+    Pane *cur = App_ActivePane();
+    if (!curg || !cur || !g_app.group_root) return;
+    if (g_app.group_count >= PLEX_MAX_GROUPS) {
         MessageBeep(MB_ICONWARNING);
         return;
     }
-    Pane *np = pane_create(tab, tab->view, ++g_app.next_pane_id);
-    if (!np) return;
-    SplitNode *old = *link;
-    SplitNode *nn = node_new_split(dir, old, node_new_leaf(np), tab->view);
+    GroupNode **link = group_leaf_link(&g_app.group_root, curg);
+    if (!link) return;
+    Group *ng = group_create_new();
+    if (!ng) return;
+    Tab *nt = tab_create_in_group(ng);
+    if (!nt) {
+        group_destroy(ng, false);
+        return;
+    }
+    ng->active_tab = 0;
+    GroupNode *old = *link;
+    GroupNode *nl = group_node_new_leaf(ng);
+    GroupNode *nn = group_node_new_split(dir, old, nl);
     if (!nn) {
-        pane_destroy(np);
+        group_destroy(ng, false);
         return;
     }
     *link = nn;
-    tab->active = np;
-    App_Layout();
-    update_visuals();
-    if (np->hwnd) SetFocus(np->hwnd);
-    App_OnPaneFocused(np);
+    App_SetActiveTabInGroup(ng, 0);
     if (cur->has_profile && cur->session) {
-        App_ConnectPane(np, &cur->profile);
+        App_ConnectPane(nt->active, &cur->profile);
     }
     App_UpdateWindowTitle();
 }
 
 void App_ClosePane(Pane *p) {
     if (!p || !p->tab) return;
-    Tab *tab = p->tab;
-    if (tab->root && tab->root->leaf) {
-        App_CloseTab(tab, true);
-        return;
-    }
-    bool was_active = tab->active == p;
-    if (!remove_leaf_node(&tab->root, p)) return;
-    if (was_active) tab->active = NULL;
-    pane_destroy(p);
-    if (was_active) {
-        tab->active = App_FirstPane(tab);
-        sync_tab_title(tab);
-    }
-    App_Layout();
-    update_visuals();
-    if (tab->active) {
-        if (tab->active->hwnd) SetFocus(tab->active->hwnd);
-        App_OnPaneFocused(tab->active);
-    }
-    App_RefreshChrome();
-    App_UpdateWindowTitle();
+    App_CloseTab(p->tab, true);
 }
 
 void App_CloseTabByIndex(int index, bool confirm) {
-    if (index < 0 || index >= g_app.tab_count) return;
-    App_CloseTab(g_app.tabs[index], confirm);
+    Group *g = App_ActiveGroup();
+    if (!g || index < 0 || index >= g->tab_count) return;
+    App_CloseTab(g->tabs[index], confirm);
 }
 
 void App_CloseTab(Tab *tab, bool confirm) {
-    int idx = tab_index_of(tab);
-    if (idx < 0) return;
+    if (!tab) return;
+    Group *g = tab->group;
+    int gi = group_index_of(g);
+    int ti = tab_index_in_group(g, tab);
+    if (gi < 0 || ti < 0) return;
     if (confirm && !g_app.closing) {
         if (node_any_busy(tab->root)) {
             wchar_t msg[512];
@@ -856,32 +998,213 @@ void App_CloseTab(Tab *tab, bool confirm) {
             if (MessageBoxW(g_app.main, msg, L"关闭标签页", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
         }
     }
+    bool closing = g_app.closing;
+    bool was_active_group = (gi == g_app.active_group);
+    Group *old_active = App_ActiveGroup();
+    group_detach_tab(g, tab);
     if (tab->root) node_destroy(tab->root, true);
     tab->root = NULL;
     tab->active = NULL;
     if (tab->view) tabview_destroy(tab);
     free(tab);
-    for (int i = idx; i < g_app.tab_count - 1; i++) g_app.tabs[i] = g_app.tabs[i + 1];
-    g_app.tab_count--;
-    g_app.tabs[g_app.tab_count] = NULL;
-    if (g_app.closing) return;
-    if (g_app.tab_count == 0) {
-        g_app.active_tab = -1;
-    } else if (g_app.active_tab == idx) {
-        g_app.active_tab = idx < g_app.tab_count ? idx : g_app.tab_count - 1;
-    } else if (g_app.active_tab > idx) {
-        g_app.active_tab--;
+    if (closing) {
+        if (g->tab_count == 0) group_destroy(g, g_app.group_root != NULL);
+        return;
+    }
+    if (g->tab_count == 0 && g_app.group_count > 1) {
+        group_remove_leaf(&g_app.group_root, g);
+        group_destroy(g, false);
+    }
+    if (g_app.group_count > 0) {
+        if (g_app.active_group < 0) g_app.active_group = 0;
+        if (g_app.active_group >= g_app.group_count) g_app.active_group = g_app.group_count - 1;
+    } else {
+        g_app.active_group = -1;
     }
     App_Layout();
-    Tab *nt = App_ActiveTab();
-    if (nt) {
-        if (nt->view) ShowWindow(nt->view, SW_SHOW);
-        if (nt->active && nt->active->hwnd) SetFocus(nt->active->hwnd);
-        if (nt->active) App_OnPaneFocused(nt->active);
-    }
     update_visuals();
+    Group *ag = App_ActiveGroup();
+    if (ag && (was_active_group || ag != old_active)) {
+        int ati = ag->active_tab;
+        if (ati >= 0 && ati < ag->tab_count) {
+            Tab *nt = ag->tabs[ati];
+            if (nt->active) {
+                if (nt->active->hwnd) SetFocus(nt->active->hwnd);
+                App_OnPaneFocused(nt->active);
+            }
+        }
+    }
     App_RefreshChrome();
     App_UpdateWindowTitle();
+}
+
+void App_LocalExit(Pane *p) {
+    if (!p || !p->tab) return;
+    if (App_TotalTabCount() > 1) {
+        App_CloseTab(p->tab, true);
+    } else {
+        PostMessageW(g_app.main, WM_CLOSE, 0, 0);
+    }
+}
+
+static int tabbar_insert_index(Group *g, int client_x) {
+    if (!g) return 0;
+    for (int i = 0; i < g->tab_count; i++) {
+        const RECT *r = &g->geom.rc[i];
+        if (IsRectEmpty(r)) continue;
+        if (client_x < (r->left + r->right) / 2) return i;
+    }
+    return g->tab_count;
+}
+
+static void drop_tab_to_edge(Tab *tab, int edge) {
+    Group *src = tab ? tab->group : NULL;
+    if (!src) return;
+    if (g_app.group_count <= 1 && src->tab_count <= 1) return;
+    if (g_app.group_count >= PLEX_MAX_GROUPS && src->tab_count > 1) {
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+    group_detach_tab(src, tab);
+    if (src->tab_count == 0 && g_app.group_count > 1) {
+        group_remove_leaf(&g_app.group_root, src);
+        group_destroy(src, false);
+    }
+    Group *ng = group_create_new();
+    if (!ng) {
+        if (group_index_of(src) >= 0) group_attach_tab(src, tab, src->tab_count);
+        return;
+    }
+    group_attach_tab(ng, tab, 0);
+    ng->active_tab = 0;
+    GroupNode *nl = group_node_new_leaf(ng);
+    if (!g_app.group_root) {
+        g_app.group_root = nl;
+    } else {
+        GroupNode *old = g_app.group_root;
+        GroupNode *nn;
+        if (edge == 0) nn = group_node_new_split(0, nl, old);
+        else if (edge == 1) nn = group_node_new_split(0, old, nl);
+        else if (edge == 2) nn = group_node_new_split(1, nl, old);
+        else nn = group_node_new_split(1, old, nl);
+        g_app.group_root = nn;
+    }
+    int ngi = group_index_of(ng);
+    if (ngi >= 0) g_app.active_group = ngi;
+    App_SetActiveTabInGroup(ng, 0);
+    App_UpdateWindowTitle();
+}
+
+void App_DropTabAt(Tab *tab, POINT screen_pt) {
+    if (!tab || !tab->group || !g_app.group_root) return;
+    Group *src = tab->group;
+    POINT cp = screen_pt;
+    ScreenToClient(g_app.main, &cp);
+    RECT wr = g_app.group_root->rect;
+    if (wr.right <= wr.left || wr.bottom <= wr.top) return;
+    if (!PtInRect(&wr, cp)) return;
+    int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
+    int th = MulDiv(48, dpi, 96);
+    bool over_tabbar = false;
+    for (int i = 0; i < g_app.group_count; i++) {
+        Group *g = g_app.groups[i];
+        if (!g || !g->tabbar) continue;
+        RECT tbrc;
+        if (GetWindowRect(g->tabbar, &tbrc) && PtInRect(&tbrc, screen_pt)) {
+            over_tabbar = true;
+            break;
+        }
+    }
+    if (!over_tabbar) {
+        int dl = cp.x - wr.left, dr = wr.right - cp.x, dt = cp.y - wr.top, db = wr.bottom - cp.y;
+        int edge = -1, best = th + 1;
+        if (dl < best) {
+            best = dl;
+            edge = 0;
+        }
+        if (dr < best) {
+            best = dr;
+            edge = 1;
+        }
+        if (dt < best) {
+            best = dt;
+            edge = 2;
+        }
+        if (db < best) {
+            best = db;
+            edge = 3;
+        }
+        if (best <= th) {
+            drop_tab_to_edge(tab, edge);
+            return;
+        }
+    }
+    Group *target = NULL;
+    for (int i = 0; i < g_app.group_count; i++) {
+        Group *g = g_app.groups[i];
+        GroupNode *leaf = group_leaf_node(g);
+        if (leaf && PtInRect(&leaf->rect, cp)) {
+            target = g;
+            break;
+        }
+    }
+    if (!target) return;
+    int insert = target->tab_count;
+    RECT tbrc;
+    bool on_tabbar = target->tabbar && GetWindowRect(target->tabbar, &tbrc) && PtInRect(&tbrc, screen_pt);
+    if (on_tabbar) {
+        POINT tp = screen_pt;
+        ScreenToClient(target->tabbar, &tp);
+        insert = tabbar_insert_index(target, tp.x);
+    } else if (target == src) {
+        return;
+    }
+    if (target == src) {
+        int old_index = tab_index_in_group(src, tab);
+        if (old_index < 0) return;
+        if (insert > old_index) insert--;
+        if (insert < 0) insert = 0;
+        if (insert > src->tab_count - 1) insert = src->tab_count - 1;
+        if (insert == old_index) return;
+        group_detach_tab(src, tab);
+        group_attach_tab(src, tab, insert);
+        App_SetActiveTabInGroup(src, insert);
+        return;
+    }
+    group_detach_tab(src, tab);
+    if (src->tab_count == 0 && g_app.group_count > 1) {
+        group_remove_leaf(&g_app.group_root, src);
+        group_destroy(src, false);
+    }
+    group_attach_tab(target, tab, insert);
+    int tti = tab_index_in_group(target, tab);
+    if (tti >= 0) App_SetActiveTabInGroup(target, tti);
+    App_UpdateWindowTitle();
+}
+
+void App_CloseAllTabsForExit(void) {
+    for (int gi = 0; gi < g_app.group_count; gi++) {
+        Group *g = g_app.groups[gi];
+        if (!g) continue;
+        while (g->tab_count > 0) {
+            Tab *tab = g->tabs[g->tab_count - 1];
+            g->tab_count--;
+            g->tabs[g->tab_count] = NULL;
+            if (tab->root) node_destroy(tab->root, true);
+            tab->root = NULL;
+            tab->active = NULL;
+            tab->group = NULL;
+            if (tab->view) tabview_destroy(tab);
+            free(tab);
+        }
+        if (g->tabbar) group_tabbar_destroy(g);
+        free(g);
+        g_app.groups[gi] = NULL;
+    }
+    g_app.group_count = 0;
+    g_app.active_group = -1;
+    group_node_free(g_app.group_root);
+    g_app.group_root = NULL;
 }
 
 void App_SetPaneTitle(Pane *p, const char *utf8) {

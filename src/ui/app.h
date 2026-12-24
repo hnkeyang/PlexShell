@@ -7,12 +7,20 @@
 #include "ui/resource.h"
 
 #define PLEX_MAX_TABS 32
+#define PLEX_MAX_GROUPS 16
 #define PLEX_MAX_TREE_NODES 32
+
+/* Posted to the main window to close a pane's tab after the pane's own message
+   handler has returned (destroying the pane synchronously from WM_KEYDOWN/WM_CHAR
+   leaves the pane window proc touching freed memory). */
+#define PLEX_WM_LOCAL_EXIT (WM_APP + 12)
 
 typedef struct Renderer Renderer;
 typedef struct Pane Pane;
 typedef struct Tab Tab;
 typedef struct SplitNode SplitNode;
+typedef struct Group Group;
+typedef struct GroupNode GroupNode;
 typedef struct App App;
 
 typedef struct {
@@ -78,6 +86,7 @@ struct Pane {
     int local_hist_pos;
     char local_hist_saved[512];
     bool local_need_greet;
+    bool local_exit_pending;
 
     /* Password retry prompt shown in the local shell after a failed password auth. */
     bool pw_retry;
@@ -123,14 +132,57 @@ struct SplitNode {
     RECT rect;
 };
 
+typedef struct {
+    RECT rc[PLEX_MAX_TABS];
+    RECT close_rc[PLEX_MAX_TABS];
+    RECT plus_rc;
+    RECT left_rc, right_rc;
+    bool has_overflow;
+    int scroll;
+    int visible_count;
+    int vis_index[PLEX_MAX_TABS];
+} TabBarGeom;
+
 struct Tab {
     int id;
+    Group *group;
     HWND view;
     SplitNode *root;
     Pane *active;
     wchar_t title[256];
     bool title_from_remote;
     bool unread_output;
+};
+
+/* A group is a tiled region of the workspace with its own tab bar. It holds
+   one or more terminal tabs (each tab hosts a single Pane). */
+struct Group {
+    int id;
+    HWND tabbar;
+    Tab *tabs[PLEX_MAX_TABS];
+    int tab_count;
+    int active_tab;
+    int tab_scroll;
+    int tab_hover;
+    int tab_hover_close;
+    bool tab_hover_plus;
+    bool tab_hover_left;
+    bool tab_hover_right;
+    bool tab_tracking;
+    TabBarGeom geom;
+    RECT rect; /* region assigned by layout (main client coordinates) */
+};
+
+/* Groups are arranged in a binary split tree (dir 0 = left/right, 1 = top/bottom). */
+struct GroupNode {
+    bool leaf;
+    int dir;
+    float ratio;
+    GroupNode *a;
+    GroupNode *b;
+    Group *group;
+    HWND splitter;
+    RECT rect;
 };
 
 typedef struct {
@@ -144,15 +196,16 @@ struct App {
     HWND main;
     HWND toolbar;
     HWND linkbar;
-    HWND tabbar;
     HWND panel;
     HWND status;
     HWND quickbar;
 
     Config *cfg;
-    Tab *tabs[PLEX_MAX_TABS];
-    int tab_count;
-    int active_tab;
+    Group *groups[PLEX_MAX_GROUPS];
+    int group_count;
+    int active_group;
+    GroupNode *group_root;
+    int next_group_id;
     int next_tab_id;
     int next_pane_id;
 
@@ -185,11 +238,16 @@ extern App g_app;
 /* app.c */
 Pane *App_ActivePane(void);
 Tab *App_ActiveTab(void);
+Group *App_ActiveGroup(void);
+int App_ActiveTabCount(void);
+int App_TotalTabCount(void);
 void App_Layout(void);
 void App_RefreshChrome(void);
 void App_OnPaneFocused(Pane *p);
 void App_SetActiveTab(int index);
+void App_SetActiveTabInGroup(Group *g, int index);
 Tab *App_NewEmptyTab(void);
+Tab *App_NewEmptyTabInGroup(Group *g);
 Tab *App_NewTabWithProfile(const Profile *profile, bool connect);
 Pane *App_ConnectInActivePaneOrNewTab(const Profile *profile, bool connect);
 void App_ConnectPane(Pane *p, const Profile *profile);
@@ -198,6 +256,10 @@ void App_SplitActive(int dir);
 void App_ClosePane(Pane *p);
 void App_CloseTabByIndex(int index, bool confirm);
 void App_CloseTab(Tab *tab, bool confirm);
+void App_LocalExit(Pane *p);
+void App_DropTabAt(Tab *tab, POINT screen_pt);
+void App_ForEachPaneAll(void (*fn)(Pane *, void *), void *ctx);
+void App_CloseAllTabsForExit(void);
 void App_SetPaneTitle(Pane *p, const char *utf8);
 void App_ShowSessionDialog(int profile_index);
 void App_ShowQuickConnectDialog(void);
@@ -268,6 +330,8 @@ void chrome_update_menu_checks(App *app);
 HWND tabview_create(Tab *tab);
 void tabview_layout(Tab *tab);
 void tabview_destroy(Tab *tab);
+HWND group_tabbar_create(Group *g);
+void group_tabbar_destroy(Group *g);
 void chrome_panel_click_profile(int profile_index, bool dbl);
 int chrome_toolbar_height(void);
 int chrome_linkbar_height(void);

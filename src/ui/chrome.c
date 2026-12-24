@@ -30,6 +30,7 @@ static const wchar_t *STATUS_CLASS = L"PlexStatusBar";
 static const wchar_t *QUICKBAR_CLASS = L"PlexQuickBar";
 static const wchar_t *TABVIEW_CLASS = L"PlexTabView";
 static const wchar_t *SPLITTER_CLASS = L"PlexSplitter";
+static const wchar_t *DRAGPREVIEW_CLASS = L"PlexDragPreview";
 
 static HFONT select_ui_font(HDC dc, bool bold, HFONT *old) {
     HFONT f = bold && g_app.font_bold ? g_app.font_bold : g_app.font;
@@ -706,23 +707,14 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
 
 /* ---------------- Tab bar ---------------- */
 
-typedef struct {
-    RECT rc[PLEX_MAX_TABS];
-    RECT close_rc[PLEX_MAX_TABS];
-    RECT plus_rc;
-    RECT left_rc, right_rc;
-    bool has_overflow;
-    int scroll;
-    int visible_count;
-    int vis_index[PLEX_MAX_TABS];
-} TabBarGeom;
-
-static TabBarGeom g_tabgeom;
-static int g_tab_hover = -1; /* tab index or -1 */
-static int g_tab_hover_close = -1;
-static bool g_tab_hover_plus = false;
-static bool g_tab_hover_left = false, g_tab_hover_right = false;
-static bool g_tab_tracking = false;
+static bool g_tab_drag_pending = false;
+static bool g_tab_drag_active = false;
+static Group *g_tab_drag_group = NULL;
+static Tab *g_tab_drag_tab = NULL;
+static POINT g_tab_drag_start;
+static Group *g_tab_drop_group = NULL;
+static int g_tab_drop_index = -1;
+static int g_tab_drop_edge = -1;
 
 int chrome_tabbar_height(void) {
     return g_app.show_tabbar ? MulDiv(24, g_app.dpi, 96) : 0;
@@ -733,17 +725,15 @@ static int tabbar_arrow_w(void) {
 }
 
 /* Tab captions are shown as "<number> <session name>". */
-static void tab_display_title(int idx, wchar_t *buf, size_t cap) {
+static void tab_display_title(Group *g, int idx, wchar_t *buf, size_t cap) {
     if (!buf || cap == 0) return;
-    Tab *tab = (idx >= 0 && idx < g_app.tab_count) ? g_app.tabs[idx] : NULL;
+    Tab *tab = (g && idx >= 0 && idx < g->tab_count) ? g->tabs[idx] : NULL;
     const wchar_t *title = (tab && tab->title[0]) ? tab->title : L"新会话";
     _snwprintf(buf, cap, L"%d %ls", idx + 1, title);
     buf[cap - 1] = 0;
 }
 
-static COLORREF tab_status_color(int idx) {
-    Tab *tab = (idx >= 0 && idx < g_app.tab_count) ? g_app.tabs[idx] : NULL;
-    Pane *p = tab ? tab->active : NULL;
+static COLORREF tab_pane_status_color(Pane *p) {
     if (!p || !p->session) return RGB(220, 55, 45);
     switch (p->state) {
         case SS_CONNECTING:
@@ -760,10 +750,15 @@ static COLORREF tab_status_color(int idx) {
     }
 }
 
-static void tabbar_calc(HWND hwnd) {
-    memset(&g_tabgeom, 0, sizeof g_tabgeom);
-    memset(g_tabgeom.rc, 0, sizeof g_tabgeom.rc);
-    memset(g_tabgeom.close_rc, 0, sizeof g_tabgeom.close_rc);
+static COLORREF tab_status_color(Group *g, int idx) {
+    Tab *tab = (g && idx >= 0 && idx < g->tab_count) ? g->tabs[idx] : NULL;
+    return tab_pane_status_color(tab ? tab->active : NULL);
+}
+
+static void tabbar_calc(Group *g, HWND hwnd) {
+    if (!g) return;
+    TabBarGeom *ggeom = &g->geom;
+    memset(ggeom, 0, sizeof *ggeom);
     RECT crc;
     GetClientRect(hwnd, &crc);
     int cw = crc.right - crc.left;
@@ -774,10 +769,10 @@ static void tabbar_calc(HWND hwnd) {
     int widths[PLEX_MAX_TABS];
     int total = 0;
     int dot_extra = MulDiv(14, g_app.dpi, 96);
-    for (int i = 0; i < g_app.tab_count; i++) {
+    for (int i = 0; i < g->tab_count; i++) {
         SIZE sz;
         wchar_t disp[300];
-        tab_display_title(i, disp, 300);
+        tab_display_title(g, i, disp, 300);
         GetTextExtentPoint32W(dc, disp, (int)wcslen(disp), &sz);
         int w = sz.cx + 27 + dot_extra;
         if (w < MulDiv(54, g_app.dpi, 96) + dot_extra) w = MulDiv(54, g_app.dpi, 96) + dot_extra;
@@ -791,62 +786,63 @@ static void tabbar_calc(HWND hwnd) {
     int content = total + plus_w + 4;
     int arrows = tabbar_arrow_w();
     int avail = cw;
-    g_tabgeom.has_overflow = content > cw;
-    if (g_tabgeom.has_overflow) {
+    ggeom->has_overflow = content > cw;
+    if (ggeom->has_overflow) {
         avail = cw - arrows * 2;
         if (avail < 50) avail = 50;
     }
     /* Keep the active tab visible. */
-    if (g_app.active_tab >= 0 && g_app.active_tab < g_app.tab_count) {
+    if (g->active_tab >= 0 && g->active_tab < g->tab_count) {
         int left = 4, right = 4;
-        for (int i = 0; i < g_app.tab_count; i++) {
-            if (i < g_app.active_tab) left += widths[i];
-            if (i <= g_app.active_tab) right += widths[i];
+        for (int i = 0; i < g->tab_count; i++) {
+            if (i < g->active_tab) left += widths[i];
+            if (i <= g->active_tab) right += widths[i];
         }
-        if (left - g_tabgeom.scroll < 0) g_tabgeom.scroll = left;
-        if (right - g_tabgeom.scroll > avail) g_tabgeom.scroll = right - avail;
+        if (left - g->tab_scroll < 0) g->tab_scroll = left;
+        if (right - g->tab_scroll > avail) g->tab_scroll = right - avail;
     }
     int maxscroll = content - avail;
     if (maxscroll < 0) maxscroll = 0;
-    if (g_tabgeom.scroll > maxscroll) g_tabgeom.scroll = maxscroll;
-    if (g_tabgeom.scroll < 0) g_tabgeom.scroll = 0;
+    if (g->tab_scroll > maxscroll) g->tab_scroll = maxscroll;
+    if (g->tab_scroll < 0) g->tab_scroll = 0;
+    ggeom->scroll = g->tab_scroll;
 
-    int x = 4 - g_tabgeom.scroll;
-    for (int i = 0; i < g_app.tab_count; i++) {
+    int x = 4 - g->tab_scroll;
+    for (int i = 0; i < g->tab_count; i++) {
         RECT rc = {x, MulDiv(2, g_app.dpi, 96), x + widths[i], ch};
         if (rc.right > 0 && rc.left < avail) {
-            g_tabgeom.rc[i] = rc;
-            g_tabgeom.vis_index[g_tabgeom.visible_count++] = i;
+            ggeom->rc[i] = rc;
+            ggeom->vis_index[ggeom->visible_count++] = i;
             int cw_close = MulDiv(14, g_app.dpi, 96);
             int cr = MulDiv(1, g_app.dpi, 96);
             RECT cl = {rc.right - cw_close - cr, rc.top + (rc.bottom - rc.top - cw_close) / 2, rc.right - cr,
                        rc.top + (rc.bottom - rc.top - cw_close) / 2 + cw_close};
-            g_tabgeom.close_rc[i] = cl;
+            ggeom->close_rc[i] = cl;
         } else {
-            SetRectEmpty(&g_tabgeom.rc[i]);
-            SetRectEmpty(&g_tabgeom.close_rc[i]);
+            SetRectEmpty(&ggeom->rc[i]);
+            SetRectEmpty(&ggeom->close_rc[i]);
         }
         x += widths[i];
     }
-    int plus_x = 4 + total - g_tabgeom.scroll;
-    if (!g_tabgeom.has_overflow && plus_x + plus_w > cw) plus_x = cw - plus_w;
+    int plus_x = 4 + total - g->tab_scroll;
+    if (!ggeom->has_overflow && plus_x + plus_w > cw) plus_x = cw - plus_w;
     if (plus_x >= 0 && plus_x + plus_w <= avail) {
-        g_tabgeom.plus_rc.left = plus_x;
-        g_tabgeom.plus_rc.right = plus_x + plus_w;
-        g_tabgeom.plus_rc.top = MulDiv(3, g_app.dpi, 96);
-        g_tabgeom.plus_rc.bottom = ch - MulDiv(2, g_app.dpi, 96);
+        ggeom->plus_rc.left = plus_x;
+        ggeom->plus_rc.right = plus_x + plus_w;
+        ggeom->plus_rc.top = MulDiv(3, g_app.dpi, 96);
+        ggeom->plus_rc.bottom = ch - MulDiv(2, g_app.dpi, 96);
     } else {
-        SetRectEmpty(&g_tabgeom.plus_rc);
+        SetRectEmpty(&ggeom->plus_rc);
     }
-    if (g_tabgeom.has_overflow) {
-        g_tabgeom.left_rc.left = cw - arrows * 2;
-        g_tabgeom.left_rc.right = cw - arrows;
-        g_tabgeom.left_rc.top = 2;
-        g_tabgeom.left_rc.bottom = ch - 1;
-        g_tabgeom.right_rc.left = cw - arrows;
-        g_tabgeom.right_rc.right = cw;
-        g_tabgeom.right_rc.top = 2;
-        g_tabgeom.right_rc.bottom = ch - 1;
+    if (ggeom->has_overflow) {
+        ggeom->left_rc.left = cw - arrows * 2;
+        ggeom->left_rc.right = cw - arrows;
+        ggeom->left_rc.top = 2;
+        ggeom->left_rc.bottom = ch - 1;
+        ggeom->right_rc.left = cw - arrows;
+        ggeom->right_rc.right = cw;
+        ggeom->right_rc.top = 2;
+        ggeom->right_rc.bottom = ch - 1;
     }
 }
 
@@ -863,10 +859,209 @@ static void draw_tab_notify_badge(HDC dc, int cx, int cy, int d, int dpi) {
     fill_col(dc, cx - dot_s / 2, cy + d * 3 / 10, dot_s, dot_s, RGB(255, 255, 255));
 }
 
+static Group *g_tab_drop_edge_group = NULL;
+static HWND g_drag_preview = NULL;
+
+static LRESULT CALLBACK dragpreview_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    (void)wp;
+    (void)lp;
+    switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_NCHITTEST:
+            return HTTRANSPARENT;
+        case WM_PAINT: {
+            PAINTSTRUCT ps;
+            HDC dc = BeginPaint(hwnd, &ps);
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            HBRUSH bg = CreateSolidBrush(RGB(20, 122, 205));
+            FillRect(dc, &rc, bg);
+            DeleteObject(bg);
+            HPEN pen = CreatePen(PS_SOLID, MulDiv(2, g_app.dpi, 96), RGB(255, 255, 255));
+            if (pen) {
+                HGDIOBJ old_pen = SelectObject(dc, pen);
+                HGDIOBJ old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                int b = MulDiv(1, g_app.dpi, 96);
+                Rectangle(dc, b, b, rc.right - b, rc.bottom - b);
+                SelectObject(dc, old_brush);
+                SelectObject(dc, old_pen);
+                DeleteObject(pen);
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+static void drag_preview_hide(void) {
+    if (g_drag_preview) ShowWindow(g_drag_preview, SW_HIDE);
+}
+
+static void drag_preview_show(const RECT *screen_rc) {
+    if (!screen_rc || screen_rc->right <= screen_rc->left || screen_rc->bottom <= screen_rc->top) {
+        drag_preview_hide();
+        return;
+    }
+    if (!g_drag_preview) {
+        g_drag_preview = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                                         DRAGPREVIEW_CLASS, L"", WS_POPUP, 0, 0, 10, 10, g_app.main, NULL, g_app.inst,
+                                         NULL);
+        if (!g_drag_preview) return;
+        SetLayeredWindowAttributes(g_drag_preview, 0, 115, LWA_ALPHA);
+    }
+    SetWindowPos(g_drag_preview, HWND_TOPMOST, screen_rc->left, screen_rc->top, screen_rc->right - screen_rc->left,
+                 screen_rc->bottom - screen_rc->top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(g_drag_preview, NULL, FALSE);
+    UpdateWindow(g_drag_preview);
+}
+
+static void tabbar_invalidate_all(void) {
+    for (int i = 0; i < g_app.group_count; i++) {
+        Group *g = g_app.groups[i];
+        if (g && g->tabbar) InvalidateRect(g->tabbar, NULL, FALSE);
+    }
+}
+
+static void tabbar_update_drop_feedback(POINT screen_pt) {
+    Group *tg = NULL;
+    Group *eg = NULL;
+    int idx = -1;
+    int edge = -1;
+    if (!g_tab_drag_tab || !g_app.group_root) {
+        g_tab_drop_group = NULL;
+        g_tab_drop_index = -1;
+        g_tab_drop_edge = -1;
+        g_tab_drop_edge_group = NULL;
+        drag_preview_hide();
+        return;
+    }
+    POINT cp = screen_pt;
+    ScreenToClient(g_app.main, &cp);
+    RECT wr = g_app.group_root->rect;
+    int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
+    int th = MulDiv(48, dpi, 96);
+    bool over_tabbar = false;
+    for (int i = 0; i < g_app.group_count; i++) {
+        Group *g = g_app.groups[i];
+        if (!g || !g->tabbar) continue;
+        RECT tbrc;
+        if (GetWindowRect(g->tabbar, &tbrc) && PtInRect(&tbrc, screen_pt)) {
+            over_tabbar = true;
+            break;
+        }
+    }
+    if (!over_tabbar && wr.right > wr.left && wr.bottom > wr.top && PtInRect(&wr, cp)) {
+        int dl = cp.x - wr.left, dr = wr.right - cp.x, dt = cp.y - wr.top, db = wr.bottom - cp.y;
+        int best = th + 1;
+        if (dl < best) {
+            best = dl;
+            edge = 0;
+        }
+        if (dr < best) {
+            best = dr;
+            edge = 1;
+        }
+        if (dt < best) {
+            best = dt;
+            edge = 2;
+        }
+        if (db < best) {
+            best = db;
+            edge = 3;
+        }
+        if (best > th) edge = -1;
+    }
+    if (edge >= 0) {
+        for (int i = 0; i < g_app.group_count; i++) {
+            Group *g = g_app.groups[i];
+            if (g && PtInRect(&g->rect, cp)) {
+                eg = g;
+                break;
+            }
+        }
+        g_tab_drop_group = NULL;
+        g_tab_drop_index = -1;
+        g_tab_drop_edge = edge;
+        g_tab_drop_edge_group = eg;
+        /* Preview the exact half of the workspace that the new group will take. */
+        int gap = MulDiv(6, dpi, 96);
+        int half_w = (wr.right - wr.left - gap) / 2;
+        int half_h = (wr.bottom - wr.top - gap) / 2;
+        if (half_w < 1) half_w = 1;
+        if (half_h < 1) half_h = 1;
+        RECT pr = wr;
+        if (edge == 0) pr.right = wr.left + half_w;
+        else if (edge == 1) pr.left = wr.right - half_w;
+        else if (edge == 2) pr.bottom = wr.top + half_h;
+        else pr.top = wr.bottom - half_h;
+        POINT tl = {pr.left, pr.top};
+        POINT br = {pr.right, pr.bottom};
+        ClientToScreen(g_app.main, &tl);
+        ClientToScreen(g_app.main, &br);
+        RECT sr = {tl.x, tl.y, br.x, br.y};
+        drag_preview_show(&sr);
+        return;
+    }
+    drag_preview_hide();
+    for (int i = 0; i < g_app.group_count; i++) {
+        Group *g = g_app.groups[i];
+        if (!g || !PtInRect(&g->rect, cp)) continue;
+        tg = g;
+        if (g->tabbar) {
+            RECT tbrc;
+            GetWindowRect(g->tabbar, &tbrc);
+            if (PtInRect(&tbrc, screen_pt)) {
+                POINT tp = screen_pt;
+                ScreenToClient(g->tabbar, &tp);
+                idx = g->tab_count;
+                for (int t = 0; t < g->tab_count; t++) {
+                    const RECT *r = &g->geom.rc[t];
+                    if (IsRectEmpty(r)) continue;
+                    if (tp.x < (r->left + r->right) / 2) {
+                        idx = t;
+                        break;
+                    }
+                }
+            } else {
+                idx = g->tab_count;
+            }
+        } else {
+            idx = g->tab_count;
+        }
+        break;
+    }
+    g_tab_drop_group = tg;
+    g_tab_drop_index = idx;
+    g_tab_drop_edge = -1;
+    g_tab_drop_edge_group = NULL;
+}
+
+static void tabbar_reset_drag(void) {
+    g_tab_drag_pending = false;
+    g_tab_drag_active = false;
+    g_tab_drag_group = NULL;
+    g_tab_drag_tab = NULL;
+    g_tab_drop_group = NULL;
+    g_tab_drop_index = -1;
+    g_tab_drop_edge = -1;
+    g_tab_drop_edge_group = NULL;
+    drag_preview_hide();
+}
+
 static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    Group *g = (Group *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (msg == WM_CREATE) {
+        CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+        return 0;
+    }
+    if (!g) return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
         case WM_SIZE:
-            tabbar_calc(hwnd);
+            tabbar_calc(g, hwnd);
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         case WM_ERASEBKGND:
@@ -877,7 +1072,7 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HGDIOBJ old;
             int w, h;
             HDC dc = begin_buffer(hwnd, &ps, &bmp, &old, &w, &h);
-            tabbar_calc(hwnd);
+            tabbar_calc(g, hwnd);
             HBRUSH bg = CreateSolidBrush(RGB(214, 214, 214));
             RECT all = {0, 0, w, h};
             FillRect(dc, &all, bg);
@@ -888,14 +1083,16 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             select_ui_font(dc, false, &f_old);
             int dot_d = MulDiv(9, g_app.dpi, 96);
             int dot_gap = MulDiv(5, g_app.dpi, 96);
-            for (int vi = 0; vi < g_tabgeom.visible_count; vi++) {
-                int i = g_tabgeom.vis_index[vi];
-                RECT rc = g_tabgeom.rc[i];
-                bool active = i == g_app.active_tab;
-                COLORREF bgc = active ? RGB(255, 255, 255) : (g_tab_hover == i ? CLR_TAB_HOVER : CLR_TAB_INACTIVE);
+            bool group_active = (g == App_ActiveGroup());
+            for (int vi = 0; vi < g->geom.visible_count; vi++) {
+                int i = g->geom.vis_index[vi];
+                RECT rc = g->geom.rc[i];
+                bool active = i == g->active_tab;
+                COLORREF bgc = active ? RGB(255, 255, 255)
+                                      : (g->tab_hover == i ? CLR_TAB_HOVER : CLR_TAB_INACTIVE);
                 fill_col(dc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, bgc);
                 if (active) {
-                    fill_col(dc, rc.left, rc.top, rc.right - rc.left, 2, CLR_ACCENT);
+                    fill_col(dc, rc.left, rc.top, rc.right - rc.left, 2, group_active ? CLR_ACCENT : RGB(150, 150, 150));
                 } else {
                     fill_col(dc, rc.left, rc.top, 1, rc.bottom - rc.top, RGB(190, 190, 190));
                 }
@@ -903,11 +1100,11 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 int dot_x = rc.left + MulDiv(8, g_app.dpi, 96);
                 int dot_cx = dot_x + dot_d / 2;
                 int dot_cy = (rc.top + rc.bottom) / 2;
-                Tab *tabp = (i >= 0 && i < g_app.tab_count) ? g_app.tabs[i] : NULL;
+                Tab *tabp = (i >= 0 && i < g->tab_count) ? g->tabs[i] : NULL;
                 if (!active && tabp && tabp->unread_output) {
                     draw_tab_notify_badge(dc, dot_cx, dot_cy, dot_d + MulDiv(2, g_app.dpi, 96), g_app.dpi);
                 } else {
-                    fill_circle(dc, dot_cx, dot_cy, dot_d, tab_status_color(i));
+                    fill_circle(dc, dot_cx, dot_cy, dot_d, tab_status_color(g, i));
                 }
                 RECT tr = {dot_x + dot_d + dot_gap, rc.top, rc.right - MulDiv(17, g_app.dpi, 96), rc.bottom};
                 HFONT f = active && g_app.font_bold ? g_app.font_bold : g_app.font;
@@ -915,12 +1112,11 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 SetBkMode(dc, TRANSPARENT);
                 SetTextColor(dc, active ? RGB(20, 20, 20) : RGB(70, 70, 70));
                 wchar_t disp[300];
-                tab_display_title(i, disp, 300);
+                tab_display_title(g, i, disp, 300);
                 DrawTextW(dc, disp, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX);
                 SelectObject(dc, of);
-                /* Close glyph: two slanted lines. */
-                RECT cl = g_tabgeom.close_rc[i];
-                bool hov_close = g_tab_hover_close == i;
+                RECT cl = g->geom.close_rc[i];
+                bool hov_close = g->tab_hover_close == i;
                 int cx = (cl.left + cl.right) / 2, cy = (cl.top + cl.bottom) / 2;
                 int d = MulDiv(4, g_app.dpi, 96);
                 if (hov_close) fill_col(dc, cl.left, cl.top, cl.right - cl.left, cl.bottom - cl.top, RGB(210, 90, 80));
@@ -929,23 +1125,56 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 line_col(dc, cx + d, cy - d, cx - d, cy + d, xc, 1);
             }
             SelectObject(dc, f_old);
-            /* Plus button */
-            if (!IsRectEmpty(&g_tabgeom.plus_rc)) {
-                RECT pr = g_tabgeom.plus_rc;
-                if (g_tab_hover_plus) fill_col(dc, pr.left, pr.top, pr.right - pr.left, pr.bottom - pr.top, CLR_HOVER_BG);
+            if (g_tab_drag_active && g_tab_drop_group == g && g_tab_drop_index >= 0) {
+                int ix = 0;
+                bool found = false;
+                if (g_tab_drop_index < g->tab_count) {
+                    for (int i = g_tab_drop_index; i < g->tab_count; i++) {
+                        if (!IsRectEmpty(&g->geom.rc[i])) {
+                            ix = g->geom.rc[i].left;
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                if (!found) {
+                    for (int i = g->tab_count - 1; i >= 0; i--) {
+                        if (!IsRectEmpty(&g->geom.rc[i])) {
+                            ix = g->geom.rc[i].right;
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+                if (found) fill_col(dc, ix - 1, MulDiv(2, g_app.dpi, 96), 3, h - MulDiv(4, g_app.dpi, 96), CLR_ACCENT);
+            }
+            if (g_tab_drag_active && g_tab_drop_edge >= 0 && g_tab_drop_edge_group == g) {
+                COLORREF ec = CLR_ACCENT;
+                if (g_tab_drop_edge == 0) fill_col(dc, 0, 0, 4, h, ec);
+                else if (g_tab_drop_edge == 1) fill_col(dc, w - 4, 0, 4, h, ec);
+                else if (g_tab_drop_edge == 2) fill_col(dc, 0, 0, w, 4, ec);
+                else fill_col(dc, 0, h - 4, w, 4, ec);
+            }
+            if (!IsRectEmpty(&g->geom.plus_rc)) {
+                RECT pr = g->geom.plus_rc;
+                if (g->tab_hover_plus) fill_col(dc, pr.left, pr.top, pr.right - pr.left, pr.bottom - pr.top, CLR_HOVER_BG);
                 int cx = (pr.left + pr.right) / 2, cy = (pr.top + pr.bottom) / 2;
                 int r = MulDiv(6, g_app.dpi, 96);
-                COLORREF pc = g_tab_hover_plus ? CLR_ACCENT : RGB(70, 70, 70);
+                COLORREF pc = g->tab_hover_plus ? CLR_ACCENT : RGB(70, 70, 70);
                 line_col(dc, cx - r, cy, cx + r, cy, pc, 2);
                 line_col(dc, cx, cy - r, cx, cy + r, pc, 2);
             }
-            if (g_tabgeom.has_overflow) {
+            if (g->geom.has_overflow) {
                 int arrows = tabbar_arrow_w();
-                bool left_h = g_tab_hover_left, right_h = g_tab_hover_right;
-                if (left_h) fill_col(dc, g_tabgeom.left_rc.left, g_tabgeom.left_rc.top, arrows, g_tabgeom.left_rc.bottom - g_tabgeom.left_rc.top, CLR_HOVER_BG);
-                if (right_h) fill_col(dc, g_tabgeom.right_rc.left, g_tabgeom.right_rc.top, arrows, g_tabgeom.right_rc.bottom - g_tabgeom.right_rc.top, CLR_HOVER_BG);
-                int lx = (g_tabgeom.left_rc.left + g_tabgeom.left_rc.right) / 2, ly = h / 2;
-                int rx = (g_tabgeom.right_rc.left + g_tabgeom.right_rc.right) / 2;
+                bool left_h = g->tab_hover_left, right_h = g->tab_hover_right;
+                if (left_h)
+                    fill_col(dc, g->geom.left_rc.left, g->geom.left_rc.top, arrows,
+                             g->geom.left_rc.bottom - g->geom.left_rc.top, CLR_HOVER_BG);
+                if (right_h)
+                    fill_col(dc, g->geom.right_rc.left, g->geom.right_rc.top, arrows,
+                             g->geom.right_rc.bottom - g->geom.right_rc.top, CLR_HOVER_BG);
+                int lx = (g->geom.left_rc.left + g->geom.left_rc.right) / 2, ly = h / 2;
+                int rx = (g->geom.right_rc.left + g->geom.right_rc.right) / 2;
                 line_col(dc, lx + 3, ly - 4, lx - 3, ly, RGB(70, 70, 70), 2);
                 line_col(dc, lx - 3, ly, lx + 3, ly + 4, RGB(70, 70, 70), 2);
                 line_col(dc, rx - 3, ly - 4, rx + 3, ly, RGB(70, 70, 70), 2);
@@ -955,107 +1184,154 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_MOUSEMOVE: {
-            if (!g_tab_tracking) {
+            if (!g->tab_tracking) {
                 TRACKMOUSEEVENT tme = {sizeof tme, TME_LEAVE, hwnd, 0};
                 TrackMouseEvent(&tme);
-                g_tab_tracking = true;
+                g->tab_tracking = true;
+            }
+            if (g_tab_drag_pending && g_tab_drag_tab) {
+                POINT sp;
+                GetCursorPos(&sp);
+                if (!g_tab_drag_active) {
+                    int ddx = sp.x - g_tab_drag_start.x;
+                    int ddy = sp.y - g_tab_drag_start.y;
+                    if (ddx < 0) ddx = -ddx;
+                    if (ddy < 0) ddy = -ddy;
+                    if (ddx > GetSystemMetrics(SM_CXDRAG) || ddy > GetSystemMetrics(SM_CYDRAG)) g_tab_drag_active = true;
+                }
+                if (g_tab_drag_active) {
+                    tabbar_calc(g, hwnd);
+                    tabbar_update_drop_feedback(sp);
+                    tabbar_invalidate_all();
+                    return 0;
+                }
             }
             POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            tabbar_calc(g, hwnd);
             int nh = -1, nclose = -1;
             bool nplus = false, nleft = false, nright = false;
-            for (int i = 0; i < g_app.tab_count; i++) {
-                if (PtInRect(&g_tabgeom.close_rc[i], pt)) {
+            for (int i = 0; i < g->tab_count; i++) {
+                if (PtInRect(&g->geom.close_rc[i], pt)) {
                     nh = i;
                     nclose = i;
                     break;
                 }
-                if (PtInRect(&g_tabgeom.rc[i], pt)) {
+                if (PtInRect(&g->geom.rc[i], pt)) {
                     nh = i;
                     break;
                 }
             }
             if (nh < 0) {
-                if (PtInRect(&g_tabgeom.plus_rc, pt)) nplus = true;
-                if (g_tabgeom.has_overflow && PtInRect(&g_tabgeom.left_rc, pt)) nleft = true;
-                if (g_tabgeom.has_overflow && PtInRect(&g_tabgeom.right_rc, pt)) nright = true;
+                if (PtInRect(&g->geom.plus_rc, pt)) nplus = true;
+                if (g->geom.has_overflow && PtInRect(&g->geom.left_rc, pt)) nleft = true;
+                if (g->geom.has_overflow && PtInRect(&g->geom.right_rc, pt)) nright = true;
             }
-            if (nh != g_tab_hover || nclose != g_tab_hover_close || nplus != g_tab_hover_plus || nleft != g_tab_hover_left ||
-                nright != g_tab_hover_right) {
-                g_tab_hover = nh;
-                g_tab_hover_close = nclose;
-                g_tab_hover_plus = nplus;
-                g_tab_hover_left = nleft;
-                g_tab_hover_right = nright;
+            if (nh != g->tab_hover || nclose != g->tab_hover_close || nplus != g->tab_hover_plus ||
+                nleft != g->tab_hover_left || nright != g->tab_hover_right) {
+                g->tab_hover = nh;
+                g->tab_hover_close = nclose;
+                g->tab_hover_plus = nplus;
+                g->tab_hover_left = nleft;
+                g->tab_hover_right = nright;
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
         }
         case WM_MOUSELEAVE:
-            g_tab_tracking = false;
-            g_tab_hover = -1;
-            g_tab_hover_close = -1;
-            g_tab_hover_plus = g_tab_hover_left = g_tab_hover_right = false;
+            g->tab_tracking = false;
+            g->tab_hover = -1;
+            g->tab_hover_close = -1;
+            g->tab_hover_plus = g->tab_hover_left = g->tab_hover_right = false;
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         case WM_LBUTTONDOWN: {
             POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-            for (int i = 0; i < g_app.tab_count; i++) {
-                if (PtInRect(&g_tabgeom.close_rc[i], pt)) {
-                    App_CloseTabByIndex(i, true);
+            tabbar_calc(g, hwnd);
+            for (int i = 0; i < g->tab_count; i++) {
+                if (PtInRect(&g->geom.close_rc[i], pt)) {
+                    App_CloseTab(g->tabs[i], true);
                     return 0;
                 }
-                if (PtInRect(&g_tabgeom.rc[i], pt)) {
-                    App_SetActiveTab(i);
+                if (PtInRect(&g->geom.rc[i], pt)) {
+                    App_SetActiveTabInGroup(g, i);
+                    g_tab_drag_group = g;
+                    g_tab_drag_tab = g->tabs[i];
+                    g_tab_drag_pending = g_tab_drag_tab != NULL;
+                    g_tab_drag_active = false;
+                    GetCursorPos(&g_tab_drag_start);
+                    SetCapture(hwnd);
                     return 0;
                 }
             }
-            if (PtInRect(&g_tabgeom.plus_rc, pt)) {
-                App_NewEmptyTab();
+            if (PtInRect(&g->geom.plus_rc, pt)) {
+                App_NewEmptyTabInGroup(g);
                 return 0;
             }
-            if (g_tabgeom.has_overflow && PtInRect(&g_tabgeom.left_rc, pt)) {
-                g_tabgeom.scroll -= MulDiv(140, g_app.dpi, 96);
+            if (g->geom.has_overflow && PtInRect(&g->geom.left_rc, pt)) {
+                g->tab_scroll -= MulDiv(140, g_app.dpi, 96);
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
             }
-            if (g_tabgeom.has_overflow && PtInRect(&g_tabgeom.right_rc, pt)) {
-                g_tabgeom.scroll += MulDiv(140, g_app.dpi, 96);
+            if (g->geom.has_overflow && PtInRect(&g->geom.right_rc, pt)) {
+                g->tab_scroll += MulDiv(140, g_app.dpi, 96);
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
             }
             return 0;
         }
+        case WM_LBUTTONUP: {
+            Tab *tab = g_tab_drag_tab;
+            bool had = g_tab_drag_pending && tab != NULL;
+            bool active = g_tab_drag_active;
+            if (had) tabbar_reset_drag();
+            if (GetCapture() == hwnd) ReleaseCapture();
+            if (had && active) {
+                POINT sp;
+                GetCursorPos(&sp);
+                App_DropTabAt(tab, sp);
+            }
+            tabbar_invalidate_all();
+            return 0;
+        }
+        case WM_CAPTURECHANGED:
+            if (g_tab_drag_pending) {
+                tabbar_reset_drag();
+                tabbar_invalidate_all();
+            }
+            return 0;
         case WM_LBUTTONDBLCLK: {
             POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            tabbar_calc(g, hwnd);
             int hit = -1;
-            for (int i = 0; i < g_app.tab_count; i++) {
-                if (PtInRect(&g_tabgeom.close_rc[i], pt)) return 0;
-                if (PtInRect(&g_tabgeom.rc[i], pt)) {
+            for (int i = 0; i < g->tab_count; i++) {
+                if (PtInRect(&g->geom.close_rc[i], pt)) return 0;
+                if (PtInRect(&g->geom.rc[i], pt)) {
                     hit = i;
                     break;
                 }
             }
             if (hit >= 0) {
-                App_SetActiveTab(hit);
+                App_SetActiveTabInGroup(g, hit);
                 App_DuplicateActiveTab(true);
                 return 0;
             }
-            if (!PtInRect(&g_tabgeom.plus_rc, pt)) {
-                App_NewEmptyTab();
+            if (!PtInRect(&g->geom.plus_rc, pt)) {
+                App_NewEmptyTabInGroup(g);
             }
             return 0;
         }
         case WM_RBUTTONUP: {
             POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+            tabbar_calc(g, hwnd);
             int hit = -1;
-            for (int i = 0; i < g_app.tab_count; i++) {
-                if (PtInRect(&g_tabgeom.rc[i], pt)) {
+            for (int i = 0; i < g->tab_count; i++) {
+                if (PtInRect(&g->geom.rc[i], pt)) {
                     hit = i;
                     break;
                 }
             }
             if (hit < 0) return 0;
-            App_SetActiveTab(hit);
+            App_SetActiveTabInGroup(g, hit);
             Pane *p = App_ActivePane();
             bool can_dup = p && p->has_profile;
             bool can_chan = p && p->session && session_can_share(p->session);
@@ -1075,10 +1351,10 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(wp);
             if (delta > 0) {
-                g_tabgeom.scroll -= MulDiv(60, g_app.dpi, 96);
+                g->tab_scroll -= MulDiv(60, g_app.dpi, 96);
                 InvalidateRect(hwnd, NULL, FALSE);
             } else if (delta < 0) {
-                g_tabgeom.scroll += MulDiv(60, g_app.dpi, 96);
+                g->tab_scroll += MulDiv(60, g_app.dpi, 96);
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
@@ -2554,7 +2830,7 @@ void tabview_destroy(Tab *tab) {
 }
 
 static LRESULT CALLBACK splitter_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    SplitNode *node = (SplitNode *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    GroupNode *node = (GroupNode *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     switch (msg) {
         case WM_CREATE: {
             CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
@@ -2599,11 +2875,9 @@ static LRESULT CALLBACK splitter_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
         case WM_MOUSEMOVE:
             if (node && GetCapture() == hwnd) {
-                HWND parent = GetParent(hwnd);
-                Tab *tab = (Tab *)GetWindowLongPtrW(parent, GWLP_USERDATA);
                 POINT pt;
                 GetCursorPos(&pt);
-                ScreenToClient(parent, &pt);
+                ScreenToClient(g_app.main, &pt);
                 int w = node->rect.right - node->rect.left;
                 int h = node->rect.bottom - node->rect.top;
                 float ratio;
@@ -2612,7 +2886,7 @@ static LRESULT CALLBACK splitter_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 if (ratio < 0.08f) ratio = 0.08f;
                 if (ratio > 0.92f) ratio = 0.92f;
                 node->ratio = ratio;
-                if (tab) tabview_layout(tab);
+                App_Layout();
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
             }
@@ -2622,10 +2896,8 @@ static LRESULT CALLBACK splitter_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case WM_LBUTTONDBLCLK:
             if (node) {
-                HWND parent = GetParent(hwnd);
-                Tab *tab = (Tab *)GetWindowLongPtrW(parent, GWLP_USERDATA);
                 node->ratio = 0.5f;
-                if (tab) tabview_layout(tab);
+                App_Layout();
                 return 0;
             }
             break;
@@ -2633,6 +2905,18 @@ static LRESULT CALLBACK splitter_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             break;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+HWND group_tabbar_create(Group *g) {
+    return CreateWindowExW(0, TABBAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 100, 24, g_app.main,
+                           NULL, g_app.inst, g);
+}
+
+void group_tabbar_destroy(Group *g) {
+    if (g && g->tabbar) {
+        DestroyWindow(g->tabbar);
+        g->tabbar = NULL;
+    }
 }
 
 static bool register_one(const wchar_t *name, WNDPROC proc, UINT style, LPCWSTR cursor_id, HBRUSH brush) {
@@ -2660,6 +2944,7 @@ bool chrome_register_classes(HINSTANCE inst) {
     ok &= register_one(QUICKBAR_CLASS, quickbar_proc, CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS, IDC_ARROW, NULL);
     ok &= register_one(TABVIEW_CLASS, tabview_proc, CS_HREDRAW | CS_VREDRAW, IDC_ARROW, NULL);
     ok &= register_one(SPLITTER_CLASS, splitter_proc, CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS, IDC_ARROW, NULL);
+    ok &= register_one(DRAGPREVIEW_CLASS, dragpreview_proc, CS_HREDRAW | CS_VREDRAW, IDC_ARROW, NULL);
     return ok;
 }
 
@@ -2668,8 +2953,6 @@ void chrome_create(App *app) {
                                    NULL, app->inst, NULL);
     app->linkbar = CreateWindowExW(0, LINKBAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 100, 28, app->main,
                                    NULL, app->inst, NULL);
-    app->tabbar = CreateWindowExW(0, TABBAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 100, 28, app->main,
-                                  NULL, app->inst, NULL);
     app->panel = CreateWindowExW(0, PANEL_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 214, 200, app->main,
                                  NULL, app->inst, NULL);
     app->status = CreateWindowExW(0, STATUS_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 100, 24, app->main,
@@ -2679,24 +2962,96 @@ void chrome_create(App *app) {
 }
 
 void chrome_refresh(App *app) {
-    if (app->toolbar) InvalidateRect(app->toolbar, NULL, FALSE);
-    if (app->linkbar) InvalidateRect(app->linkbar, NULL, FALSE);
-    if (app->tabbar) InvalidateRect(app->tabbar, NULL, FALSE);
-    if (app->panel) InvalidateRect(app->panel, NULL, FALSE);
-    if (app->status) InvalidateRect(app->status, NULL, FALSE);
-    if (app->quickbar) InvalidateRect(app->quickbar, NULL, FALSE);
-    if (app->main) DrawMenuBar(app->main);
+    (void)app;
+    if (g_app.toolbar) InvalidateRect(g_app.toolbar, NULL, FALSE);
+    if (g_app.linkbar) InvalidateRect(g_app.linkbar, NULL, FALSE);
+    for (int i = 0; i < g_app.group_count; i++) {
+        Group *g = g_app.groups[i];
+        if (g && g->tabbar) InvalidateRect(g->tabbar, NULL, FALSE);
+    }
+    if (g_app.panel) InvalidateRect(g_app.panel, NULL, FALSE);
+    if (g_app.status) InvalidateRect(g_app.status, NULL, FALSE);
+    if (g_app.quickbar) InvalidateRect(g_app.quickbar, NULL, FALSE);
+    if (g_app.main) DrawMenuBar(g_app.main);
 }
 
 void chrome_apply_fonts(App *app) {
     (void)app;
     /* Fonts are owned by app.c; repaint everything after a DPI change. */
-    if (app->toolbar) InvalidateRect(app->toolbar, NULL, FALSE);
-    if (app->linkbar) InvalidateRect(app->linkbar, NULL, FALSE);
-    if (app->tabbar) InvalidateRect(app->tabbar, NULL, FALSE);
-    if (app->panel) InvalidateRect(app->panel, NULL, FALSE);
-    if (app->status) InvalidateRect(app->status, NULL, FALSE);
-    if (app->quickbar) InvalidateRect(app->quickbar, NULL, FALSE);
+    if (g_app.toolbar) InvalidateRect(g_app.toolbar, NULL, FALSE);
+    if (g_app.linkbar) InvalidateRect(g_app.linkbar, NULL, FALSE);
+    for (int i = 0; i < g_app.group_count; i++) {
+        Group *g = g_app.groups[i];
+        if (g && g->tabbar) InvalidateRect(g->tabbar, NULL, FALSE);
+    }
+    if (g_app.panel) InvalidateRect(g_app.panel, NULL, FALSE);
+    if (g_app.status) InvalidateRect(g_app.status, NULL, FALSE);
+    if (g_app.quickbar) InvalidateRect(g_app.quickbar, NULL, FALSE);
+}
+
+static void group_layout(GroupNode *n, int x, int y, int w, int h) {
+    if (!n) return;
+    n->rect.left = x;
+    n->rect.top = y;
+    n->rect.right = x + w;
+    n->rect.bottom = y + h;
+    if (n->leaf) {
+        Group *g = n->group;
+        if (!g) return;
+        g->rect = n->rect;
+        int tb = chrome_tabbar_height();
+        if (g->tabbar) {
+            if (tb) {
+                MoveWindow(g->tabbar, x, y, w, tb, TRUE);
+                ShowWindow(g->tabbar, SW_SHOW);
+            } else {
+                ShowWindow(g->tabbar, SW_HIDE);
+            }
+        }
+        int vy = y + tb;
+        int vh2 = h - tb;
+        if (vh2 < 1) vh2 = 1;
+        for (int ti = 0; ti < g->tab_count; ti++) {
+            Tab *t = g->tabs[ti];
+            if (!t || !t->view) continue;
+            MoveWindow(t->view, x, vy, w, vh2, TRUE);
+            tabview_layout(t);
+            ShowWindow(t->view, ti == g->active_tab ? SW_SHOW : SW_HIDE);
+        }
+        return;
+    }
+    int gap = MulDiv(6, g_app.dpi, 96);
+    if (w <= 0 || h <= 0) {
+        if (n->splitter) ShowWindow(n->splitter, SW_HIDE);
+        return;
+    }
+    if (n->dir == 0) {
+        int avail = w - gap;
+        if (avail < 2) avail = 2;
+        int wa = (int)(avail * n->ratio);
+        if (wa < 1) wa = 1;
+        int wb = avail - wa;
+        if (wb < 1) wb = 1;
+        group_layout(n->a, x, y, wa, h);
+        if (n->splitter) {
+            MoveWindow(n->splitter, x + wa, y, gap, h, TRUE);
+            ShowWindow(n->splitter, SW_SHOW);
+        }
+        group_layout(n->b, x + wa + gap, y, wb, h);
+    } else {
+        int avail = h - gap;
+        if (avail < 2) avail = 2;
+        int ha = (int)(avail * n->ratio);
+        if (ha < 1) ha = 1;
+        int hb = avail - ha;
+        if (hb < 1) hb = 1;
+        group_layout(n->a, x, y, w, ha);
+        if (n->splitter) {
+            MoveWindow(n->splitter, x, y + ha, w, gap, TRUE);
+            ShowWindow(n->splitter, SW_SHOW);
+        }
+        group_layout(n->b, x, y + ha + gap, w, hb);
+    }
 }
 
 void chrome_layout(App *app) {
@@ -2720,14 +3075,6 @@ void chrome_layout(App *app) {
         y += lh;
     } else {
         ShowWindow(app->linkbar, SW_HIDE);
-    }
-    int tb = chrome_tabbar_height();
-    if (tb) {
-        MoveWindow(app->tabbar, 0, y, w, tb, TRUE);
-        ShowWindow(app->tabbar, SW_SHOW);
-        y += tb;
-    } else {
-        ShowWindow(app->tabbar, SW_HIDE);
     }
     int sh = chrome_status_height();
     int qh = chrome_quickbar_height();
@@ -2754,13 +3101,7 @@ void chrome_layout(App *app) {
     int vx = pw, vy = y, vw = w - pw, vh = bottom - y;
     if (vw < 10) vw = 10;
     if (vh < 10) vh = 10;
-    for (int i = 0; i < app->tab_count; i++) {
-        Tab *tab = app->tabs[i];
-        if (!tab || !tab->view) continue;
-        MoveWindow(tab->view, vx, vy, vw, vh, TRUE);
-        tabview_layout(tab);
-        ShowWindow(tab->view, i == app->active_tab ? SW_SHOW : SW_HIDE);
-    }
+    group_layout(app->group_root, vx, vy, vw, vh);
 }
 
 void chrome_update_menu_checks(App *app) {
