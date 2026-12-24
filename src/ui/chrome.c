@@ -1933,7 +1933,39 @@ static LRESULT CALLBACK status_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 else if (st == SS_HOSTKEY || st == SS_AUTHENTICATING || st == SS_OPENING) dot = RGB(60, 130, 210);
                 else if (st == SS_CONNECTED) dot = RGB(40, 170, 80);
                 else if (st == SS_FAILED) dot = RGB(210, 60, 50);
-                if (p->profile.protocol == PLEX_PROTO_TELNET) {
+                if (p->profile.protocol == PLEX_PROTO_SERIAL) {
+                    wchar_t wport[128];
+                    utf8_to_wide_buf(p->profile.serial_port[0] ? p->profile.serial_port : "COM1", wport, 128);
+                    static const wchar_t parity_ch[5] = {L'N', L'O', L'E', L'M', L'S'};
+                    int pai = (p->profile.serial_parity >= 0 && p->profile.serial_parity <= 4)
+                                  ? p->profile.serial_parity
+                                  : 0;
+                    int bits = (p->profile.serial_data_bits >= 5 && p->profile.serial_data_bits <= 8)
+                                   ? p->profile.serial_data_bits
+                                   : 8;
+                    const wchar_t *stops = p->profile.serial_stop_bits == 1   ? L"1.5"
+                                           : p->profile.serial_stop_bits == 2 ? L"2"
+                                                                              : L"1";
+                    wchar_t cfg[48];
+                    _snwprintf(cfg, 48, L"%d %d%ls%ls", p->profile.serial_baud > 0 ? p->profile.serial_baud : 9600,
+                               bits, &parity_ch[pai], stops);
+                    cfg[47] = 0;
+                    if (st == SS_FAILED) {
+                        wchar_t *wm = utf8_to_wide(p->state_text[0] ? p->state_text : "连接失败");
+                        wchar_t brief[160];
+                        _snwprintf(brief, 160, L"%ls", wm);
+                        free(wm);
+                        for (wchar_t *q = brief; *q; q++) {
+                            if (*q == L'\n' || *q == L'\r') {
+                                *q = 0;
+                                break;
+                            }
+                        }
+                        _snwprintf(text, 512, L"SERIAL %ls  %ls  %ls", wport, cfg, brief);
+                    } else {
+                        _snwprintf(text, 512, L"SERIAL %ls  %ls  %ls", wport, cfg, state_label(st));
+                    }
+                } else if (p->profile.protocol == PLEX_PROTO_TELNET) {
                     if (st == SS_FAILED) {
                         wchar_t *wm = utf8_to_wide(p->state_text[0] ? p->state_text : "连接失败");
                         wchar_t brief[160];

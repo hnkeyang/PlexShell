@@ -1,12 +1,13 @@
 # PlexShell
 
-纯 C 实现的仿 **Xshell 5** 风格 Windows SSH / Telnet 终端（第一阶段：会话管理、多标签、分屏、复制粘贴、日志记录）。
+纯 C 实现的仿 **Xshell 5** 风格 Windows SSH / Telnet / 串口终端（第一阶段：会话管理、多标签、分屏、复制粘贴、日志记录）。
 
 - 语言：C17（MSYS2 UCRT64 / MinGW-w64）
 - 界面：Win32 原生窗口 + 局部自绘（工具栏、标签栏、会话管理器、状态栏、分隔条），经典浅色桌面风格
 - 终端：libvterm 0.3.3 内核 + Direct2D/DirectWrite 渲染（自研滚动缓冲、选区、IME、日志）
 - SSH：libssh2 1.11.1 + OpenSSL 4（非阻塞收发、密码/公钥/键盘交互认证、主机密钥校验）
 - Telnet：内置 Telnet 选项协商（NAWS 终端尺寸、TTYPE 终端类型 `xterm-256color`、ECHO/SGA/BINARY），无额外第三方依赖
+- 串口：Win32 原生串口（`COMx`，也支持 `\\.\pipe\...` 命名管道），可配置波特率、数据位、停止位、校验与流控
 
 完整设计说明见 [`docs/design.md`](docs/design.md)。
 
@@ -14,9 +15,10 @@
 
 - **连接管理**
   - 会话：工具栏 **会话** 按钮（或 `查看 → 会话 (Alt+O)`）弹出独立的“会话”窗口，按当前目录层级显示（只列出当前目录的直接子文件夹与其中的会话，文件夹行以 `..` 开头可回到上一级），支持双击进入文件夹 / 连接会话、把会话行拖到文件夹行或 `..` 上移动会话、右键菜单（连接/编辑/复制/移动到文件夹/删除），底部“启动时显示此对话框”复选框持久化到 `settings.ini` 的 `[General] ShowSessionsDialog=1`；窗口顶部工具栏从左到右为：“新建”（自绘文档加号图标）、“剪切”、“复制”、“粘贴”、“删除”、“属性”（自绘窗口加齿轮图标 + “属性”文字）、“打开会话文件夹”、“回到上一级目录”、“刷新目录”；均为自绘抗锯齿图标（不使用系统记事本图标）。剪切/复制把选中会话放入窗口内剪贴板，粘贴到当前目录（剪切为移动会话，复制为创建“名称 - 副本”新会话），删除带确认对话框，属性修改选中会话；未选中会话时剪切/复制/删除/属性禁用，剪贴板为空时粘贴禁用；不再在窗口左侧停靠显示面板。工具栏“会话”按钮右侧的小三角按钮可弹出目录树菜单（文件夹默认不展开，鼠标悬停展开子菜单；根目录会话直接列出，顶部另有“打开...”与“本地Shell”）
-  - 会话属性对话框采用 Xshell 5 风格的紧凑左右双栏布局：左侧类别树（连接 / 用户身份验证 / 终端 / 外观 / 日志记录），右侧为对应分组设置页；“连接”页包含“常规”分组（名称、协议（SSH / Telnet，默认 SSH）、主机、端口号带微调按钮、说明），不在对话框中填写文件夹（新建会话默认放入根目录，从文件夹右键“新建会话...”进入时放入该文件夹）；新建会话时“记住密码”默认勾选；新建时标题为“新建会话属性”并自动填入唯一默认名称
+  - 会话属性对话框采用 Xshell 5 风格的紧凑左右双栏布局：左侧类别树（连接 / 用户身份验证 / 串口 / 终端 / 外观 / 日志记录），右侧为对应分组设置页；“连接”页包含“常规”分组（名称、协议（SSH / Telnet / 串口 (Serial)，默认 SSH）、主机、端口号带微调按钮、说明），不在对话框中填写文件夹（新建会话默认放入根目录，从文件夹右键“新建会话...”进入时放入该文件夹）；新建会话时“记住密码”默认勾选；新建时标题为“新建会话属性”并自动填入唯一默认名称
   - 按 `Alt+P`（或 `文件 → 会话属性`、右键链接栏中的会话）打开当前会话属性；`外观` 页的配色方案、字体、字号与光标形状修改会立即应用到已打开的同一会话窗格，点击“确定”保存，取消则恢复原外观
   - Telnet 会话：在“连接”页把协议选为 `Telnet`（默认端口 `23`），无需用户名与认证配置，连接后状态栏显示 `TELNET host:port`
+  - 串口会话：在“连接”页把协议选为 `串口 (Serial)`，无需主机、端口与用户名；在左侧“串口”页选择或直接输入端口（`COM1`–`COM32`，或 `\\.\pipe\...` 命名管道路径），并设置波特率（默认 9600）、数据位（默认 8）、停止位（默认 1）、校验（默认无）与流控（默认无）；连接后状态栏显示 `SERIAL COM3 115200 8N1 状态`。`.xsh` 中的 `Protocol=SERIAL` 与 `[CONNECTION:SERIAL]` 字段（`BaudRate`/`DataBits`/`StopBits`/`Parity`/`FlowCtrl`/`ComPort`）与 Xshell 兼容
   - 快速连接：主机、端口、用户名、密码/键盘交互认证，可同时保存为会话
   - 三种认证方式：密码、公钥（`libssh2_userauth_publickey_frommemory`，支持 `.pub` 与口令）、键盘交互
   - 主机密钥校验：`known_hosts`（`SHA256:<base64>` 指纹），未知主机弹窗确认，密钥不匹配直接拒绝
@@ -32,7 +34,7 @@
 - **分屏**：左右/上下分屏（二叉树嵌套，最多 16 个窗格），拖动分隔条调整比例、双击居中，关闭窗格
 - **复制粘贴**：鼠标选区（单击清除、拖动、双击选词、三击选行、边缘自动滚动）、`Ctrl+Insert` / `Ctrl+Shift+C` 复制、`Shift+Insert` / `Ctrl+V` 粘贴、`Ctrl+C` 发送中断、`Ctrl+Shift+A` 全选、多行粘贴确认、bracketed paste、右键菜单
 - **日志记录**：TXT 与 HTML（带 SGR 颜色、时间戳）两种格式；点击工具栏/菜单 **日志** 按钮弹出保存对话框（默认路径为程序目录下的 `logs`，默认文件名按会话中配置的模板展开，如 `%n_%Y-%m-%d_%t.log`），可直接确定或改选目录/文件名；会话属性中可设置自动记录、文件模板、覆盖、时间戳、终端代码与启动时选择路径；日志按钮在记录中会高亮为绿色并带红色记录点
-- **ZMODEM 文件传输（rz / sz）**：SSH/Telnet 会话自动识别远端 `sz <文件>`（下载到本地）与 `rz`（从本地上传）发起的 ZMODEM 传输；下载时弹出目录选择框（默认目录可在 **工具 → 选项 → 常规** 设置，默认为 `文档\PlexShell\Downloads`），上传时弹出文件多选对话框；传输期间不污染终端与日志，状态栏第四段实时显示文件名、百分比与进度，完成后显示“ZMODEM 接收完成：N 个文件 / ZMODEM 上传完成：N 个文件”（绿色），取消/失败显示橙色提示；按 `Ctrl+C` 或在选择对话框点击取消会发送 ZMODEM 取消序列并中止传输，传输期间普通键盘输入被抑制
+- **ZMODEM 文件传输（rz / sz）**：SSH/Telnet/串口会话自动识别远端 `sz <文件>`（下载到本地）与 `rz`（从本地上传）发起的 ZMODEM 传输；下载时弹出目录选择框（默认目录可在 **工具 → 选项 → 常规** 设置，默认为 `文档\PlexShell\Downloads`），上传时弹出文件多选对话框；传输期间不污染终端与日志，状态栏第四段实时显示文件名、百分比与进度，完成后显示“ZMODEM 接收完成：N 个文件 / ZMODEM 上传完成：N 个文件”（绿色），取消/失败显示橙色提示；按 `Ctrl+C` 或在选择对话框点击取消会发送 ZMODEM 取消序列并中止传输，传输期间普通键盘输入被抑制
 - **终端体验**：256 色与真彩色、CJK 宽字符、回滚缓冲（默认 2000 行，滚轮/滚动条拖动翻阅，备用屏下滚轮转发为上下方向键）、备用屏、软换行复制、光标、选区高亮、滚动条
 - **输入与交互**：中文 IME 内联组合预览与候选窗跟随、鼠标上报（SGR 1006 等，按住 `Shift` 可强制本地选择）、字号缩放（`Ctrl+加号/减号/0`、`Ctrl+滚轮`）；工具栏按钮悬停时显示功能名称与快捷键提示
 - **DPI**：Per-Monitor V2，多显示器缩放变化时自动重建字体与重排
@@ -215,11 +217,11 @@ cmake --build build
 `.xsh` 文件说明：
 
 - 编码：读取时自动识别 UTF-8（带 BOM 或合法 UTF-8 高位字节）与系统 ANSI（中文 Windows 为 CP936）；保存时沿用原文件编码，纯 ASCII/可表示字符优先写 ANSI，否则回退 UTF-8。
-- 受管字段沿用 Xshell 键名：`[CONNECTION]` 的 `Host` / `Port` / `Protocol` / `Description`，`[CONNECTION:AUTHENTICATION]` 的 `UserName` / `Method`（0=密码、1=公钥、2=键盘交互）/ `Password` / `Passphrase`，`[TERMINAL]` 的 `Cols` / `Rows`，`[TERMINAL:WINDOW]` 的 `FontFace` / `FontSize`，`[LOGGING]` 的 `AutoStart` / `FilePath` / `Overwrite` / `Timestamp`。
+- 受管字段沿用 Xshell 键名：`[CONNECTION]` 的 `Host` / `Port` / `Protocol` / `Description`，`[CONNECTION:AUTHENTICATION]` 的 `UserName` / `Method`（0=密码、1=公钥、2=键盘交互）/ `Password` / `Passphrase`，`[CONNECTION:SERIAL]` 的 `ComPort`（数字表示 COM 编号，非数字如 `\\.\pipe\...` 原样保存）/ `BaudRate`（Xshell 索引：0..14 对应 110/300/600/1200/2400/4800/9600/14400/19200/38400/56000/57600/115200/128000/256000，其它值按实际波特率）/ `DataBits`（0..3 对应 5..8）/ `StopBits`（0=1、1=1.5、2=2）/ `Parity`（0=None、1=Odd、2=Even、3=Mark、4=Space）/ `FlowCtrl`（0=None、1=RTS/CTS、2=XON/XOFF），`[TERMINAL]` 的 `Cols` / `Rows`，`[TERMINAL:WINDOW]` 的 `FontFace` / `FontSize`，`[LOGGING]` 的 `AutoStart` / `FilePath` / `Overwrite` / `Timestamp`。
 - `[SessionInfo]` 写入 PlexShell 自己的 `Version=0.1.0` 与 `Description=PlexShell session file`（不再保留 `Version=5.2` / `Xshell session file`）。
 - `Password` / `Passphrase` 使用与 Xshell 5.1/5.2 兼容的加密（RC4 密钥 = `SHA256(当前 Windows 用户 SID)`，密文 = RC4(明文) ‖ SHA256(明文)，Base64 编码）；读取时兼容 Xshell 5.3–7.0（`SHA256(用户名+SID)`）、5.1/5.2（`SHA256(SID)`）、7.1 反转变体以及更早的固定密钥版本。
 - `[PlexShell]` 节只保存 Xshell 没有对应项的少量字段：`Id`（GUID，供 `-profile`、启动会话、恢复会话等引用；从纯 Xshell 文件加载且缺失时自动生成并回写）、`KeyPath`、`ColorScheme`、`CursorStyle`、`LogFormat=html`、`LogDir`、`LogRaw`、`LogPromptPath`。
-- 读取纯 Xshell 文件时保留所有未知节/键/注释与行顺序；写回时只更新受管字段与 `[SessionInfo]`，并尽量少写 `[PlexShell]` 字段。`Protocol` 非 `SSH` / `TELNET`（如 `SERIAL`）的 `.xsh` 会被跳过，不显示也不修改。
+- 读取纯 Xshell 文件时保留所有未知节/键/注释与行顺序；写回时只更新受管字段与 `[SessionInfo]`，并尽量少写 `[PlexShell]` 字段。支持 `Protocol` 为 `SSH` / `TELNET` / `SERIAL` 的 `.xsh`，其它协议（如 `RLOGIN`）的 `.xsh` 会被跳过，不显示也不修改。
 
 `settings.ini` 说明（值中的 `\` 写成 `\\`、换行写成 `\n`、回车写成 `\r`；布尔值为 `1`/`0`；`ColorScheme` / `FontFamily` / `CursorStyle` 作为新会话初始外观，`FontSize` 供无会话的本地 Shell 使用，新建会话字号固定默认 9；`SessionDir` 为空表示默认数据目录；`ScrollbackLines`、`ConfirmMultilinePaste` 等字段含义与原 JSON 配置一致）：
 

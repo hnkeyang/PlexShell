@@ -11,6 +11,7 @@
 #define PLEX_AUTH_KBDINT 2
 #define PLEX_PROTO_SSH 0
 #define PLEX_PROTO_TELNET 1
+#define PLEX_PROTO_SERIAL 2
 #define PLEX_LOG_TXT 0
 #define PLEX_LOG_HTML 1
 #define PLEX_LOG_DEFAULT_TEMPLATE "%n_%Y-%m-%d_%t.log"
@@ -22,7 +23,16 @@ typedef struct {
     char description[256];
     char host[256];
     int port;
-    int protocol; /* PLEX_PROTO_SSH / PLEX_PROTO_TELNET */
+    int protocol; /* PLEX_PROTO_SSH / PLEX_PROTO_TELNET / PLEX_PROTO_SERIAL */
+    /* Serial port settings (PLEX_PROTO_SERIAL). serial_stop_bits is an index:
+       0 = 1, 1 = 1.5, 2 = 2. serial_parity: 0 None, 1 Odd, 2 Even, 3 Mark,
+       4 Space. serial_flow: 0 None, 1 RTS/CTS, 2 XON/XOFF. */
+    char serial_port[128]; /* "COM3" or a device path such as \\.\pipe\name */
+    int serial_baud;
+    int serial_data_bits; /* 5..8 */
+    int serial_stop_bits;
+    int serial_parity;
+    int serial_flow;
     char username[128];
     int auth_method;
     bool remember_password;

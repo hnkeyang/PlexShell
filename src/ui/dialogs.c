@@ -139,12 +139,13 @@ static void fill_scheme_combo(HWND combo, const char *scheme_id) {
 
 /* ---------------- session properties dialog ---------------- */
 
-#define SESSION_PAGE_COUNT 5
+#define SESSION_PAGE_COUNT 6
 #define SESSION_PAGE_CONN  0
 #define SESSION_PAGE_AUTH  1
 #define SESSION_PAGE_TERM  2
 #define SESSION_PAGE_APPEAR 3
 #define SESSION_PAGE_LOG   4
+#define SESSION_PAGE_SERIAL 5
 
 #define SESSION_RIGHT_X 120
 #define SESSION_RIGHT_Y 8
@@ -226,6 +227,28 @@ static void session_update_auth_controls(HWND dlg, int method) {
     EnableWindow(session_ctl(dlg, IDC_REMEMBER_PASS), key);
 }
 
+static void session_update_proto_controls(HWND dlg) {
+    int sel = (int)SendMessageW(session_ctl(dlg, IDC_PROTO), CB_GETCURSEL, 0, 0);
+    BOOL ser = sel == 2;
+    EnableWindow(session_ctl(dlg, IDC_HOST), !ser);
+    EnableWindow(session_ctl(dlg, IDC_PORT), !ser);
+    EnableWindow(session_ctl(dlg, IDC_PORT_SPIN), !ser);
+    EnableWindow(session_ctl(dlg, IDC_USER), !ser);
+    EnableWindow(session_ctl(dlg, IDC_AUTH), !ser);
+    if (ser) {
+        EnableWindow(session_ctl(dlg, IDC_PASSWORD), FALSE);
+        EnableWindow(session_ctl(dlg, IDC_REMEMBER), FALSE);
+        EnableWindow(session_ctl(dlg, IDC_KEYFILE), FALSE);
+        EnableWindow(session_ctl(dlg, IDC_BROWSE_KEY), FALSE);
+        EnableWindow(session_ctl(dlg, IDC_PASSPHRASE), FALSE);
+        EnableWindow(session_ctl(dlg, IDC_REMEMBER_PASS), FALSE);
+    } else {
+        int am = (int)SendMessageW(session_ctl(dlg, IDC_AUTH), CB_GETCURSEL, 0, 0);
+        if (am < 0 || am > 2) am = 0;
+        session_update_auth_controls(dlg, am);
+    }
+}
+
 static void session_read_appearance(HWND dlg, Profile *np) {
     int scount = 0;
     const PlexTheme *presets = plex_theme_presets(&scount);
@@ -300,7 +323,7 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                         SESSION_RIGHT_X + SESSION_RIGHT_W, SESSION_RIGHT_Y + SESSION_RIGHT_H };
             MapDialogRect(dlg, &pr);
             static const int page_res[SESSION_PAGE_COUNT] = {
-                IDD_PAGE_CONN, IDD_PAGE_AUTH, IDD_PAGE_TERM, IDD_PAGE_APPEAR, IDD_PAGE_LOG
+                IDD_PAGE_CONN, IDD_PAGE_AUTH, IDD_PAGE_TERM, IDD_PAGE_APPEAR, IDD_PAGE_LOG, IDD_PAGE_SERIAL
             };
             for (int i = 0; i < SESSION_PAGE_COUNT; i++) {
                 d->pages[i] = CreateDialogParamW(g_app.inst, MAKEINTRESOURCEW(page_res[i]),
@@ -335,7 +358,71 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             HWND proto = session_ctl(dlg, IDC_PROTO);
             SendMessageW(proto, CB_ADDSTRING, 0, (LPARAM)L"SSH");
             SendMessageW(proto, CB_ADDSTRING, 0, (LPARAM)L"Telnet");
-            SendMessageW(proto, CB_SETCURSEL, (WPARAM)(d->p.protocol == PLEX_PROTO_TELNET ? 1 : 0), 0);
+            SendMessageW(proto, CB_ADDSTRING, 0, (LPARAM)L"串口 (Serial)");
+            int psel = d->p.protocol == PLEX_PROTO_TELNET ? 1 : (d->p.protocol == PLEX_PROTO_SERIAL ? 2 : 0);
+            SendMessageW(proto, CB_SETCURSEL, (WPARAM)psel, 0);
+
+            {
+                HWND cbPort = session_ctl(dlg, IDC_SERIAL_PORT);
+                for (int i = 1; i <= 32; i++) {
+                    wchar_t pbuf[16];
+                    _snwprintf(pbuf, 16, L"COM%d", i);
+                    pbuf[15] = 0;
+                    SendMessageW(cbPort, CB_ADDSTRING, 0, (LPARAM)pbuf);
+                }
+                wchar_t wport[128];
+                utf8_to_wide_buf(d->p.serial_port[0] ? d->p.serial_port : "COM1", wport, 128);
+                SetWindowTextW(cbPort, wport);
+
+                HWND cbBaud = session_ctl(dlg, IDC_SERIAL_BAUD);
+                static const int bauds[] = {110, 300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 38400, 56000,
+                                            57600, 115200, 128000, 256000};
+                for (int i = 0; i < (int)(sizeof bauds / sizeof bauds[0]); i++) {
+                    wchar_t bbuf[16];
+                    _snwprintf(bbuf, 16, L"%d", bauds[i]);
+                    bbuf[15] = 0;
+                    SendMessageW(cbBaud, CB_ADDSTRING, 0, (LPARAM)bbuf);
+                }
+                {
+                    wchar_t bbuf[16];
+                    _snwprintf(bbuf, 16, L"%d", d->p.serial_baud > 0 ? d->p.serial_baud : 9600);
+                    bbuf[15] = 0;
+                    SetWindowTextW(cbBaud, bbuf);
+                }
+
+                HWND cbData = session_ctl(dlg, IDC_SERIAL_DATA);
+                for (int i = 5; i <= 8; i++) {
+                    wchar_t dbuf[8];
+                    _snwprintf(dbuf, 8, L"%d", i);
+                    dbuf[7] = 0;
+                    SendMessageW(cbData, CB_ADDSTRING, 0, (LPARAM)dbuf);
+                }
+                int di = (d->p.serial_data_bits >= 5 && d->p.serial_data_bits <= 8) ? d->p.serial_data_bits - 5 : 3;
+                SendMessageW(cbData, CB_SETCURSEL, (WPARAM)di, 0);
+
+                HWND cbStop = session_ctl(dlg, IDC_SERIAL_STOP);
+                SendMessageW(cbStop, CB_ADDSTRING, 0, (LPARAM)L"1");
+                SendMessageW(cbStop, CB_ADDSTRING, 0, (LPARAM)L"1.5");
+                SendMessageW(cbStop, CB_ADDSTRING, 0, (LPARAM)L"2");
+                int si = (d->p.serial_stop_bits >= 0 && d->p.serial_stop_bits <= 2) ? d->p.serial_stop_bits : 0;
+                SendMessageW(cbStop, CB_SETCURSEL, (WPARAM)si, 0);
+
+                HWND cbParity = session_ctl(dlg, IDC_SERIAL_PARITY);
+                SendMessageW(cbParity, CB_ADDSTRING, 0, (LPARAM)L"无 (None)");
+                SendMessageW(cbParity, CB_ADDSTRING, 0, (LPARAM)L"奇校验 (Odd)");
+                SendMessageW(cbParity, CB_ADDSTRING, 0, (LPARAM)L"偶校验 (Even)");
+                SendMessageW(cbParity, CB_ADDSTRING, 0, (LPARAM)L"标记 (Mark)");
+                SendMessageW(cbParity, CB_ADDSTRING, 0, (LPARAM)L"空格 (Space)");
+                int pai = (d->p.serial_parity >= 0 && d->p.serial_parity <= 4) ? d->p.serial_parity : 0;
+                SendMessageW(cbParity, CB_SETCURSEL, (WPARAM)pai, 0);
+
+                HWND cbFlow = session_ctl(dlg, IDC_SERIAL_FLOW);
+                SendMessageW(cbFlow, CB_ADDSTRING, 0, (LPARAM)L"无 (None)");
+                SendMessageW(cbFlow, CB_ADDSTRING, 0, (LPARAM)L"RTS/CTS");
+                SendMessageW(cbFlow, CB_ADDSTRING, 0, (LPARAM)L"XON/XOFF");
+                int fi = (d->p.serial_flow >= 0 && d->p.serial_flow <= 2) ? d->p.serial_flow : 0;
+                SendMessageW(cbFlow, CB_SETCURSEL, (WPARAM)fi, 0);
+            }
 
             session_set_text(dlg, IDC_USER, d->p.username);
             HWND auth = session_ctl(dlg, IDC_AUTH);
@@ -362,6 +449,7 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             EnableWindow(session_ctl(dlg, IDC_LOG_PROMPT), d->p.log_auto ? TRUE : FALSE);
 
             session_update_auth_controls(dlg, am);
+            session_update_proto_controls(dlg);
 
             fill_scheme_combo(session_ctl(dlg, IDC_SESS_SCHEME),
                               d->p.color_scheme[0] ? d->p.color_scheme : "classic");
@@ -372,6 +460,7 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             HWND tree = GetDlgItem(dlg, IDC_CAT_TREE);
             HTREEITEM hConn = session_tree_add(tree, NULL, L"连接", SESSION_PAGE_CONN);
             session_tree_add(tree, hConn, L"用户身份验证", SESSION_PAGE_AUTH);
+            session_tree_add(tree, hConn, L"串口", SESSION_PAGE_SERIAL);
             session_tree_add(tree, NULL, L"终端", SESSION_PAGE_TERM);
             session_tree_add(tree, NULL, L"外观", SESSION_PAGE_APPEAR);
             session_tree_add(tree, NULL, L"日志记录", SESSION_PAGE_LOG);
@@ -402,6 +491,10 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             if (id == IDC_AUTH && code == CBN_SELCHANGE) {
                 int sel = (int)SendMessageW(session_ctl(dlg, IDC_AUTH), CB_GETCURSEL, 0, 0);
                 session_update_auth_controls(dlg, sel);
+                return TRUE;
+            }
+            if (id == IDC_PROTO && code == CBN_SELCHANGE) {
+                session_update_proto_controls(dlg);
                 return TRUE;
             }
             if (id == IDC_BROWSE_KEY && code == BN_CLICKED) {
@@ -453,7 +546,26 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 unsigned port = GetDlgItemInt(d->pages[SESSION_PAGE_CONN], IDC_PORT, &ok, FALSE);
                 np.port = ok ? (int)port : 0;
                 int pi = (int)SendMessageW(session_ctl(dlg, IDC_PROTO), CB_GETCURSEL, 0, 0);
-                np.protocol = (pi == 1) ? PLEX_PROTO_TELNET : PLEX_PROTO_SSH;
+                np.protocol = (pi == 1) ? PLEX_PROTO_TELNET : (pi == 2 ? PLEX_PROTO_SERIAL : PLEX_PROTO_SSH);
+                if (np.protocol == PLEX_PROTO_SERIAL) {
+                    session_get_text(dlg, IDC_SERIAL_PORT, np.serial_port, sizeof np.serial_port);
+                    trim_inplace(np.serial_port);
+                    char btxt[32] = "";
+                    session_get_text(dlg, IDC_SERIAL_BAUD, btxt, sizeof btxt);
+                    trim_inplace(btxt);
+                    int bv = atoi(btxt);
+                    if (bv < 50) bv = 9600;
+                    if (bv > 4000000) bv = 115200;
+                    np.serial_baud = bv;
+                    int di = (int)SendMessageW(session_ctl(dlg, IDC_SERIAL_DATA), CB_GETCURSEL, 0, 0);
+                    np.serial_data_bits = (di >= 0 && di <= 3) ? 5 + di : 8;
+                    int si = (int)SendMessageW(session_ctl(dlg, IDC_SERIAL_STOP), CB_GETCURSEL, 0, 0);
+                    np.serial_stop_bits = (si >= 0 && si <= 2) ? si : 0;
+                    int pai = (int)SendMessageW(session_ctl(dlg, IDC_SERIAL_PARITY), CB_GETCURSEL, 0, 0);
+                    np.serial_parity = (pai >= 0 && pai <= 4) ? pai : 0;
+                    int fi = (int)SendMessageW(session_ctl(dlg, IDC_SERIAL_FLOW), CB_GETCURSEL, 0, 0);
+                    np.serial_flow = (fi >= 0 && fi <= 2) ? fi : 0;
+                }
                 BOOL okc = FALSE, okr = FALSE;
                 unsigned cols = GetDlgItemInt(d->pages[SESSION_PAGE_TERM], IDC_COLS, &okc, FALSE);
                 unsigned rows = GetDlgItemInt(d->pages[SESSION_PAGE_TERM], IDC_ROWS, &okr, FALSE);
@@ -479,10 +591,13 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 StrBuf err;
                 sb_init(&err);
                 if (!np.name[0]) sb_append_str(&err, "会话名称不能为空。");
-                else if (!np.host[0]) sb_append_str(&err, "主机地址不能为空。");
-                else if (np.protocol != PLEX_PROTO_TELNET && !np.username[0]) sb_append_str(&err, "用户名不能为空。");
-                else if (!ok || port < 1 || port > 65535) sb_append_str(&err, "端口必须是 1-65535 之间的数字。");
-                else if (np.protocol != PLEX_PROTO_TELNET && np.auth_method == PLEX_AUTH_PUBLICKEY && !np.key_path[0]) sb_append_str(&err, "公钥认证需要选择私钥文件。");
+                else if (np.protocol == PLEX_PROTO_SERIAL && !np.serial_port[0]) sb_append_str(&err, "串口端口不能为空。");
+                else if (np.protocol != PLEX_PROTO_SERIAL && !np.host[0]) sb_append_str(&err, "主机地址不能为空。");
+                else if (np.protocol == PLEX_PROTO_SSH && !np.username[0]) sb_append_str(&err, "用户名不能为空。");
+                else if (np.protocol != PLEX_PROTO_SERIAL && (!ok || port < 1 || port > 65535))
+                    sb_append_str(&err, "端口必须是 1-65535 之间的数字。");
+                else if (np.protocol == PLEX_PROTO_SSH && np.auth_method == PLEX_AUTH_PUBLICKEY && !np.key_path[0])
+                    sb_append_str(&err, "公钥认证需要选择私钥文件。");
                 else if (!okc || cols < 20 || cols > 1000) sb_append_str(&err, "终端列数必须是 20-1000 之间的数字。");
                 else if (!okr || rows < 5 || rows > 300) sb_append_str(&err, "终端行数必须是 5-300 之间的数字。");
 
@@ -499,8 +614,8 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                     session_get_text(dlg, IDC_PASSPHRASE, pp, sizeof pp);
                     bool rem = session_is_checked(dlg, IDC_REMEMBER) != 0;
                     bool remp = session_is_checked(dlg, IDC_REMEMBER_PASS) != 0;
-                    profile_set_password(&np, pw, rem && np.protocol != PLEX_PROTO_TELNET && np.auth_method == PLEX_AUTH_PASSWORD);
-                    profile_set_passphrase(&np, pp, remp && np.protocol != PLEX_PROTO_TELNET && np.auth_method == PLEX_AUTH_PUBLICKEY);
+                    profile_set_password(&np, pw, rem && np.protocol == PLEX_PROTO_SSH && np.auth_method == PLEX_AUTH_PASSWORD);
+                    profile_set_passphrase(&np, pp, remp && np.protocol == PLEX_PROTO_SSH && np.auth_method == PLEX_AUTH_PUBLICKEY);
                     SecureZeroMemory(pw, sizeof pw);
                     SecureZeroMemory(pp, sizeof pp);
                     bool saved;
@@ -2616,13 +2731,15 @@ static void sessions_list_fill(SessionsDlg *d, HWND dlg) {
         const Profile *p = &g_app.cfg->profiles[pi];
         if (!str_ieq(p->folder, d->cwd)) continue;
         wchar_t *wn = utf8_to_wide(p->name);
-        wchar_t *wh = utf8_to_wide(p->host);
+        int is_serial = p->protocol == PLEX_PROTO_SERIAL;
+        wchar_t *wh = utf8_to_wide(is_serial ? p->serial_port : p->host);
         wchar_t *wu = utf8_to_wide(p->username);
         wchar_t *wd = utf8_to_wide(p->description);
         wchar_t wport[16], wproto[16];
-        _snwprintf(wport, 16, L"%d", p->port);
+        if (is_serial) wport[0] = 0;
+        else _snwprintf(wport, 16, L"%d", p->port);
         wport[15] = 0;
-        wcscpy(wproto, p->protocol == PLEX_PROTO_TELNET ? L"Telnet" : L"SSH");
+        wcscpy(wproto, p->protocol == PLEX_PROTO_TELNET ? L"Telnet" : (is_serial ? L"Serial" : L"SSH"));
         wchar_t *cols[6] = {wn, wh, wport, wproto, wu, wd};
         int r = sessions_list_add(lv, cols, 1, (LPARAM)pi);
         if (keep_id[0] && str_ieq(p->id, keep_id)) select_row = r;

@@ -727,6 +727,40 @@ static bool valid_id(const char *id) {
     return true;
 }
 
+/* Xshell's [CONNECTION:SERIAL] enumerations. */
+static const int XSH_SERIAL_BAUDS[] = {
+    110, 300, 600, 1200, 2400, 4800, 9600, 14400, 19200, 38400, 56000, 57600, 115200, 128000, 256000
+};
+
+static int serial_baud_from_index(int idx) {
+    int n = (int)(sizeof XSH_SERIAL_BAUDS / sizeof XSH_SERIAL_BAUDS[0]);
+    if (idx >= 0 && idx < n) return XSH_SERIAL_BAUDS[idx];
+    if (idx >= 50) return idx;
+    return 9600;
+}
+
+static int serial_baud_to_index(int baud) {
+    int n = (int)(sizeof XSH_SERIAL_BAUDS / sizeof XSH_SERIAL_BAUDS[0]);
+    for (int i = 0; i < n; i++) {
+        if (XSH_SERIAL_BAUDS[i] == baud) return i;
+    }
+    return baud;
+}
+
+/* Numeric ComPort values in Xshell files are COM port numbers (0 = default). */
+static int serial_port_com_number(const char *s) {
+    if (!s || !s[0]) return -1;
+    if (!((s[0] == 'C' || s[0] == 'c') && (s[1] == 'O' || s[1] == 'o') && (s[2] == 'M' || s[2] == 'm'))) return -1;
+    const char *d = s + 3;
+    if (!*d) return -1;
+    for (const char *q = d; *q; q++) {
+        if (*q < '0' || *q > '9') return -1;
+    }
+    long v = strtol(d, NULL, 10);
+    if (v < 1 || v > 999) return -1;
+    return (int)v;
+}
+
 int xsh_profile_load(const wchar_t *path, Profile *p, bool *id_added_out) {
     if (id_added_out) *id_added_out = false;
     size_t len = 0;
@@ -744,6 +778,7 @@ int xsh_profile_load(const wchar_t *path, Profile *p, bool *id_added_out) {
     if (proto && proto[0]) {
         if (str_ieq(proto, "SSH")) protocol = PLEX_PROTO_SSH;
         else if (str_ieq(proto, "TELNET")) protocol = PLEX_PROTO_TELNET;
+        else if (str_ieq(proto, "SERIAL")) protocol = PLEX_PROTO_SERIAL;
         else {
             ini_free(doc);
             return XSH_LOAD_SKIP;
@@ -761,6 +796,31 @@ int xsh_profile_load(const wchar_t *path, Profile *p, bool *id_added_out) {
     if (port < 1 || port > 65535) port = protocol == PLEX_PROTO_TELNET ? 23 : 22;
     p->port = port;
     if ((v = ini_get(doc, "CONNECTION", "Description")) != NULL) str_copy(p->description, sizeof p->description, v);
+
+    if (protocol == PLEX_PROTO_SERIAL) {
+        int bi = parse_int_field(ini_get(doc, "CONNECTION:SERIAL", "BaudRate"), 6);
+        p->serial_baud = serial_baud_from_index(bi);
+        int db = parse_int_field(ini_get(doc, "CONNECTION:SERIAL", "DataBits"), 3);
+        p->serial_data_bits = (db >= 0 && db <= 3) ? 5 + db : 8;
+        int sb = parse_int_field(ini_get(doc, "CONNECTION:SERIAL", "StopBits"), 0);
+        p->serial_stop_bits = (sb >= 0 && sb <= 2) ? sb : 0;
+        int pa = parse_int_field(ini_get(doc, "CONNECTION:SERIAL", "Parity"), 0);
+        p->serial_parity = (pa >= 0 && pa <= 4) ? pa : 0;
+        int fl = parse_int_field(ini_get(doc, "CONNECTION:SERIAL", "FlowCtrl"), 0);
+        p->serial_flow = (fl >= 0 && fl <= 2) ? fl : 0;
+        const char *cp = ini_get(doc, "CONNECTION:SERIAL", "ComPort");
+        if (cp && cp[0]) {
+            char *end = NULL;
+            long num = strtol(cp, &end, 10);
+            if (end && end != cp && *end == 0) {
+                if (num > 0) _snprintf(p->serial_port, sizeof p->serial_port, "COM%ld", num);
+                else str_copy(p->serial_port, sizeof p->serial_port, "COM1");
+            } else {
+                str_copy(p->serial_port, sizeof p->serial_port, cp);
+            }
+            p->serial_port[sizeof p->serial_port - 1] = 0;
+        }
+    }
 
     if ((v = ini_get(doc, "CONNECTION:AUTHENTICATION", "UserName")) != NULL) {
         str_copy(p->username, sizeof p->username, v);
@@ -877,8 +937,32 @@ bool xsh_profile_write(const wchar_t *path, const Profile *p, bool prefer_utf8, 
     ini_set(doc, "CONNECTION", "Host", p->host);
     snprintf(num, sizeof num, "%d", p->port > 0 ? p->port : 22);
     ini_set(doc, "CONNECTION", "Port", num);
-    ini_set(doc, "CONNECTION", "Protocol", p->protocol == PLEX_PROTO_TELNET ? "TELNET" : "SSH");
+    ini_set(doc, "CONNECTION", "Protocol",
+            p->protocol == PLEX_PROTO_TELNET ? "TELNET" : (p->protocol == PLEX_PROTO_SERIAL ? "SERIAL" : "SSH"));
     ini_set(doc, "CONNECTION", "Description", p->description);
+
+    if (p->protocol == PLEX_PROTO_SERIAL) {
+        const char *port = p->serial_port[0] ? p->serial_port : "COM1";
+        int com = serial_port_com_number(port);
+        char portbuf[160];
+        if (com > 0) _snprintf(portbuf, sizeof portbuf, "%d", com);
+        else str_copy(portbuf, sizeof portbuf, port);
+        ini_set(doc, "CONNECTION:SERIAL", "ComPort", portbuf);
+        _snprintf(num, sizeof num, "%d", serial_baud_to_index(p->serial_baud > 0 ? p->serial_baud : 9600));
+        ini_set(doc, "CONNECTION:SERIAL", "BaudRate", num);
+        int db = (p->serial_data_bits >= 5 && p->serial_data_bits <= 8) ? p->serial_data_bits - 5 : 3;
+        _snprintf(num, sizeof num, "%d", db);
+        ini_set(doc, "CONNECTION:SERIAL", "DataBits", num);
+        int sb = (p->serial_stop_bits >= 0 && p->serial_stop_bits <= 2) ? p->serial_stop_bits : 0;
+        _snprintf(num, sizeof num, "%d", sb);
+        ini_set(doc, "CONNECTION:SERIAL", "StopBits", num);
+        int pa = (p->serial_parity >= 0 && p->serial_parity <= 4) ? p->serial_parity : 0;
+        _snprintf(num, sizeof num, "%d", pa);
+        ini_set(doc, "CONNECTION:SERIAL", "Parity", num);
+        int fl = (p->serial_flow >= 0 && p->serial_flow <= 2) ? p->serial_flow : 0;
+        _snprintf(num, sizeof num, "%d", fl);
+        ini_set(doc, "CONNECTION:SERIAL", "FlowCtrl", num);
+    }
 
     ini_set(doc, "CONNECTION:AUTHENTICATION", "UserName", p->username);
     snprintf(num, sizeof num, "%d", p->auth_method == PLEX_AUTH_PUBLICKEY ? 1 : (p->auth_method == PLEX_AUTH_KBDINT ? 2 : 0));

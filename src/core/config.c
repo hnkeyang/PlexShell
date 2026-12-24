@@ -239,6 +239,12 @@ void profile_init_defaults(Profile *p) {
     memset(p, 0, sizeof *p);
     p->port = 22;
     p->protocol = PLEX_PROTO_SSH;
+    str_copy(p->serial_port, sizeof p->serial_port, "COM1");
+    p->serial_baud = 9600;
+    p->serial_data_bits = 8;
+    p->serial_stop_bits = 0;
+    p->serial_parity = 0;
+    p->serial_flow = 0;
     p->auth_method = PLEX_AUTH_PASSWORD;
     p->log_format = PLEX_LOG_TXT;
     str_copy(p->log_template, sizeof p->log_template, PLEX_LOG_DEFAULT_TEMPLATE);
@@ -394,7 +400,8 @@ static void parse_profile_legacy(const cJSON *pj, Profile *p) {
     p->port = port;
     char proto[16] = "ssh";
     jstr(pj, "protocol", proto, sizeof proto);
-    p->protocol = str_ieq(proto, "telnet") ? PLEX_PROTO_TELNET : PLEX_PROTO_SSH;
+    p->protocol = str_ieq(proto, "telnet") ? PLEX_PROTO_TELNET
+                  : (str_ieq(proto, "serial") ? PLEX_PROTO_SERIAL : PLEX_PROTO_SSH);
     char am[64] = "";
     jstr(pj, "auth", am, sizeof am);
     p->auth_method = auth_method_from_key(am);
@@ -530,7 +537,8 @@ static bool write_settings_ini(const Config *cfg, const wchar_t *path) {
         ini_set(d, sec, "Name", rs->name);
         ini_set(d, sec, "Host", rs->host);
         ini_set_int(d, sec, "Port", rs->port);
-        ini_set(d, sec, "Protocol", rs->protocol == PLEX_PROTO_TELNET ? "telnet" : "ssh");
+        ini_set(d, sec, "Protocol", rs->protocol == PLEX_PROTO_TELNET ? "telnet"
+                                     : (rs->protocol == PLEX_PROTO_SERIAL ? "serial" : "ssh"));
         ini_set(d, sec, "Username", rs->username);
     }
     size_t len = 0;
@@ -634,7 +642,8 @@ static void load_settings_ini(Config *cfg, const IniDoc *d) {
         if (rs.port < 1 || rs.port > 65535) rs.port = 22;
         char proto[16] = "ssh";
         ini_to_buf(d, sec, "Protocol", proto, sizeof proto, "ssh");
-        rs.protocol = str_ieq(proto, "telnet") ? PLEX_PROTO_TELNET : PLEX_PROTO_SSH;
+        rs.protocol = str_ieq(proto, "telnet")   ? PLEX_PROTO_TELNET
+                      : (str_ieq(proto, "serial") ? PLEX_PROTO_SERIAL : PLEX_PROTO_SSH);
         ini_to_buf(d, sec, "Username", rs.username, sizeof rs.username, "");
         if (!rs.host[0] && !rs.name[0]) continue;
         cfg->restore_sessions[cfg->restore_count++] = rs;
@@ -745,7 +754,8 @@ static bool load_settings_json_legacy(Config *cfg, const wchar_t *path) {
             rs.port = port;
             char proto[16] = "ssh";
             jstr(it, "protocol", proto, sizeof proto);
-            rs.protocol = str_ieq(proto, "telnet") ? PLEX_PROTO_TELNET : PLEX_PROTO_SSH;
+            rs.protocol = str_ieq(proto, "telnet")   ? PLEX_PROTO_TELNET
+                          : (str_ieq(proto, "serial") ? PLEX_PROTO_SERIAL : PLEX_PROTO_SSH);
             jstr(it, "username", rs.username, sizeof rs.username);
             if (!rs.host[0] && !rs.name[0]) continue;
             cfg->restore_sessions[cfg->restore_count++] = rs;
@@ -1263,6 +1273,13 @@ bool profile_is_valid(const Profile *p, StrBuf *err) {
         if (err) sb_append_str(err, "会话名称不能为空。");
         return false;
     }
+    if (p->protocol == PLEX_PROTO_SERIAL) {
+        if (!p->serial_port[0]) {
+            if (err) sb_append_str(err, "串口端口不能为空。");
+            return false;
+        }
+        return true;
+    }
     if (!p->host[0]) {
         if (err) sb_append_str(err, "主机地址不能为空。");
         return false;
@@ -1271,11 +1288,12 @@ bool profile_is_valid(const Profile *p, StrBuf *err) {
         if (err) sb_append_str(err, "端口必须在 1-65535 之间。");
         return false;
     }
-    if (p->protocol != PLEX_PROTO_TELNET && !p->username[0]) {
+    if (p->protocol != PLEX_PROTO_TELNET && p->protocol != PLEX_PROTO_SERIAL && !p->username[0]) {
         if (err) sb_append_str(err, "用户名不能为空。");
         return false;
     }
-    if (p->protocol != PLEX_PROTO_TELNET && p->auth_method == PLEX_AUTH_PUBLICKEY && !p->key_path[0]) {
+    if (p->protocol != PLEX_PROTO_TELNET && p->protocol != PLEX_PROTO_SERIAL &&
+        p->auth_method == PLEX_AUTH_PUBLICKEY && !p->key_path[0]) {
         if (err) sb_append_str(err, "公钥认证需要选择私钥文件。");
         return false;
     }

@@ -1149,9 +1149,85 @@ static void test_xsh_profile_roundtrip(void) {
 
     wchar_t serial[MAX_PATH];
     _snwprintf(serial, MAX_PATH, L"%ls\\Serial.xsh", dir);
-    write_file_utf8(serial, "[CONNECTION]\r\nProtocol=SERIAL\r\nHost=x\r\n");
+    write_file_utf8(serial,
+                    "[CONNECTION]\r\nProtocol=SERIAL\r\nHost=\r\nPort=0\r\nDescription=串口会话\r\n"
+                    "[CONNECTION:SERIAL]\r\nBaudRate=12\r\nStopBits=2\r\nFlowCtrl=2\r\nParity=2\r\n"
+                    "DataBits=3\r\nComPort=3\r\n");
     Profile sp;
-    CHECK(xsh_profile_load(serial, &sp, NULL) == XSH_LOAD_SKIP);
+    CHECK(xsh_profile_load(serial, &sp, NULL) == XSH_LOAD_OK);
+    CHECK(sp.protocol == PLEX_PROTO_SERIAL);
+    CHECK(sp.serial_baud == 115200);
+    CHECK(sp.serial_data_bits == 8);
+    CHECK(sp.serial_stop_bits == 2);
+    CHECK(sp.serial_parity == 2);
+    CHECK(sp.serial_flow == 2);
+    CHECK_STR_EQ(sp.serial_port, "COM3");
+    CHECK_STR_EQ(sp.name, "Serial");
+    {
+        StrBuf serr;
+        sb_init(&serr);
+        CHECK(profile_is_valid(&sp, &serr));
+        CHECK(serr.len == 0);
+        sb_free(&serr);
+    }
+    sb_init(&err);
+    CHECK(xsh_profile_write(serial, &sp, sp.xsh_utf8, serial, &err));
+    CHECK(err.len == 0);
+    sb_free(&err);
+    {
+        char *sraw = read_file_utf8(serial, NULL);
+        CHECK(sraw != NULL);
+        if (sraw) {
+            CHECK(strstr(sraw, "Protocol=SERIAL") != NULL);
+            CHECK(strstr(sraw, "BaudRate=12") != NULL);
+            CHECK(strstr(sraw, "ComPort=3") != NULL);
+            CHECK(strstr(sraw, "DataBits=3") != NULL);
+            CHECK(strstr(sraw, "StopBits=2") != NULL);
+            CHECK(strstr(sraw, "Parity=2") != NULL);
+            CHECK(strstr(sraw, "FlowCtrl=2") != NULL);
+            free(sraw);
+        }
+    }
+    Profile sp2;
+    CHECK(xsh_profile_load(serial, &sp2, NULL) == XSH_LOAD_OK);
+    CHECK(sp2.protocol == PLEX_PROTO_SERIAL);
+    CHECK(sp2.serial_baud == 115200);
+    CHECK(sp2.serial_data_bits == 8);
+    CHECK(sp2.serial_stop_bits == 2);
+    CHECK(sp2.serial_parity == 2);
+    CHECK(sp2.serial_flow == 2);
+    CHECK_STR_EQ(sp2.serial_port, "COM3");
+
+    wchar_t serialpipe[MAX_PATH];
+    _snwprintf(serialpipe, MAX_PATH, L"%ls\\SerialPipe.xsh", dir);
+    write_file_utf8(serialpipe,
+                    "[CONNECTION]\r\nProtocol=SERIAL\r\nHost=\r\n"
+                    "[CONNECTION:SERIAL]\r\nBaudRate=6\r\nComPort=\\\\.\\pipe\\env-test\r\n");
+    Profile spp;
+    CHECK(xsh_profile_load(serialpipe, &spp, NULL) == XSH_LOAD_OK);
+    CHECK(spp.protocol == PLEX_PROTO_SERIAL);
+    CHECK(spp.serial_baud == 9600);
+    CHECK_STR_EQ(spp.serial_port, "\\\\.\\pipe\\env-test");
+    sb_init(&err);
+    CHECK(xsh_profile_write(serialpipe, &spp, spp.xsh_utf8, serialpipe, &err));
+    sb_free(&err);
+    {
+        char *praw = read_file_utf8(serialpipe, NULL);
+        CHECK(praw != NULL);
+        if (praw) {
+            CHECK(strstr(praw, "ComPort=\\\\.\\pipe\\env-test") != NULL);
+            free(praw);
+        }
+    }
+    Profile spp2;
+    CHECK(xsh_profile_load(serialpipe, &spp2, NULL) == XSH_LOAD_OK);
+    CHECK_STR_EQ(spp2.serial_port, "\\\\.\\pipe\\env-test");
+
+    wchar_t unsupported[MAX_PATH];
+    _snwprintf(unsupported, MAX_PATH, L"%ls\\Rlogin.xsh", dir);
+    write_file_utf8(unsupported, "[CONNECTION]\r\nProtocol=RLOGIN\r\nHost=x\r\n");
+    Profile up;
+    CHECK(xsh_profile_load(unsupported, &up, NULL) == XSH_LOAD_SKIP);
 
     wchar_t fresh[MAX_PATH];
     _snwprintf(fresh, MAX_PATH, L"%ls\\Fresh.xsh", dir);

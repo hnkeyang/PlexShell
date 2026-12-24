@@ -53,6 +53,7 @@
 #define IDD_PAGE_TERM             205
 #define IDD_PAGE_LOG              206
 #define IDD_PAGE_APPEAR           208
+#define IDD_PAGE_SERIAL           207
 #define IDD_QUICKCMD              209
 #define IDD_OPTIONS               210
 #define IDD_PAGE_OPT_GEN          211
@@ -95,6 +96,12 @@
 #define IDC_LOG_PROMPT            330
 #define IDC_LOG_RAW               331
 #define IDC_FOLDER                332
+#define IDC_SERIAL_PORT           333
+#define IDC_SERIAL_BAUD           334
+#define IDC_SERIAL_DATA           335
+#define IDC_SERIAL_STOP           336
+#define IDC_SERIAL_PARITY         337
+#define IDC_SERIAL_FLOW           338
 
 /* Quick connect dialog controls */
 #define IDC_Q_HOST                340
@@ -220,6 +227,9 @@
 #endif
 #ifndef CBS_DROPDOWNLIST
 #define CBS_DROPDOWNLIST          0x0003L
+#endif
+#ifndef CBS_DROPDOWN
+#define CBS_DROPDOWN              0x0002L
 #endif
 #ifndef BS_AUTOCHECKBOX
 #define BS_AUTOCHECKBOX           0x00000003L

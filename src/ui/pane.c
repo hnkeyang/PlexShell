@@ -336,12 +336,14 @@ static void local_cmd_list(Pane *p) {
         const Profile *pr = &cfg->profiles[i];
         char hostbuf[320];
         int defport = pr->protocol == PLEX_PROTO_TELNET ? 23 : 22;
-        if (pr->port && pr->port != defport) _snprintf(hostbuf, sizeof hostbuf, "%s:%d", pr->host, pr->port);
+        if (pr->protocol == PLEX_PROTO_SERIAL) {
+            str_copy(hostbuf, sizeof hostbuf, pr->serial_port[0] ? pr->serial_port : "COM1");
+        } else if (pr->port && pr->port != defport) _snprintf(hostbuf, sizeof hostbuf, "%s:%d", pr->host, pr->port);
         else str_copy(hostbuf, sizeof hostbuf, pr->host);
         hostbuf[sizeof(hostbuf) - 1] = 0;
         sb_append_padded(&sb, pr->name[0] ? pr->name : "(未命名)", 20);
         sb_append_padded(&sb, hostbuf, 22);
-        sb_append_padded(&sb, pr->protocol == PLEX_PROTO_TELNET ? "Telnet" : "SSH", 8);
+        sb_append_padded(&sb, pr->protocol == PLEX_PROTO_TELNET ? "Telnet" : (pr->protocol == PLEX_PROTO_SERIAL ? "Serial" : "SSH"), 8);
         sb_append_str(&sb, pr->username[0] ? pr->username : "-");
         sb_append_str(&sb, "\r\n");
     }

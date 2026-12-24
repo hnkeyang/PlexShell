@@ -12,7 +12,7 @@
 #define XSH_LOAD_OK    1
 
 /* Load an Xshell/PlexShell .xsh session file. Returns XSH_LOAD_SKIP for
-   unsupported protocols (SERIAL/RLOGIN/...), XSH_LOAD_ERROR on I/O/parse
+   unsupported protocols (RLOGIN/...), XSH_LOAD_ERROR on I/O/parse
    failures, XSH_LOAD_OK on success. *id_added_out is set when a new stable
    session id had to be generated (caller may persist it). */
 int xsh_profile_load(const wchar_t *path, Profile *p, bool *id_added_out);

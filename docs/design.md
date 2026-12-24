@@ -8,7 +8,7 @@
 
 ## 1. 概述
 
-PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH / Telnet 终端，界面基线为 **Xshell 5 经典浅色桌面风格**（标题栏 + 菜单栏 + 经典工具栏 + 标签栏 + 会话管理器 + 状态栏）。
+PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH / Telnet / 串口终端，界面基线为 **Xshell 5 经典浅色桌面风格**（标题栏 + 菜单栏 + 经典工具栏 + 标签栏 + 会话管理器 + 状态栏）。
 
 主窗口布局：
 
@@ -53,6 +53,7 @@ PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH / Tel
 | 终端内核 | libvterm 0.3.3（MIT） | 解析器/屏幕状态机成熟；外层自研滚动缓冲、选区、输入编码、IME、日志与渲染 |
 | SSH | libssh2 1.11.1 + OpenSSL 4 | Windows 上成熟、支持密码/公钥/键盘交互、非阻塞模式 |
 | Telnet | 内置 RFC 854 实现（`src/ssh/session.c`） | 协议简单，直接复用非阻塞 socket、终端与日志管线，不引入额外依赖 |
+| 串口 | Win32 原生串口/命名管道（`src/ssh/session.c` `run_serial`） | `CreateFileW` + `DCB` + overlapped I/O，复用终端、日志与 ZMODEM 管线，不引入额外依赖 |
 | JSON | cJSON 1.7.19 | 体积小、单文件；仅用于读取并迁移旧 `settings.json`/`sessions.json` |
 | INI | 自研 `src/core/ini.c` + `src/core/xsh.c` | 行级保留未知节/键/注释的 `.xsh`/`settings.ini` 读写，兼容 Xshell 会话目录 |
 | 加密 | Windows DPAPI（`CryptProtectData`，内存态凭据）、BCrypt SHA-256、Xshell 兼容 RC4+校验（`.xsh` 密码） | 不引入额外运行时即可安全保存密码/口令与主机指纹，并读写 Xshell `.xsh` 会话目录 |
@@ -105,7 +106,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/ui/resources.rc` / `resource.h` / `resources.manifest` / `plexshell.ico` | 对话框资源、命令与控件 ID、应用图标（`IDI_APPICON`，16–256 px 多尺寸 ICO，窗口使用 `LoadImageW` 加载大/小图标）、清单（Common Controls v6、PerMonitorV2、longPathAware） | `IDD_*`、`IDC_*`、`IDM_*`、`IDI_APPICON` |
 | `assets/icons/` | 对外发布用图标资源集：`plexshell.ico`（16/20/24/32/40/48/64/128/256 px）、`plexshell.svg`（矢量源文件）、`plexshell-{16,24,32,48,64,128,256,512,1024}.png` | — |
 | `src/term/term.c` | libvterm 封装 | `Term`、`term_create`、`term_feed`、`term_snapshot`、`term_encode_*`、`term_mouse_*`、`term_copy_range` |
-| `src/ssh/session.c` | SSH / Telnet 会话 worker 线程与事件上报（含 Telnet 选项协商） | `Session`、`session_create`、`session_start`、`session_prompt_get/answer`、`run_telnet` |
+| `src/ssh/session.c` | SSH / Telnet / 串口会话 worker 线程与事件上报（含 Telnet 选项协商与串口 I/O） | `Session`、`session_create`、`session_start`、`session_prompt_get/answer`、`run_telnet`、`run_serial` |
 | `src/core/util.c` | 基础工具 | `StrBuf`、`xmalloc`、`utf8_*`、`win_atomic_write` |
 | `src/core/config.c` | 配置加载/保存（`settings.ini`）、`.xsh` 会话目录扫描/迁移、文件夹与 Links 文件操作、Profile 管理、旧 JSON 迁移 | `config_load/save`、`config_load_sessions_from_dir`、`config_effective_session_dir`、`profile_add/update/delete`、`config_profile_path_utf8`、`sessions_create_folder/rename_folder/delete_folder/move_profile/add_to_links`、`secret_protect_b64` |
 | `src/core/ini.c` / `ini.h` | 行级 INI 文档模型：解析/查询/修改/删除/序列化，保留未知节/键/注释/顺序，可选值转义（`\\`/`\n`/`\r`） | `ini_parse`、`ini_get`、`ini_set`、`ini_remove`、`ini_has_section`、`ini_serialize` |
@@ -350,6 +351,15 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 - 循环休眠同为 `WaitForSingleObject(wake_event, pending ? 2 : 12)`；`recv` 返回 0 时以 `SS_DISCONNECTED`（“远端已关闭连接”）结束，Winsock 错误以 `SS_FAILED` 结束；用户主动断开时归一为 `SS_DISCONNECTED`。结束路径与 SSH 共用 worker `cleanup`（`ssh == NULL` 时跳过 libssh2 清理）。
 - Telnet 会话不使用主机密钥校验、认证与 PTY 请求；终端尺寸由 NAWS 上报，终端类型由 TTYPE 上报。
 
+### 6.7.1 串口会话
+
+`Profile.protocol` 为 `PLEX_PROTO_SERIAL`（`.xsh` 中 `[CONNECTION] Protocol=SERIAL`）时，`worker_main` 不创建 TCP socket，直接进入 `run_serial(s, &end_state, end_text, ...)`：
+
+- 端口来自 `Profile.serial_port`（默认 `COM1`）：普通名称前加 `\\.\` 前缀（如 `\\.\COM3`），以 `\` 开头的设备路径（如 `\\.\pipe\name`）原样使用；以 `FILE_FLAG_OVERLAPPED` 调用 `CreateFileW(GENERIC_READ|GENERIC_WRITE, OPEN_EXISTING)` 打开，失败以 `SS_FAILED` 和“无法打开串口 ... (Windows 错误 N)”结束。
+- 真实串口打开后执行 `SetupComm`、`GetCommState`/`SetCommState` 配置 `DCB`（`BaudRate`、`ByteSize`、`StopBits`、`Parity`/`fParity`、`fOutxCtsFlow`/`fRtsControl`、`fOutX`/`fInX`、`fDtrControl`）以及 `SetCommTimeouts`（读超时 100 ms、写超时 3000 ms）与 `PurgeComm`；`\\.\pipe\` 命名管道跳过串口配置。
+- 连接成功后置 `connected=1`、`SS_CONNECTED` 并启动自动日志；收发使用两个手动重置事件与 `OVERLAPPED` 结构异步读写，收到数据交给 `zm_process_stream`（因此终端、日志、ZMODEM 与 SSH/Telnet 共用同一管线）；输入队列写入串口，取消/断开通过 `cancel_event` 中止挂起的读写并关闭句柄。读错误按 `ERROR_BROKEN_PIPE`/`ERROR_PIPE_NOT_CONNECTED`/`ERROR_GEN_FAILURE` 等归为 `SS_DISCONNECTED`（“串口设备已断开”），其它为 `SS_FAILED`。
+- 状态栏显示 `SERIAL <端口> <波特率> <数据位><校验字母><停止位> 状态`（如 `SERIAL COM3 115200 8N1 已连接`）。
+
 ### 6.8 共享 SSH 连接与复制 SSH Channel
 
 - 每个已连接的 SSH 会话在 worker 中持有一个引用计数的 `SshShared`（`ssh` 会话、底层 `sock`、`refs`、`dead`/`dead_state`/`dead_text`、`last_keepalive` 与 `cs` 临界区）；`Session.shared` 在 `SS_CONNECTED` 后发布，完成握手/认证的初始通道也通过它统一管理。Telnet 会话不使用 `SshShared`。
@@ -433,7 +443,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `PlexLinkBar` | `chrome_create` | 链接栏（工具栏与标签栏之间）：显示 `folder` 为 `Links` 的会话（即 `Links\` 目录下的 `.xsh` 文件）；最左侧为 Xshell 风格的“小窗口+右箭头”添加按钮（悬停提示“添加到链接栏”，`App_AddActiveSessionToLinks` 把当前活动窗格的会话移入 `Links\` 目录：已有会话用 `sessions_add_to_links` 移动 `.xsh` 文件，临时会话先在 `Links\` 新建 `.xsh`，同文件夹重名追加序号）；链接项带书签图标，点击通过 `App_ConnectInActivePaneOrNewTab` 打开会话（活动窗格为本地 Shell 时直接复用当前窗格，否则在新标签页连接）；按住拖动可调整链接顺序（`App_MoveLinkSession`，仅调整运行期内存顺序，不写回文件） |
 | `PlexTabBar` | `chrome_create` | 标签栏：标签显示为“序号 标题”（序号为标签在 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），编号左侧绘制连接状态圆点（绿=已连接、橙=连接中、蓝=认证/打开中、红=未连接/失败；非当前标签收到远端输出时改为蓝底白色叹号徽标，切回后恢复为状态圆点）；宽度随显示文本自适应（最小 122 px、最大 224 px，含圆点预留，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建标签页并直接进入本地 Shell（不弹出快速连接；`+` 按钮宽 28 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白同样新建本地 Shell 标签 |
 | `PlexPanel` | `chrome_create` | 会话管理器面板：标题“会话管理器”；按文件夹分组显示会话（文件夹头行 + 会话行，根目录空串分组排最前，其余按名称不区分大小写排序）；底部“新建/编辑/复制/删除”按钮；右键菜单：会话项“连接/编辑/复制/删除/添加到链接栏（非 Links 时）/移动到文件夹...”，文件夹头“新建会话.../新建(子)文件夹.../重命名文件夹.../删除文件夹/刷新（Links 文件夹不显示重命名/删除）”，空白处“新建文件夹.../刷新”；双击会话连接；选中项高亮；滚轮滚动 |
-| `PlexStatusBar` | `chrome_create` | 状态栏：连接状态圆点与 `SSH2 user@host:port 状态`（Telnet 会话为 `TELNET host:port 状态`；失败时显示错误摘要）、当前窗格尺寸 `尺寸: 列x行`、日志状态 `日志: 记录中/关闭`、`PlexShell 版本` |
+| `PlexStatusBar` | `chrome_create` | 状态栏：连接状态圆点与 `SSH2 user@host:port 状态`（Telnet 会话为 `TELNET host:port 状态`，串口会话为 `SERIAL 端口 波特率 8N1 状态`；失败时显示错误摘要）、当前窗格尺寸 `尺寸: 列x行`、日志状态 `日志: 记录中/关闭`、`PlexShell 版本` |
 | `PlexQuickBar` | `chrome_create` | 快速命令栏（状态栏上方，高 28px 按 DPI 缩放）：按 `quick_cmds` 顺序绘制命令按钮（名称前加序号如 `1. 名称`，对应第 1 条命令的 `Ctrl+F1`；名称优先，否则命令文本，自适应宽度并省略过长文本），悬停高亮；左键单击按钮调用 `App_TriggerQuickCommand` 向活动窗格发送命令；双击空白处弹出“添加快速命令”对话框；右键按钮弹出“编辑/删除”菜单；空栏显示提示“双击空白处添加快速命令（快捷键 Ctrl+F1 起）” |
 | `PlexTabView` | `tabview_create` | 每个标签页的容器窗口，负责布局子窗格与分隔条（`WM_SIZE` → `tabview_layout`）；隐藏非活动标签视图 |
 | `PlexSplitter` | `app.c`（`node_new_split`） | 6px（DPI 缩放）分隔条，悬停/拖动调整 `ratio`，双击恢复 50/50 |
@@ -474,7 +484,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 - **类别树**：`连接`（含子节点 `用户身份验证`）、`终端`、`外观`、`日志记录`；默认选中 `连接`。切换节点通过 `TVN_SELCHANGEDW` 获取节点 `lParam`（页面索引），调用 `session_show_page` 显示对应子页面。
 - **页面**：5 个 `WS_CHILD | DS_CONTROL` 子对话框模板按索引创建并定位到右侧页面区，切换时用 `ShowWindow` 控制显隐；每页顶部为页面标题，下方为紧凑分组框（行距约 13–14 DLU，控件高 12 DLU）：
-  - `IDD_PAGE_CONN`（连接）：标题“连接”，分组“常规”，包含名称、协议（`IDC_PROTO` 下拉框：`SSH` / `Telnet`）、主机、端口号（带 `msctls_updown32` 微调按钮 `IDC_PORT_SPIN`，范围 1–65535，通过 `UDM_SETBUDDY` 绑定 `IDC_PORT`）与说明（多行文本框 `IDC_DESC`）。对话框不再提供文件夹输入框（`IDC_FOLDER` 已从模板移除）。选择 Telnet 时不要求用户名与公钥文件，也不保存密码/口令。
+  - `IDD_PAGE_CONN`（连接）：标题“连接”，分组“常规”，包含名称、协议（`IDC_PROTO` 下拉框：`SSH` / `Telnet` / `串口 (Serial)`）、主机、端口号（带 `msctls_updown32` 微调按钮 `IDC_PORT_SPIN`，范围 1–65535，通过 `UDM_SETBUDDY` 绑定 `IDC_PORT`）与说明（多行文本框 `IDC_DESC`）。对话框不再提供文件夹输入框（`IDC_FOLDER` 已从模板移除）。选择 Telnet 时不要求用户名与公钥文件，也不保存密码/口令；选择串口时禁用主机、端口、用户名与认证控件，不要求这些字段，也不保存密码/口令。左侧类别树在“连接”下增加“串口”页（`IDD_PAGE_SERIAL`）：端口（可编辑下拉，列出 `COM1`–`COM32`，也可输入 `\\.\pipe\...`）、波特率（可编辑下拉，默认 9600）、数据位（5–8）、停止位（1/1.5/2）、校验（None/Odd/Even/Mark/Space）与流控（None/RTS/CTS/XON/XOFF）。
   - `IDD_PAGE_AUTH`（用户身份验证）：标题“用户身份验证”，分组“登录设置”，包含用户名、认证方式、密码/记住密码、用户密钥/浏览、口令/记住与底部说明文字。新建会话时“记住密码”默认勾选，编辑既有会话时按 `remember_password` 回显。
   - `IDD_PAGE_TERM`（终端）：标题“终端”，分组“终端尺寸”，包含初始终端尺寸列/行（`cols` 20–1000、`rows` 5–300，默认 120×32）。
   - `IDD_PAGE_APPEAR`（外观）：标题“外观”，分组“字体和颜色”（配色方案 `IDC_SESS_SCHEME`、字体名 `IDC_SESS_FONT`、字体大小 `IDC_SESS_SIZE`）与“游标”（光标形状 `IDC_SESS_CURSOR`），对应 `Profile` 的 `color_scheme`/`font_family`/`font_size`/`cursor_style`。
@@ -578,7 +588,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
   - 编辑：可打印字符与中文在当前光标处插入；`Backspace`/`Delete` 按 UTF-8 码点删除；左右方向键、`Home`/`End` 移动光标；上下方向键浏览历史；`Enter` 执行；`Ctrl+C` 取消当前行（输出 `^C`）；`Ctrl+D` 退出本地 Shell（多个标签时关闭当前标签，仅一个标签时关闭主窗口，与 `quit`/`exit` 一致）；`Ctrl+L` 清屏（重建 `local_term`）；`Ctrl+U` 清空当前行；粘贴内容逐字符插入，换行逐条执行。
   - 重绘：每次编辑通过 `\r\x1b[K` + 提示符 + 当前行重绘，并按 UTF-8/CJK 显示宽度（宽字符占 2 列）用 `\x1b[<n>D` 把光标移回正确位置。
 - 命令（`local_execute`，大小写不敏感）：
-  - `list` / `ls`：输出 “Directory of PlexShell sessions” 表头（Name / Host / Protocol / User Name），先列出非空文件夹（`folder/`），再按 `cfg->profiles` 列出全部会话（Protocol 列显示 `Telnet` / `SSH`，非默认端口时显示为 `host:port`，Telnet 默认端口 23、SSH 默认端口 22）。
+  - `list` / `ls`：输出 “Directory of PlexShell sessions” 表头（Name / Host / Protocol / User Name），先列出非空文件夹（`folder/`），再按 `cfg->profiles` 列出全部会话（Protocol 列显示 `Telnet` / `Serial` / `SSH`；Host 列对串口显示串口端口，非默认端口时显示为 `host:port`，Telnet 默认端口 23、SSH 默认端口 22）。
   - `ssh [user@]host [port]`：解析用户、主机与端口（命令行未指定端口时，若存在名为 `default` 的会话则用其端口，否则默认 22，范围 1–65535）。不查找或复用已保存的同主机会话：若存在名为 `default` 的会话，则复制该档案作为模板（沿用其用户名、端口、密码/密钥、认证方式、外观、日志等全部设置），再用命令行指定的主机/端口/用户名覆盖，并清空临时档案的 `id` 与 `folder`；否则使用 `profile_init_defaults` 创建临时档案，用户名为命令行指定或当前 Windows 用户名，认证方式为密码（连接时由 worker 弹窗询问）。档案 `name` 固定写为 `host:port`，连接后标签页按会话名显示为 `序号 host:port`。
   - `telnet <host> [port]`：Telnet 直连（默认端口 23，范围 1–65535）。使用 `profile_init_defaults` 创建临时档案并设置 `protocol = PLEX_PROTO_TELNET`，`name` 固定为 `host:port`，外观/日志等取全局默认值，连接后标签页标题为 `序号 host:port`、状态栏显示 `TELNET host:port`。
   - `open <名称|序号>`：按 1 起始序号或名称（不区分大小写）连接已保存会话。
@@ -723,7 +733,7 @@ cmake --build build
 | `test_util` | `StrBuf`、`xmalloc`、UTF-8 编解码/清洗、时间格式化 |
 | `test_ini` | INI 解析/查询/设置/删除/序列化：节与键不区分大小写、重复键取最后、保留未知节/键/注释/顺序、raw 模式不 trim、`\r\n` 输出 |
 | `test_xsh_crypto_validation` | Xshell 兼容加密已知向量（SID 512 向量往返）、含中文密码加密往返、`xsh_name_is_valid`/`xsh_folder_is_valid`/`xsh_normalize_folder` 边界（非法字符、保留设备名、点结尾、`..` 段、长度上限、反斜杠归一化） |
-| `test_xsh_profile_roundtrip` | 读写真实结构 `.xsh` 夹具：未知节 `[Custom]` 保留、`[SessionInfo] Version/Description` 改写成 PlexShell 值、密码/口令往返、光标/日志/HTML/公钥路径、非 SSH/TELNET 协议跳过、新模板写出与重新加载 |
+| `test_xsh_profile_roundtrip` | 读写真实结构 `.xsh` 夹具：未知节 `[Custom]` 保留、`[SessionInfo] Version/Description` 改写成 PlexShell 值、密码/口令往返、光标/日志/HTML/公钥路径、SERIAL 串口字段（波特率/数据位/停止位/校验/流控/COM 编号与 `\\.\pipe\` 命名管道）读写往返、非支持协议（RLOGIN）跳过、新模板写出与重新加载 |
 | `test_config_secret` | 默认配置、Profile 增删改查、`.xsh` 文件落盘（`<folder>/<name>.xsh`，无明文、含 `Password=` 与 `[PlexShell]`）、`settings.ini` 存在、重载后文件夹与端口/密码保持、删除后文件消失 |
 | `test_config_folders_links` | 子目录文件夹（`office`/`office/sub`/`qn`）、同文件夹重名拒绝与跨文件夹允许、改名保留 id 并删除旧文件、`sessions_move_profile`、`sessions_create_folder`/`rename_folder`/`delete_folder`（`folder.ini`、非法名拒绝、非空拒绝）、`sessions_add_to_links` 移动 `.xsh` 到 `Links\` 与同名自动 ` (2)`、重载持久化、删除 `Links\` 文件 |
 | `test_settings_and_migration` | `settings.ini` 全字段往返（`[General]`/`[Zmodem]`/`[KeyBinding.N]`/`[QuickCommand.N]`/`[StartupSession.N]`）、设置随会话目录存放（`session_dir.txt` 指针、默认目录不再保留 `settings.ini`）、从默认目录 `settings.ini` 搬移到 `SessionDir` 与 `config_delete_settings_in_dir`、旧 `settings.json` 迁移为 `settings.ini` 并改名为 `.migrated`、旧 `sessions.json` 迁移 3 个 profile（含旧 DPAPI 密码解密后以 Xshell 密文写入 `Password=` 且可解） |

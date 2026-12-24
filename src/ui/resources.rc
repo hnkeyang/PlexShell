@@ -67,6 +67,27 @@ BEGIN
     LTEXT           "密码用于密码认证；用户密钥与口令用于公钥认证；键盘交互在连接时逐项询问。", IDC_STATIC_AUTH_HINT, 8, 109, 186, 15
 END
 
+IDD_PAGE_SERIAL DIALOGEX 0, 0, 202, 130
+STYLE WS_CHILD | WS_CLIPSIBLINGS | DS_CONTROL
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    LTEXT           "串口", -1, 2, 0, 120, 10
+    GROUPBOX        "串口设置", -1, 0, 14, 202, 112
+    LTEXT           "端口(P):", -1, 8, 29, 46, 9
+    COMBOBOX        IDC_SERIAL_PORT, 58, 26, 136, 160, CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "波特率(B):", -1, 8, 44, 46, 9
+    COMBOBOX        IDC_SERIAL_BAUD, 58, 41, 72, 160, CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "数据位(D):", -1, 8, 59, 46, 9
+    COMBOBOX        IDC_SERIAL_DATA, 58, 56, 42, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "停止位(S):", -1, 108, 59, 40, 9
+    COMBOBOX        IDC_SERIAL_STOP, 150, 56, 44, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "校验(C):", -1, 8, 74, 46, 9
+    COMBOBOX        IDC_SERIAL_PARITY, 58, 71, 136, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "流控(F):", -1, 8, 89, 46, 9
+    COMBOBOX        IDC_SERIAL_FLOW, 58, 86, 136, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "串口无需主机、端口和用户名；端口也可直接输入 \\\\.\\pipe\\ 命名管道路径。", -1, 8, 106, 186, 16
+END
+
 IDD_PAGE_TERM DIALOGEX 0, 0, 202, 130
 STYLE WS_CHILD | WS_CLIPSIBLINGS | DS_CONTROL
 FONT 9, "Microsoft YaHei UI"

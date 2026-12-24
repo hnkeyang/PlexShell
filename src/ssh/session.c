@@ -1186,6 +1186,340 @@ done:
     sb_free(&tmp);
 }
 
+/* ---------------- Serial ---------------- */
+
+static bool serial_is_pipe(const char *path) {
+    return path && _strnicmp(path, "\\\\.\\pipe\\", 9) == 0;
+}
+
+static bool serial_dev_path(const char *port, wchar_t *out, size_t cap) {
+    char full[320];
+    if (port[0] == '\\' || port[0] == '/') str_copy(full, sizeof full, port);
+    else _snprintf(full, sizeof full, "\\\\.\\%s", port);
+    full[sizeof full - 1] = 0;
+    wchar_t *w = utf8_to_wide(full);
+    if (!w) return false;
+    wcsncpy(out, w, cap - 1);
+    out[cap - 1] = 0;
+    free(w);
+    return true;
+}
+
+static bool serial_io_error_is_disconnect(DWORD e) {
+    return e == ERROR_BROKEN_PIPE || e == ERROR_PIPE_NOT_CONNECTED || e == ERROR_HANDLE_EOF ||
+           e == ERROR_OPERATION_ABORTED || e == ERROR_DEVICE_REMOVED || e == ERROR_GEN_FAILURE;
+}
+
+static bool serial_write_all(Session *s, HANDLE h, HANDLE wev, const char *data, size_t len, DWORD *errcode,
+                             bool *cancelled) {
+    *errcode = 0;
+    *cancelled = false;
+    size_t off = 0;
+    while (off < len) {
+        size_t chunk = len - off;
+        if (chunk > 4096) chunk = 4096;
+        OVERLAPPED ov;
+        memset(&ov, 0, sizeof ov);
+        ov.hEvent = wev;
+        ResetEvent(wev);
+        DWORD n = 0;
+        BOOL ok = WriteFile(h, data + off, (DWORD)chunk, &n, &ov);
+        if (!ok) {
+            DWORD e = GetLastError();
+            if (e != ERROR_IO_PENDING) {
+                *errcode = e;
+                return false;
+            }
+            HANDLE waits[2] = {wev, s->cancel_event};
+            DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+            if (w == WAIT_OBJECT_0) {
+                if (!GetOverlappedResult(h, &ov, &n, FALSE)) {
+                    DWORD e2 = GetLastError();
+                    if (e2 == ERROR_OPERATION_ABORTED) *cancelled = true;
+                    else *errcode = e2;
+                    return false;
+                }
+            } else {
+                CancelIoEx(h, &ov);
+                WaitForSingleObject(wev, 500);
+                DWORD n2 = 0;
+                GetOverlappedResult(h, &ov, &n2, FALSE);
+                *cancelled = true;
+                return false;
+            }
+        }
+        if (n == 0) {
+            *errcode = ERROR_WRITE_FAULT;
+            return false;
+        }
+        off += n;
+    }
+    return true;
+}
+
+static void run_serial(Session *s, int *end_state, char *end_text, size_t end_cap) {
+    const Profile *pr = &s->profile;
+    char port[128];
+    str_copy(port, sizeof port, pr->serial_port[0] ? pr->serial_port : "COM1");
+    char *ps = port;
+    while (*ps == ' ' || *ps == '\t') ps++;
+    if (ps != port) memmove(port, ps, strlen(ps) + 1);
+    size_t plen = strlen(port);
+    while (plen > 0 && (port[plen - 1] == ' ' || port[plen - 1] == '\t')) port[--plen] = 0;
+    if (!port[0]) str_copy(port, sizeof port, "COM1");
+
+    *end_state = SS_DISCONNECTED;
+    end_text[0] = 0;
+    set_state(s, SS_OPENING, NULL);
+
+    bool pipe = serial_is_pipe(port);
+    wchar_t wpath[384];
+    if (!serial_dev_path(port, wpath, sizeof wpath / sizeof wpath[0])) {
+        *end_state = SS_FAILED;
+        str_copy(end_text, end_cap, "串口端口路径无效");
+        return;
+    }
+    HANDLE h = CreateFileW(wpath, GENERIC_READ | GENERIC_WRITE, pipe ? (FILE_SHARE_READ | FILE_SHARE_WRITE) : 0, NULL,
+                           OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        *end_state = SS_FAILED;
+        _snprintf(end_text, end_cap, "无法打开串口 %s (Windows 错误 %lu)", port, (unsigned long)e);
+        end_text[end_cap - 1] = 0;
+        return;
+    }
+
+    if (!pipe) {
+        SetupComm(h, 8192, 8192);
+        DCB dcb;
+        memset(&dcb, 0, sizeof dcb);
+        dcb.DCBlength = sizeof dcb;
+        if (!GetCommState(h, &dcb)) {
+            DWORD e = GetLastError();
+            CloseHandle(h);
+            *end_state = SS_FAILED;
+            _snprintf(end_text, end_cap, "无法读取串口 %s 配置 (Windows 错误 %lu)", port, (unsigned long)e);
+            end_text[end_cap - 1] = 0;
+            return;
+        }
+        int baud = pr->serial_baud > 0 ? pr->serial_baud : 9600;
+        int bits = (pr->serial_data_bits >= 5 && pr->serial_data_bits <= 8) ? pr->serial_data_bits : 8;
+        dcb.BaudRate = (DWORD)baud;
+        dcb.ByteSize = (BYTE)bits;
+        dcb.StopBits = pr->serial_stop_bits == 1 ? ONE5STOPBITS
+                      : (pr->serial_stop_bits == 2 ? TWOSTOPBITS : ONESTOPBIT);
+        switch (pr->serial_parity) {
+            case 1: dcb.Parity = ODDPARITY; break;
+            case 2: dcb.Parity = EVENPARITY; break;
+            case 3: dcb.Parity = MARKPARITY; break;
+            case 4: dcb.Parity = SPACEPARITY; break;
+            default: dcb.Parity = NOPARITY; break;
+        }
+        dcb.fParity = pr->serial_parity != 0;
+        dcb.fBinary = TRUE;
+        dcb.fOutxCtsFlow = pr->serial_flow == 1;
+        dcb.fRtsControl = pr->serial_flow == 1 ? RTS_CONTROL_HANDSHAKE : RTS_CONTROL_ENABLE;
+        dcb.fOutX = pr->serial_flow == 2;
+        dcb.fInX = pr->serial_flow == 2;
+        dcb.fDtrControl = DTR_CONTROL_ENABLE;
+        if (!SetCommState(h, &dcb)) {
+            DWORD e = GetLastError();
+            CloseHandle(h);
+            *end_state = SS_FAILED;
+            _snprintf(end_text, end_cap, "无法配置串口 %s (Windows 错误 %lu)", port, (unsigned long)e);
+            end_text[end_cap - 1] = 0;
+            return;
+        }
+        COMMTIMEOUTS ct;
+        memset(&ct, 0, sizeof ct);
+        ct.ReadIntervalTimeout = MAXDWORD;
+        ct.ReadTotalTimeoutMultiplier = 0;
+        ct.ReadTotalTimeoutConstant = 100;
+        ct.WriteTotalTimeoutMultiplier = 0;
+        ct.WriteTotalTimeoutConstant = 3000;
+        SetCommTimeouts(h, &ct);
+        PurgeComm(h, PURGE_RXCLEAR | PURGE_TXCLEAR);
+    }
+
+    HANDLE rre = CreateEventW(NULL, TRUE, FALSE, NULL);
+    HANDLE rwe = CreateEventW(NULL, TRUE, FALSE, NULL);
+    OutBuf out = {0};
+    StrBuf tmp;
+    sb_init(&tmp);
+
+    InterlockedExchange(&s->connected, 1);
+    set_state(s, SS_CONNECTED, NULL);
+    start_auto_log(s);
+
+    ZmodemIo zio;
+    zio.s = s;
+    zio.out = &out;
+    zio.last_progress_ms = 0;
+    zio.speed_last_ms = 0;
+    zio.speed_last_done = 0;
+    zio.speed_bps = 0.0;
+    s->zm_scanning = true;
+    zm_reset_scan(s);
+    s->zm_suppress_until = 0;
+    s->zm_done_posted = false;
+    s->zm_drain_last_ms = 0;
+    s->zm_fin_oo_since = 0;
+
+    OVERLAPPED rdov;
+    memset(&rdov, 0, sizeof rdov);
+    bool rd_pending = false;
+    char rbuf[8192];
+
+    while (!is_cancelled(s)) {
+        bool got = false;
+        DWORD got_len = 0;
+        DWORD io_err = 0;
+        bool io_failed = false;
+
+        if (rd_pending) {
+            if (WaitForSingleObject(rre, 0) == WAIT_OBJECT_0) {
+                DWORD n = 0;
+                BOOL ok = GetOverlappedResult(h, &rdov, &n, FALSE);
+                rd_pending = false;
+                if (ok) {
+                    if (n > 0) {
+                        got = true;
+                        got_len = n;
+                    }
+                } else {
+                    io_err = GetLastError();
+                    if (io_err == ERROR_OPERATION_ABORTED && is_cancelled(s)) break;
+                    io_failed = true;
+                }
+            }
+        } else {
+            memset(&rdov, 0, sizeof rdov);
+            rdov.hEvent = rre;
+            ResetEvent(rre);
+            DWORD n = 0;
+            BOOL ok = ReadFile(h, rbuf, sizeof rbuf, &n, &rdov);
+            if (ok) {
+                if (n > 0) {
+                    got = true;
+                    got_len = n;
+                }
+            } else {
+                DWORD e = GetLastError();
+                if (e == ERROR_IO_PENDING) rd_pending = true;
+                else {
+                    io_err = e;
+                    io_failed = true;
+                }
+            }
+        }
+
+        if (io_failed) {
+            if (is_cancelled(s)) break;
+            if (serial_io_error_is_disconnect(io_err)) {
+                *end_state = SS_DISCONNECTED;
+                _snprintf(end_text, end_cap, "串口设备已断开 (Windows 错误 %lu)", (unsigned long)io_err);
+            } else {
+                *end_state = SS_FAILED;
+                _snprintf(end_text, end_cap, "读取串口失败 (Windows 错误 %lu)", (unsigned long)io_err);
+            }
+            end_text[end_cap - 1] = 0;
+            goto done;
+        }
+
+        if (got) {
+            zm_process_stream(s, (const unsigned char *)rbuf, got_len, &tmp, &out, &zio);
+        }
+
+        if (s->zm && zmodem_role(s->zm) == 1) {
+            while (out.len - out.off < 131072 && zmodem_pump(s->zm)) {}
+            zm_settle_finished(s);
+        }
+        if (s->zm && zmodem_draining(s->zm) && s->zm_drain_last_ms &&
+            now_ms() - s->zm_drain_last_ms >= 2000) {
+            zmodem_stop_drain(s->zm);
+            zm_settle_finished(s);
+        }
+        zm_check_fin_timeout(s);
+
+        bool zm_abort_req = false;
+        EnterCriticalSection(&s->cs);
+        if (s->input_len) {
+            if (s->zm) {
+                if (memchr(s->input, 0x03, s->input_len)) zm_abort_req = true;
+                s->input_len = 0;
+            } else {
+                ob_append(&out, s->input, s->input_len);
+                s->input_len = 0;
+            }
+        }
+        LeaveCriticalSection(&s->cs);
+        if (zm_abort_req && s->zm && !zmodem_finished(s->zm)) {
+            zmodem_abort(s->zm, "已取消 ZMODEM 传输");
+            zm_settle_finished(s);
+        }
+
+        if (out.len > out.off) {
+            DWORD werr = 0;
+            bool wc = false;
+            if (!serial_write_all(s, h, rwe, out.data + out.off, out.len - out.off, &werr, &wc)) {
+                if (wc || is_cancelled(s)) break;
+                if (serial_io_error_is_disconnect(werr)) {
+                    *end_state = SS_DISCONNECTED;
+                    _snprintf(end_text, end_cap, "串口设备已断开 (Windows 错误 %lu)", (unsigned long)werr);
+                } else {
+                    *end_state = SS_FAILED;
+                    _snprintf(end_text, end_cap, "发送串口数据失败 (Windows 错误 %lu)", (unsigned long)werr);
+                }
+                end_text[end_cap - 1] = 0;
+                goto done;
+            }
+            out.off = 0;
+            out.len = 0;
+        }
+
+        HANDLE waits[3];
+        DWORD nw = 0;
+        if (rd_pending) waits[nw++] = rre;
+        waits[nw++] = s->wake_event;
+        waits[nw++] = s->cancel_event;
+        WaitForMultipleObjects(nw, waits, FALSE, 10);
+    }
+    *end_state = SS_DISCONNECTED;
+    str_copy(end_text, end_cap, "已断开连接");
+
+done:
+    if (rd_pending) {
+        CancelIoEx(h, &rdov);
+        WaitForSingleObject(rre, 500);
+        DWORD n = 0;
+        GetOverlappedResult(h, &rdov, &n, FALSE);
+        rd_pending = false;
+    }
+    InterlockedExchange(&s->connected, 0);
+    if (s->zm) {
+        if (zmodem_waiting_fin_oo(s->zm)) zmodem_finish_fin_oo(s->zm);
+        if (!zmodem_finished(s->zm)) zmodem_abort(s->zm, "连接已关闭，ZMODEM 传输已中止");
+        Zmodem *z = s->zm;
+        s->zm = NULL;
+        if (!s->zm_done_posted) {
+            post_zmodem_event(s, PLEX_ZMODEM_EV_DONE, zmodem_succeeded(z) ? 1 : 0, zmodem_message(z), NULL, 0, 0, 0);
+        }
+        s->zm_done_posted = false;
+        s->zm_drain_last_ms = 0;
+        s->zm_fin_oo_since = 0;
+        zmodem_destroy(z);
+    }
+    if (is_cancelled(s) && *end_state == SS_FAILED) {
+        *end_state = SS_DISCONNECTED;
+        str_copy(end_text, end_cap, "已断开连接");
+    }
+    if (rre) CloseHandle(rre);
+    if (rwe) CloseHandle(rwe);
+    CloseHandle(h);
+    free(out.data);
+    sb_free(&tmp);
+}
+
 /* ---------------- ZMODEM integration ---------------- */
 
 static void zm_cb_emit(void *ctx, const char *data, size_t len) {
@@ -1646,6 +1980,11 @@ static unsigned __stdcall worker_main(void *arg) {
         set_state(s, SS_CONNECTED, NULL);
         start_auto_log(s);
         goto connected;
+    }
+
+    if (s->profile.protocol == PLEX_PROTO_SERIAL) {
+        run_serial(s, &end_state, end_text, sizeof end_text);
+        goto cleanup;
     }
 
     set_state(s, SS_CONNECTING, NULL);
