@@ -273,14 +273,16 @@ typedef struct {
     uint32_t bg;
     uint16_t flags;
     bool selected;
+    int find; /* 0 = none, 1 = hit, 2 = current hit */
 } CellStyle;
 
-static CellStyle resolve_style(const PlexTheme *th, const PlexCell *c, bool selected, bool has_focus) {
+static CellStyle resolve_style(const PlexTheme *th, const PlexCell *c, bool selected, bool has_focus, int find) {
     CellStyle st;
     st.fg = c->fg;
     st.bg = c->bg;
     st.flags = c->flags;
     st.selected = selected;
+    st.find = find;
     if (st.flags & PLEX_ATTR_REVERSE) {
         uint32_t t = st.fg;
         st.fg = st.bg;
@@ -292,6 +294,13 @@ static CellStyle resolve_style(const PlexTheme *th, const PlexCell *c, bool sele
         st.bg = th->selection_bg;
         st.fg = th->selection_fg;
     }
+    if (find == 2) {
+        st.bg = 0xF3A03A;
+        st.fg = 0x1A1A1A;
+    } else if (find == 1) {
+        st.bg = 0xFFE27A;
+        st.fg = 0x1A1A1A;
+    }
     if (!has_focus && !selected) {
         /* Slightly dim content of unfocused panes? Keep colors normal for readability. */
     }
@@ -299,7 +308,8 @@ static CellStyle resolve_style(const PlexTheme *th, const PlexCell *c, bool sele
 }
 
 static bool style_same(const CellStyle *a, const CellStyle *b) {
-    return a->fg == b->fg && a->bg == b->bg && a->flags == b->flags && a->selected == b->selected;
+    return a->fg == b->fg && a->bg == b->bg && a->flags == b->flags && a->selected == b->selected &&
+           a->find == b->find;
 }
 
 static bool cell_selected(Pane *p, int abs_line, int col) {
@@ -308,6 +318,19 @@ static bool cell_selected(Pane *p, int abs_line, int col) {
     if (abs_line == p->sel_line0 && col < p->sel_col0) return false;
     if (abs_line == p->sel_line1 && col > p->sel_col1) return false;
     return true;
+}
+
+static int cell_find(Pane *p, int abs_line, int col) {
+    if (!p->find_hits || p->find_hit_count <= 0) return 0;
+    for (int i = 0; i < p->find_hit_count; i++) {
+        const FindHit *h = &p->find_hits[i];
+        if (h->line0 > abs_line) break;
+        if (abs_line < h->line0 || abs_line > h->line1) continue;
+        if (abs_line == h->line0 && col < h->col0) continue;
+        if (abs_line == h->line1 && col > h->col1) continue;
+        return i == p->find_hit_cur ? 2 : 1;
+    }
+    return 0;
 }
 
 static bool theme_is_light(const PlexTheme *th) {
@@ -401,22 +424,24 @@ void renderer_paint(Pane *p) {
                 while (col < f->cols) {
                     PlexCell *c = &f->cells[row * f->cols + col];
                     bool sel = cell_selected(p, abs_line, col);
+                    int fnd = cell_find(p, abs_line, col);
                     if (c->width == 0) {
                         col++;
                         continue;
                     }
-                    CellStyle st = resolve_style(th, c, sel, p->is_active);
+                    CellStyle st = resolve_style(th, c, sel, p->is_active, fnd);
                     int span = c->width == 2 ? 2 : 1;
                     int run = span;
                     while (col + run < f->cols) {
                         PlexCell *nc = &f->cells[row * f->cols + col + run];
                         if (nc->width == 0) break;
                         bool nsel = cell_selected(p, abs_line, col + run);
-                        CellStyle ns = resolve_style(th, nc, nsel, p->is_active);
+                        int nfnd = cell_find(p, abs_line, col + run);
+                        CellStyle ns = resolve_style(th, nc, nsel, p->is_active, nfnd);
                         if (ns.bg != st.bg) break;
                         run += (nc->width == 2 ? 2 : 1);
                     }
-                    if (st.bg != th->bg || st.selected) {
+                    if (st.bg != th->bg || st.selected || st.find) {
                         set_brush(r, st.bg, 1.0f);
                         fill_rect(rt, r, ox + col * cw_f, oy + row * ch_f, ox + (col + run) * cw_f, oy + row * ch_f + ch_f);
                     }
@@ -436,7 +461,8 @@ void renderer_paint(Pane *p) {
                         continue;
                     }
                     bool sel = cell_selected(p, abs_line, col);
-                    CellStyle st = resolve_style(th, c, sel, p->is_active);
+                    int fnd = cell_find(p, abs_line, col);
+                    CellStyle st = resolve_style(th, c, sel, p->is_active, fnd);
                     if (c->ch >= 0x20 && c->ch < 0x7F && c->width == 1) {
                         wchar_t buf[512];
                         int n = 0;
@@ -446,7 +472,8 @@ void renderer_paint(Pane *p) {
                             PlexCell *tc = &f->cells[row * f->cols + cc];
                             if (tc->width != 1 || tc->ch < 0x20 || tc->ch >= 0x7F) break;
                             bool tsel = cell_selected(p, abs_line, cc);
-                            CellStyle ts = resolve_style(th, tc, tsel, p->is_active);
+                            int tfnd = cell_find(p, abs_line, cc);
+                            CellStyle ts = resolve_style(th, tc, tsel, p->is_active, tfnd);
                             if (!style_same(&ts, &st)) break;
                             buf[n++] = (wchar_t)tc->ch;
                             cc++;

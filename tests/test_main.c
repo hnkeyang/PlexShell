@@ -376,6 +376,96 @@ static void test_term(void) {
     term_destroy(t);
 }
 
+static void test_term_search(void) {
+    int l0 = -1, c0 = -1, l1 = -1, c1 = -1;
+    Term *t = term_create(6, 40, 100);
+    FEED(t, "Hello World\r\nhello there HELLO\r\n");
+    /* case-insensitive literal */
+    CHECK(term_find(t, "hello", 0, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 0 && c0 == 0 && l1 == 0 && c1 == 4);
+    CHECK(term_find(t, "hello", 0, 0, 5, false, false, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 1 && c0 == 0 && l1 == 1 && c1 == 4);
+    CHECK(term_find(t, "HELLO", PLEX_FIND_CASE, 0, 6, false, false, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 1 && c0 == 12 && l1 == 1 && c1 == 16);
+    CHECK(term_find(t, "HELLO", 0, 0, 6, false, false, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 1 && c0 == 0 && l1 == 1 && c1 == 4);
+    /* case-sensitive */
+    CHECK(term_find(t, "Hello", PLEX_FIND_CASE, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 0 && c0 == 0 && c1 == 4);
+    CHECK(term_find(t, "hello", PLEX_FIND_CASE, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 1 && c0 == 0 && c1 == 4);
+    CHECK(!term_find(t, "HeLLo", PLEX_FIND_CASE, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(term_find(t, "HELLO", PLEX_FIND_CASE, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 1 && c0 == 12 && c1 == 16);
+    /* whole word */
+    CHECK(!term_find(t, "hell", PLEX_FIND_WORD, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(term_find(t, "there", PLEX_FIND_WORD, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 1 && c0 == 6 && c1 == 10);
+    /* backward */
+    CHECK(term_find(t, "hello", 0, 10, 0, true, false, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 1 && c0 == 12 && c1 == 16);
+    CHECK(term_find(t, "hello", 0, 1, 12, true, false, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 1 && c0 == 0 && c1 == 4);
+    /* wrap-around */
+    CHECK(term_find(t, "hello", 0, 1, 17, false, true, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 0 && c0 == 0 && c1 == 4);
+    CHECK(!term_find(t, "hello", 0, 1, 17, false, false, &l0, &c0, &l1, &c1));
+    CHECK(term_find(t, "hello", 0, 0, 0, true, true, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 1 && c0 == 12 && c1 == 16);
+    term_destroy(t);
+
+    /* regex */
+    Term *tr = term_create(4, 40, 100);
+    FEED(tr, "abc123def 05 xyz\r\n");
+    CHECK(term_find(tr, "\\d+", PLEX_FIND_REGEX, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 0 && c0 == 3 && c1 == 5);
+    CHECK(term_find(tr, "[a-c]+", PLEX_FIND_REGEX, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(c0 == 0 && c1 == 2);
+    CHECK(term_find(tr, "^abc", PLEX_FIND_REGEX, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(c0 == 0 && c1 == 2);
+    CHECK(term_find(tr, "xyz$", PLEX_FIND_REGEX, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(c0 == 13 && c1 == 15);
+    CHECK(term_find(tr, "x.z", PLEX_FIND_REGEX, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(c0 == 13 && c1 == 15);
+    /* literal dot is escaped */
+    CHECK(!term_find(tr, "x\\.z", PLEX_FIND_REGEX, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(term_find(tr, "1.3", PLEX_FIND_REGEX, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(c0 == 3 && c1 == 5);
+    term_destroy(tr);
+
+    /* soft-wrapped match spans physical lines */
+    Term *tw = term_create(4, 10, 100);
+    FEED(tw, "ABCDEFGHIJKLMNOPQRST\r\n");
+    CHECK(term_find(tw, "GHIJKL", 0, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 0 && c0 == 6 && l1 == 1 && c1 == 1);
+    term_destroy(tw);
+
+    /* wide characters: returned columns are screen columns */
+    Term *tc = term_create(4, 20, 100);
+    FEED(tc, "\xe4\xb8\xad\xe6\x96\x87" "abc\r\n");
+    CHECK(term_find(tc, "\xe6\x96\x87" "a", 0, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 0 && c0 == 2 && l1 == 0 && c1 == 4);
+    term_destroy(tc);
+
+    /* match inside scrollback */
+    Term *ts = term_create(5, 20, 100);
+    for (int i = 0; i < 8; i++) {
+        char line[32];
+        int n = snprintf(line, sizeof line, "L%d\r\n", i);
+        term_feed(ts, line, (size_t)n);
+    }
+    PlexFrame fs;
+    term_frame_init(&fs);
+    term_snapshot(ts, 0, &fs);
+    CHECK(fs.sb_count >= 3);
+    CHECK(term_find(ts, "L0", 0, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(l0 == 0 && c0 == 0 && l1 == 0 && c1 == 1);
+    CHECK(term_find(ts, "L7", 0, 0, 0, false, false, &l0, &c0, &l1, &c1));
+    CHECK(l0 == fs.total_lines - 2 && c0 == 0 && c1 == 1);
+    term_frame_free(&fs);
+    term_destroy(ts);
+}
+
 static void test_keymap(void) {
     int vk = 0;
     bool ctrl = false, shift = false, alt = false;
@@ -419,9 +509,10 @@ static void test_keymap(void) {
     KeyBinding kb[PLEX_MAX_KEYBINDS];
     int count = 0;
     keymap_set_defaults(kb, &count);
-    CHECK(count == 54);
+    CHECK(count == 57);
     bool found_copy = false, found_goto = false, found_tab = false;
     bool found_altn = false, found_f1 = false, found_altw = false;
+    bool found_find = false, found_f3 = false;
     for (int i = 0; i < count; i++) {
         CHECK(keymap_parse_combo(kb[i].combo, NULL, NULL, NULL, NULL));
         if (keymap_match(kb[i].combo, 'C', true, true, false) && kb[i].action == IDM_EDIT_COPY) found_copy = true;
@@ -432,6 +523,8 @@ static void test_keymap(void) {
         if (keymap_match(kb[i].combo, 'N', false, false, true) && kb[i].action == IDM_FILE_NEW_SESSION) found_altn = true;
         if (keymap_match(kb[i].combo, VK_F1, true, false, false) && kb[i].action == IDM_QUICKCMD_BASE) found_f1 = true;
         if (keymap_match(kb[i].combo, 'W', false, false, true) && kb[i].action == IDM_VIEW_CLOSE_PANE) found_altw = true;
+        if (keymap_match(kb[i].combo, 'F', true, false, false) && kb[i].action == IDM_EDIT_FIND) found_find = true;
+        if (keymap_match(kb[i].combo, VK_F3, false, true, false) && kb[i].action == IDM_EDIT_FIND_PREV) found_f3 = true;
     }
     CHECK(found_copy);
     CHECK(found_goto);
@@ -439,11 +532,14 @@ static void test_keymap(void) {
     CHECK(found_altn);
     CHECK(found_f1);
     CHECK(found_altw);
+    CHECK(found_find);
+    CHECK(found_f3);
 
     int action_count = 0;
     const KeymapAction *actions = keymap_actions(&action_count);
     CHECK(actions != NULL && action_count >= 40);
     CHECK(keymap_find_action(IDM_EDIT_COPY) != NULL);
+    CHECK(keymap_find_action(IDM_EDIT_FIND) != NULL);
     CHECK(keymap_find_action(IDM_TAB_GOTO) != NULL);
     CHECK(keymap_find_action(IDM_QUICKCMD_BASE + 11) != NULL);
     CHECK(keymap_find_action(0x7FFFFFFF) == NULL);
@@ -454,7 +550,7 @@ static void test_config_options(void) {
     config_defaults(def);
     CHECK(def->mouse_middle == 0);
     CHECK(def->mouse_right == 1);
-    CHECK(def->keybind_count == 54);
+    CHECK(def->keybind_count == 57);
     CHECK_STR_EQ(def->word_delimiters, PLEX_WORD_DELIM_DEFAULT);
     CHECK(strchr(def->word_delimiters, '\\') != NULL);
     CHECK(strchr(def->word_delimiters, '@') != NULL);
@@ -541,7 +637,7 @@ static void test_config_options(void) {
     CHECK(back->zmodem_close_on_done);
     CHECK_STR_EQ(back->zmodem_upload_dir, alt_utf8);
     CHECK_STR_EQ(back->word_delimiters, ":");
-    CHECK(back->keybind_count == 54);
+    CHECK(back->keybind_count == 57);
     CHECK_STR_EQ(back->keybinds[0].combo, "Ctrl+Shift+K");
     CHECK(back->keybinds[0].type == PLEX_KB_TYPE_STRING);
     CHECK_STR_EQ(back->keybinds[0].param, "echo hi\n");
@@ -568,7 +664,7 @@ static void test_config_options(void) {
     CHECK(back->profile_count == 1);
     CHECK_STR_EQ(back->profiles[0].name, "另一个目录会话");
     CHECK(back->startup_count == 2);
-    CHECK(back->keybind_count == 54);
+    CHECK(back->keybind_count == 57);
 
     /* version 1 settings only had the original shortcut set: newer defaults are merged in */
     wchar_t spath2[MAX_PATH];
@@ -1543,7 +1639,7 @@ static void test_settings_and_migration(void) {
     CHECK(back->scrollback_lines == 5000);
     CHECK(back->font_size == 12);
     CHECK_STR_EQ(back->last_profile, "id-one");
-    CHECK(back->keybind_count == 54);
+    CHECK(back->keybind_count == 57);
     CHECK_STR_EQ(back->keybinds[0].combo, "Ctrl+Shift+K");
     CHECK(back->keybinds[0].type == PLEX_KB_TYPE_STRING);
     CHECK_STR_EQ(back->keybinds[0].param, "echo hi\n");
@@ -1696,6 +1792,64 @@ static void test_settings_and_migration(void) {
     free(cfg);
 }
 
+static void test_settings_find_binding_merge(void) {
+    /* Version 2 settings saved before terminal Find existed must gain
+       Ctrl+F / F3 / Shift+F3 defaults on load without overriding custom keys. */
+    wchar_t ipath[MAX_PATH], jpath[MAX_PATH], ptr[MAX_PATH], migrated[MAX_PATH];
+    _snwprintf(ipath, MAX_PATH, L"%ls\\settings.ini", g_tmp);
+    _snwprintf(jpath, MAX_PATH, L"%ls\\settings.json", g_tmp);
+    _snwprintf(ptr, MAX_PATH, L"%ls\\session_dir.txt", g_tmp);
+    _snwprintf(migrated, MAX_PATH, L"%ls\\settings.json.migrated", g_tmp);
+    DeleteFileW(ipath);
+    DeleteFileW(jpath);
+    DeleteFileW(ptr);
+    DeleteFileW(migrated);
+
+    write_file_utf8(ipath, "[General]\nVersion=2\n[KeyBinding.0]\nCombo=Ctrl+Shift+K\nType=0\nAction=1010\nParam=\n");
+    Config *ini = xcalloc(1, sizeof(Config));
+    CHECK(config_load(ini));
+    bool ini_f = false, ini_f3 = false, ini_sf3 = false;
+    for (int i = 0; i < ini->keybind_count; i++) {
+        if (keymap_match(ini->keybinds[i].combo, 'F', true, false, false) &&
+            ini->keybinds[i].action == IDM_EDIT_FIND)
+            ini_f = true;
+        if (keymap_match(ini->keybinds[i].combo, VK_F3, false, false, false) &&
+            ini->keybinds[i].action == IDM_EDIT_FIND_NEXT)
+            ini_f3 = true;
+        if (keymap_match(ini->keybinds[i].combo, VK_F3, false, true, false) &&
+            ini->keybinds[i].action == IDM_EDIT_FIND_PREV)
+            ini_sf3 = true;
+    }
+    CHECK(ini_f && ini_f3 && ini_sf3);
+    CHECK_STR_EQ(ini->keybinds[0].combo, "Ctrl+Shift+K");
+    free(ini);
+    DeleteFileW(ipath);
+
+    write_file_utf8(jpath,
+                    "{\"version\":2,\"keybindings\":[{\"combo\":\"Ctrl+Shift+C\",\"type\":0,\"action\":1010,"
+                    "\"param\":\"\"}]}");
+    Config *cfg = xcalloc(1, sizeof(Config));
+    CHECK(config_load(cfg));
+    bool ctrl_f = false, f3 = false, sf3 = false;
+    for (int i = 0; i < cfg->keybind_count; i++) {
+        if (keymap_match(cfg->keybinds[i].combo, 'F', true, false, false) &&
+            cfg->keybinds[i].action == IDM_EDIT_FIND)
+            ctrl_f = true;
+        if (keymap_match(cfg->keybinds[i].combo, VK_F3, false, false, false) &&
+            cfg->keybinds[i].action == IDM_EDIT_FIND_NEXT)
+            f3 = true;
+        if (keymap_match(cfg->keybinds[i].combo, VK_F3, false, true, false) &&
+            cfg->keybinds[i].action == IDM_EDIT_FIND_PREV)
+            sf3 = true;
+    }
+    CHECK(ctrl_f && f3 && sf3);
+    free(cfg);
+    DeleteFileW(ipath);
+    DeleteFileW(jpath);
+    DeleteFileW(migrated);
+    DeleteFileW(ptr);
+}
+
 int main(void) {
     init_tmp();
     test_util();
@@ -1703,6 +1857,7 @@ int main(void) {
     test_known_hosts();
     test_logger();
     test_term();
+    test_term_search();
     test_keymap();
     test_config_options();
     test_ini();
@@ -1710,6 +1865,7 @@ int main(void) {
     test_xsh_profile_roundtrip();
     test_config_folders_links();
     test_settings_and_migration();
+    test_settings_find_binding_merge();
     test_zmodem();
     printf("plex_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

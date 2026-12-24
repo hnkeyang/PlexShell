@@ -696,3 +696,491 @@ unsigned long long term_scroll_seq(Term *t) {
     LeaveCriticalSection(&t->cs);
     return v;
 }
+
+/* ---------- search ---------- */
+
+typedef struct {
+    uint32_t cp;
+    int line;
+    int col;
+    int w;
+} SearchTok;
+
+enum {
+    RE_LIT = 0,
+    RE_ANY,
+    RE_CLASS,
+    RE_BOL,
+    RE_EOL
+};
+
+enum {
+    RE_Q_ONE = 0,
+    RE_Q_STAR,
+    RE_Q_PLUS,
+    RE_Q_OPT
+};
+
+#define RE_MAX_RANGES 16
+#define RE_MAX_ATOMS 64
+#define RE_MAX_BRANCHES 8
+
+typedef struct {
+    uint8_t kind;
+    uint8_t quant;
+    bool negate;
+    uint32_t cp;
+    uint32_t rng[RE_MAX_RANGES][2];
+    int nrng;
+} ReAtom;
+
+typedef struct {
+    ReAtom atoms[RE_MAX_ATOMS];
+    int count;
+} ReBranch;
+
+typedef struct {
+    ReBranch br[RE_MAX_BRANCHES];
+    int nbranch;
+    bool fold;
+} RePattern;
+
+static uint32_t fold_cp(uint32_t cp) {
+    if (cp >= 'A' && cp <= 'Z') return cp + 32;
+    return cp;
+}
+
+static uint32_t swap_case_cp(uint32_t cp) {
+    if (cp >= 'a' && cp <= 'z') return cp - 32;
+    if (cp >= 'A' && cp <= 'Z') return cp + 32;
+    return 0;
+}
+
+static ReAtom *re_new_atom(ReBranch *br) {
+    if (br->count >= RE_MAX_ATOMS) return NULL;
+    ReAtom *a = &br->atoms[br->count++];
+    memset(a, 0, sizeof *a);
+    a->quant = RE_Q_ONE;
+    return a;
+}
+
+static void re_add_range(ReAtom *a, uint32_t lo, uint32_t hi) {
+    if (a->nrng >= RE_MAX_RANGES) return;
+    if (lo > hi) {
+        uint32_t t = lo;
+        lo = hi;
+        hi = t;
+    }
+    a->rng[a->nrng][0] = lo;
+    a->rng[a->nrng][1] = hi;
+    a->nrng++;
+}
+
+static bool re_parse_class(const char *pat, size_t len, size_t *pos, ReAtom *a) {
+    size_t i = *pos; /* right after '[' */
+    a->kind = RE_CLASS;
+    if (i < len && pat[i] == '^') {
+        a->negate = true;
+        i++;
+    }
+    bool first = true;
+    while (i < len) {
+        if (pat[i] == ']' && !first) {
+            i++;
+            *pos = i;
+            return a->nrng > 0;
+        }
+        first = false;
+        uint32_t lo = 0;
+        int adv = utf8_decode_one(pat + i, len - i, &lo);
+        if (adv <= 0) {
+            i++;
+            continue;
+        }
+        i += (size_t)adv;
+        if (lo == '\\' && i < len) {
+            uint32_t esc = 0;
+            adv = utf8_decode_one(pat + i, len - i, &esc);
+            if (adv > 0) {
+                i += (size_t)adv;
+                lo = esc;
+            }
+        }
+        if (i < len && pat[i] == '-' && i + 1 < len && pat[i + 1] != ']') {
+            i++;
+            uint32_t hi = 0;
+            adv = utf8_decode_one(pat + i, len - i, &hi);
+            if (adv > 0) i += (size_t)adv;
+            re_add_range(a, lo, hi);
+        } else {
+            re_add_range(a, lo, lo);
+        }
+    }
+    return false; /* unterminated '[' */
+}
+
+static bool re_add_escape(ReBranch *br, uint32_t cp) {
+    ReAtom *a = re_new_atom(br);
+    if (!a) return false;
+    if (cp == 'd' || cp == 'D') {
+        a->kind = RE_CLASS;
+        a->negate = cp == 'D';
+        re_add_range(a, '0', '9');
+        return true;
+    }
+    if (cp == 'w' || cp == 'W') {
+        a->kind = RE_CLASS;
+        a->negate = cp == 'W';
+        re_add_range(a, 'a', 'z');
+        re_add_range(a, 'A', 'Z');
+        re_add_range(a, '0', '9');
+        re_add_range(a, '_', '_');
+        return true;
+    }
+    if (cp == 's' || cp == 'S') {
+        a->kind = RE_CLASS;
+        a->negate = cp == 'S';
+        re_add_range(a, ' ', ' ');
+        re_add_range(a, '\t', '\t');
+        return true;
+    }
+    a->kind = RE_LIT;
+    if (cp == 't') cp = '\t';
+    else if (cp == 'n') cp = '\n';
+    else if (cp == 'r') cp = '\r';
+    a->cp = cp;
+    return true;
+}
+
+static bool re_parse(const char *pat, bool fold, RePattern *out) {
+    memset(out, 0, sizeof *out);
+    out->fold = fold;
+    out->nbranch = 1;
+    size_t len = strlen(pat);
+    size_t i = 0;
+    int cur = 0;
+    while (i < len) {
+        if (cur >= RE_MAX_BRANCHES) return false;
+        ReBranch *br = &out->br[cur];
+        uint32_t cp = 0;
+        int adv = utf8_decode_one(pat + i, len - i, &cp);
+        if (adv <= 0) {
+            i++;
+            continue;
+        }
+        if (cp == '|') {
+            out->nbranch++;
+            cur++;
+            i += (size_t)adv;
+            continue;
+        }
+        if (cp == '*' || cp == '+' || cp == '?') {
+            /* Quantifier applied to the previous atom. */
+            if (br->count > 0) {
+                ReAtom *prev = &br->atoms[br->count - 1];
+                if (prev->kind != RE_BOL && prev->kind != RE_EOL) {
+                    prev->quant = cp == '*' ? RE_Q_STAR : (cp == '+' ? RE_Q_PLUS : RE_Q_OPT);
+                }
+            }
+            i += (size_t)adv;
+            continue;
+        }
+        i += (size_t)adv;
+        if (cp == '^' || cp == '$') {
+            ReAtom *a = re_new_atom(br);
+            if (!a) return false;
+            a->kind = cp == '^' ? RE_BOL : RE_EOL;
+            continue;
+        }
+        if (cp == '.') {
+            ReAtom *a = re_new_atom(br);
+            if (!a) return false;
+            a->kind = RE_ANY;
+            continue;
+        }
+        if (cp == '[') {
+            ReAtom *a = re_new_atom(br);
+            if (!a) return false;
+            if (!re_parse_class(pat, len, &i, a)) return false;
+            continue;
+        }
+        if (cp == '\\') {
+            if (i >= len) {
+                ReAtom *a = re_new_atom(br);
+                if (!a) return false;
+                a->kind = RE_LIT;
+                a->cp = '\\';
+                continue;
+            }
+            uint32_t esc = 0;
+            adv = utf8_decode_one(pat + i, len - i, &esc);
+            if (adv <= 0) {
+                i++;
+                continue;
+            }
+            i += (size_t)adv;
+            if (!re_add_escape(br, esc)) return false;
+            continue;
+        }
+        ReAtom *a = re_new_atom(br);
+        if (!a) return false;
+        a->kind = RE_LIT;
+        a->cp = cp;
+        if (fold && cp >= 'A' && cp <= 'Z') a->cp = cp + 32;
+    }
+    return out->nbranch > 0;
+}
+
+static bool re_class_in(const ReAtom *a, uint32_t cp) {
+    for (int i = 0; i < a->nrng; i++) {
+        if (cp >= a->rng[i][0] && cp <= a->rng[i][1]) return true;
+    }
+    return false;
+}
+
+static bool re_class_match(const ReAtom *a, uint32_t cp, bool fold) {
+    bool in = re_class_in(a, cp);
+    if (!in && fold) {
+        uint32_t alt = swap_case_cp(cp);
+        if (alt) in = re_class_in(a, alt);
+    }
+    return a->negate ? !in : in;
+}
+
+static bool re_single(const ReAtom *a, const SearchTok *toks, int n, int pos, bool fold) {
+    switch (a->kind) {
+        case RE_BOL:
+            return pos == 0;
+        case RE_EOL:
+            return pos == n;
+        case RE_ANY:
+            return pos < n;
+        case RE_LIT: {
+            if (pos >= n) return false;
+            uint32_t c = toks[pos].cp;
+            if (fold) return fold_cp(c) == fold_cp(a->cp);
+            return c == a->cp;
+        }
+        case RE_CLASS: {
+            if (pos >= n) return false;
+            return re_class_match(a, toks[pos].cp, fold);
+        }
+        default:
+            return false;
+    }
+}
+
+static bool re_match_atoms(const ReBranch *br, int idx, const SearchTok *toks, int n, int pos, bool fold, int *end) {
+    if (idx >= br->count) {
+        *end = pos;
+        return true;
+    }
+    const ReAtom *a = &br->atoms[idx];
+    if (a->kind == RE_BOL || a->kind == RE_EOL) {
+        if (!re_single(a, toks, n, pos, fold)) return false;
+        return re_match_atoms(br, idx + 1, toks, n, pos, fold, end);
+    }
+    if (a->quant == RE_Q_ONE) {
+        if (!re_single(a, toks, n, pos, fold)) return false;
+        return re_match_atoms(br, idx + 1, toks, n, pos + 1, fold, end);
+    }
+    if (a->quant == RE_Q_OPT) {
+        if (re_single(a, toks, n, pos, fold) && re_match_atoms(br, idx + 1, toks, n, pos + 1, fold, end)) return true;
+        return re_match_atoms(br, idx + 1, toks, n, pos, fold, end);
+    }
+    int minrep = a->quant == RE_Q_PLUS ? 1 : 0;
+    int cnt = 0;
+    while (re_single(a, toks, n, pos + cnt, fold)) cnt++;
+    for (int k = cnt; k >= minrep; k--) {
+        if (re_match_atoms(br, idx + 1, toks, n, pos + k, fold, end)) return true;
+    }
+    return false;
+}
+
+static int re_match_here(const RePattern *pat, const SearchTok *toks, int n, int pos) {
+    for (int b = 0; b < pat->nbranch; b++) {
+        int end = -1;
+        if (re_match_atoms(&pat->br[b], 0, toks, n, pos, pat->fold, &end)) return end;
+    }
+    return -1;
+}
+
+typedef struct {
+    const SearchTok *toks;
+    int n;
+    bool is_re;
+    const RePattern *re;
+    const uint32_t *qcps;
+    int qn;
+    bool fold;
+} MatchCtx;
+
+static bool search_word_ok(const SearchTok *toks, int n, int s, int e) {
+    if (s > 0 && word_char(toks[s - 1].cp, PLEX_WORD_DELIM_DEFAULT) &&
+        word_char(toks[s].cp, PLEX_WORD_DELIM_DEFAULT)) {
+        return false;
+    }
+    if (e < n && word_char(toks[e].cp, PLEX_WORD_DELIM_DEFAULT) &&
+        word_char(toks[e - 1].cp, PLEX_WORD_DELIM_DEFAULT)) {
+        return false;
+    }
+    return true;
+}
+
+/* Returns exclusive end token index of a match starting at i, or -1. */
+static int search_match_at(const MatchCtx *mc, int i, bool word) {
+    int end = -1;
+    if (mc->is_re) {
+        end = re_match_here(mc->re, mc->toks, mc->n, i);
+        if (end <= i) return -1;
+    } else {
+        if (i + mc->qn > mc->n) return -1;
+        for (int k = 0; k < mc->qn; k++) {
+            uint32_t c = mc->toks[i + k].cp;
+            uint32_t q = mc->qcps[k];
+            if (mc->fold) {
+                c = fold_cp(c);
+                q = fold_cp(q);
+            }
+            if (c != q) return -1;
+        }
+        end = i + mc->qn;
+    }
+    if (word && !search_word_ok(mc->toks, mc->n, i, end)) return -1;
+    return end;
+}
+
+static int build_group_tokens(Term *t, int sb_disp, int gs, int ge, PlexCell *scratch, int scratch_cap,
+                              SearchTok **toks_ptr, int *cap_ptr) {
+    int n = 0;
+    for (int line = gs; line <= ge; line++) {
+        int cols = 0;
+        if (!line_cells_locked(t, 0, line, sb_disp, scratch, scratch_cap, &cols)) continue;
+        for (int c = 0; c < cols; c++) {
+            PlexCell *cell = &scratch[c];
+            if (cell->width == 0) continue;
+            if (n >= *cap_ptr) {
+                int nc = *cap_ptr * 2 + 32;
+                *toks_ptr = xrealloc(*toks_ptr, (size_t)nc * sizeof(SearchTok));
+                *cap_ptr = nc;
+            }
+            SearchTok *tk = &(*toks_ptr)[n++];
+            tk->cp = cell->ch;
+            tk->line = line;
+            tk->col = c;
+            tk->w = cell->width == 2 ? 2 : 1;
+            if (cell->width == 2) c++; /* skip the continuation column */
+        }
+        if (line == ge) {
+            while (n > 0 && (*toks_ptr)[n - 1].cp == ' ') n--;
+        }
+    }
+    return n;
+}
+
+bool term_find(Term *t, const char *query, int flags, int start_line, int start_col, bool backward, bool wrap,
+               int *out_line0, int *out_col0, int *out_line1, int *out_col1) {
+    if (!t || !query || !query[0]) return false;
+    bool fold = (flags & PLEX_FIND_CASE) == 0;
+    bool is_re = (flags & PLEX_FIND_REGEX) != 0;
+    bool word = (flags & PLEX_FIND_WORD) != 0;
+    RePattern rep;
+    uint32_t qcps[256];
+    int qn = 0;
+    if (is_re) {
+        if (!re_parse(query, fold, &rep)) return false;
+    } else {
+        size_t qlen = strlen(query);
+        size_t qi = 0;
+        while (qi < qlen && qn < 255) {
+            uint32_t cp = 0;
+            int adv = utf8_decode_one(query + qi, qlen - qi, &cp);
+            if (adv <= 0) {
+                qi++;
+                continue;
+            }
+            qi += (size_t)adv;
+            qcps[qn++] = cp;
+        }
+        if (qn == 0) return false;
+    }
+
+    EnterCriticalSection(&t->cs);
+    int sb_disp = t->alt_screen ? 0 : t->sb_count;
+    int total = sb_disp + t->rows;
+    if (total <= 0 || t->cols <= 0) {
+        LeaveCriticalSection(&t->cs);
+        return false;
+    }
+    int scratch_cap = t->cols;
+    PlexCell *scratch = xmalloc((size_t)scratch_cap * sizeof(PlexCell));
+    int cap = scratch_cap + 64;
+    SearchTok *toks = xmalloc((size_t)cap * sizeof(SearchTok));
+    MatchCtx mc;
+    mc.is_re = is_re;
+    mc.re = is_re ? &rep : NULL;
+    mc.qcps = qcps;
+    mc.qn = qn;
+    mc.fold = fold;
+
+    bool found = false;
+    int fl0 = 0, fc0 = 0, fl1 = 0, fc1 = 0;
+    int passes = wrap ? 2 : 1;
+    for (int pass = 0; pass < passes && !found; pass++) {
+        if (!backward) {
+            for (int gs = 0; gs < total && !found;) {
+                int ge = gs;
+                while (ge + 1 < total && line_is_continuation_locked(t, sb_disp, ge + 1)) ge++;
+                int n = build_group_tokens(t, sb_disp, gs, ge, scratch, scratch_cap, &toks, &cap);
+                mc.toks = toks;
+                mc.n = n;
+                for (int i = 0; i < n && !found; i++) {
+                    if (pass == 0) {
+                        int l = toks[i].line, c = toks[i].col;
+                        if (l < start_line || (l == start_line && c < start_col)) continue;
+                    }
+                    int end = search_match_at(&mc, i, word);
+                    if (end <= i) continue;
+                    fl0 = toks[i].line;
+                    fc0 = toks[i].col;
+                    fl1 = toks[end - 1].line;
+                    fc1 = toks[end - 1].col + toks[end - 1].w - 1;
+                    found = true;
+                }
+                gs = ge + 1;
+            }
+        } else {
+            int ge = total - 1;
+            while (ge >= 0 && !found) {
+                int gs = ge;
+                while (gs > 0 && line_is_continuation_locked(t, sb_disp, gs)) gs--;
+                int n = build_group_tokens(t, sb_disp, gs, ge, scratch, scratch_cap, &toks, &cap);
+                mc.toks = toks;
+                mc.n = n;
+                for (int i = n - 1; i >= 0 && !found; i--) {
+                    if (pass == 0) {
+                        int l = toks[i].line, c = toks[i].col;
+                        if (!(l < start_line || (l == start_line && c < start_col))) continue;
+                    }
+                    int end = search_match_at(&mc, i, word);
+                    if (end <= i) continue;
+                    fl0 = toks[i].line;
+                    fc0 = toks[i].col;
+                    fl1 = toks[end - 1].line;
+                    fc1 = toks[end - 1].col + toks[end - 1].w - 1;
+                    found = true;
+                }
+                ge = gs - 1;
+            }
+        }
+    }
+    free(toks);
+    free(scratch);
+    LeaveCriticalSection(&t->cs);
+    if (!found) return false;
+    if (out_line0) *out_line0 = fl0;
+    if (out_col0) *out_col0 = fc0;
+    if (out_line1) *out_line1 = fl1;
+    if (out_col1) *out_col1 = fc1;
+    return true;
+}

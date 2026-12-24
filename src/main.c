@@ -380,6 +380,11 @@ static HMENU build_menu(void) {
     AppendMenuW(edit, MF_STRING, IDM_EDIT_COPY, L"复制(&C)\tCtrl+Insert / Ctrl+Shift+C");
     AppendMenuW(edit, MF_STRING, IDM_EDIT_PASTE, L"粘贴(&P)\tShift+Insert / Ctrl+V");
     AppendMenuW(edit, MF_STRING, IDM_EDIT_SELECT_ALL, L"全选(&A)\tCtrl+Shift+A");
+    AppendMenuW(edit, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(edit, MF_STRING, IDM_EDIT_FIND, L"查找(&F)...\tCtrl+F");
+    AppendMenuW(edit, MF_STRING, IDM_EDIT_FIND_NEXT, L"查找下一个(&N)\tF3");
+    AppendMenuW(edit, MF_STRING, IDM_EDIT_FIND_PREV, L"向上查找(&P)\tShift+F3");
+    AppendMenuW(edit, MF_STRING, IDM_EDIT_FIND_CLEAR, L"清除查找标记(&L)");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)edit, L"编辑(&E)");
 
     AppendMenuW(view, MF_STRING, IDM_VIEW_PANEL, L"会话(&O)...\tAlt+O");
@@ -715,6 +720,23 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case IDM_EDIT_SELECT_ALL:
                     if (p) pane_select_all(p);
                     break;
+                case IDM_EDIT_FIND:
+                    if (p) dialogs_show_find(hwnd, p);
+                    break;
+                case IDM_EDIT_FIND_NEXT:
+                case IDM_EDIT_FIND_PREV:
+                    if (p) {
+                        if (p->find_query[0]) {
+                            if (!pane_find_repeat(p, id == IDM_EDIT_FIND_PREV)) MessageBeep(MB_ICONASTERISK);
+                            focus_active_pane();
+                        } else {
+                            dialogs_show_find(hwnd, p);
+                        }
+                    }
+                    break;
+                case IDM_EDIT_FIND_CLEAR:
+                    if (p) pane_find_clear(p);
+                    break;
                 case IDM_VIEW_PANEL:
                     dialogs_show_sessions(hwnd);
                     focus_active_pane();
@@ -854,6 +876,7 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_DESTROY:
             g_app.closing = true;
+            dialogs_find_close();
             if (g_app.cfg) {
                 g_app.cfg->restore_count = 0;
                 for (int i = 0; i < g_app.tab_count; i++) {
@@ -1015,6 +1038,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (dialogs_find_handle_msg(&msg)) continue;
         if ((msg.message == WM_SYSKEYDOWN || msg.message == WM_KEYDOWN) && g_app.main &&
             IsWindow(g_app.main) && (msg.hwnd == g_app.main || IsChild(g_app.main, msg.hwnd))) {
             bool alt = (msg.lParam & (1 << 29)) != 0 || (GetKeyState(VK_MENU) & 0x8000) != 0;

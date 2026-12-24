@@ -15,6 +15,11 @@ typedef struct Tab Tab;
 typedef struct SplitNode SplitNode;
 typedef struct App App;
 
+typedef struct {
+    int line0, col0; /* unified absolute start (inclusive) */
+    int line1, col1; /* unified absolute end (inclusive) */
+} FindHit;
+
 struct Pane {
     Tab *tab;
     HWND hwnd;
@@ -80,6 +85,15 @@ struct Pane {
     int pw_retry_len;
     bool pw_override_pending;
     char pw_override[512];
+
+    /* Terminal search state: query, flags and all hits for the current term. */
+    FindHit *find_hits;
+    int find_hit_count;
+    int find_hit_cap;
+    int find_hit_cur; /* index of current hit, -1 = none */
+    char find_query[256];
+    int find_flags;
+    bool find_backward; /* last search direction (true = upward) */
 
     Renderer *renderer;
     int dpi;
@@ -234,6 +248,11 @@ void pane_paste(Pane *p);
 void pane_select_all(Pane *p);
 void pane_send_quick_cmd(Pane *p, const char *text, bool append_enter);
 void pane_clear_selection(Pane *p);
+bool pane_find(Pane *p, const char *query, int flags, bool backward, bool wrap);
+bool pane_find_mark_all(Pane *p, const char *query, int flags);
+bool pane_find_repeat(Pane *p, bool backward);
+void pane_find_clear(Pane *p);
+void pane_find_reset(Pane *p);
 void pane_invalidate(Pane *p);
 void pane_open_context_menu(Pane *p, int screen_x, int screen_y, HWND from_hwnd);
 void pane_request_size(Pane *p);
@@ -270,6 +289,10 @@ void dialogs_show_session(HWND parent, int profile_index);
 void dialogs_show_sessions(HWND parent);
 void dialogs_show_session_in_folder(HWND parent, int profile_index, const char *folder);
 void dialogs_show_quick(HWND parent);
+void dialogs_show_find(HWND parent, Pane *p);
+void dialogs_find_close(void);
+void dialogs_find_close_for_pane(Pane *p);
+bool dialogs_find_handle_msg(MSG *msg);
 void dialogs_show_options(HWND parent);
 bool dialogs_show_quickcmd(HWND parent, bool edit, QuickCmd *cmd);
 bool dialogs_ask_prompt(HWND parent, const wchar_t *title, const wchar_t *text, bool echo, wchar_t *out, size_t cap);

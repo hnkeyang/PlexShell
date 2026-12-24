@@ -3,6 +3,7 @@
 #include "core/keymap.h"
 #include "core/style.h"
 #include "core/xsh.h"
+#include "ui/resource.h"
 
 #include <cJSON.h>
 #include <dpapi.h>
@@ -872,6 +873,35 @@ bool config_load(Config *cfg) {
         }
     }
     free(dir);
+
+    /* Older configs (version 2 and below) predate some default shortcuts such as
+       terminal Find (Ctrl+F / F3 / Shift+F3). Add missing defaults for those
+       actions when the action and combo are both still unbound. */
+    {
+        static const int ensure_actions[] = {IDM_EDIT_FIND, IDM_EDIT_FIND_NEXT, IDM_EDIT_FIND_PREV};
+        KeyBinding defs[PLEX_MAX_KEYBINDS];
+        int defc = 0;
+        keymap_set_defaults(defs, &defc);
+        for (size_t k = 0; k < sizeof ensure_actions / sizeof ensure_actions[0]; k++) {
+            int act = ensure_actions[k];
+            const KeyBinding *def = NULL;
+            for (int i = 0; i < defc; i++) {
+                if (defs[i].type == PLEX_KB_TYPE_MENU && defs[i].action == act) {
+                    def = &defs[i];
+                    break;
+                }
+            }
+            if (!def) continue;
+            bool have_action = false, covered = false;
+            for (int j = 0; j < cfg->keybind_count; j++) {
+                if (cfg->keybinds[j].type == PLEX_KB_TYPE_MENU && cfg->keybinds[j].action == act) have_action = true;
+                if (str_ieq(cfg->keybinds[j].combo, def->combo)) covered = true;
+            }
+            if (!have_action && !covered && cfg->keybind_count < PLEX_MAX_KEYBINDS) {
+                cfg->keybinds[cfg->keybind_count++] = *def;
+            }
+        }
+    }
 
     config_load_sessions_from_dir(cfg, NULL);
     return true;

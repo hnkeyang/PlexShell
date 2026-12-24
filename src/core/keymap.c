@@ -187,6 +187,10 @@ const KeymapAction *keymap_actions(int *count) {
         {IDM_EDIT_COPY, "编辑", "复制"},
         {IDM_EDIT_PASTE, "编辑", "粘贴"},
         {IDM_EDIT_SELECT_ALL, "编辑", "全选"},
+        {IDM_EDIT_FIND, "编辑", "查找"},
+        {IDM_EDIT_FIND_NEXT, "编辑", "查找下一个"},
+        {IDM_EDIT_FIND_PREV, "编辑", "向上查找"},
+        {IDM_EDIT_FIND_CLEAR, "编辑", "清除查找标记"},
         {IDM_VIEW_PANEL, "查看", "会话"},
         {IDM_VIEW_TOOLBAR, "查看", "工具栏"},
         {IDM_VIEW_TABBAR, "查看", "标签栏"},
@@ -252,6 +256,9 @@ void keymap_set_defaults(KeyBinding *list, int *count) {
     add_default(list, count, "Ctrl+Shift+C", IDM_EDIT_COPY, "");
     add_default(list, count, "Ctrl+Shift+V", IDM_EDIT_PASTE, "");
     add_default(list, count, "Ctrl+Shift+A", IDM_EDIT_SELECT_ALL, "");
+    add_default(list, count, "Ctrl+F", IDM_EDIT_FIND, "");
+    add_default(list, count, "F3", IDM_EDIT_FIND_NEXT, "");
+    add_default(list, count, "Shift+F3", IDM_EDIT_FIND_PREV, "");
     add_default(list, count, "Ctrl+Insert", IDM_EDIT_COPY, "");
     add_default(list, count, "Shift+Insert", IDM_EDIT_PASTE, "");
     add_default(list, count, "Ctrl+V", IDM_EDIT_PASTE, "");

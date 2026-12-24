@@ -403,6 +403,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 - `term_select_word(t, abs_line, col, &sl,&sc,&el,&ec)`：按 `word_char` 规则（字母数字及 `_ - . / : @ % + ~ = ? & # ,`、非 ASCII 视为词字符）扩展选区；非词字符（如空格）则选择连续相同字符。
 - `term_copy_range`：在统一绝对坐标上按行提取；越过软换行继续拼接、不插 CRLF；每行去除尾部空格；跨行用 `\r\n` 连接；宽字符正确跳过尾格/自动吸收。
+- `term_find(t, query, flags, start_line, start_col, backward, wrap, &l0,&c0,&l1,&c1)`：在统一绝对坐标上跨回滚缓冲与当前屏搜索，`flags` 为 `PLEX_FIND_CASE`（1，区分大小写）、`PLEX_FIND_WORD`（2，全字匹配，按 `word_char` 判断相邻词字符）、`PLEX_FIND_REGEX`（4，内置小型回溯正则引擎：`.` `*` `+` `?` `[]` `[^]` `^` `$` `\d/\w/\s` 及其反义、`|` 分支、`\` 转义）；通过 `line_cells_locked` 读取物理行并用 `line_is_continuation_locked` 把软换行续行合并为逻辑行（匹配可跨行），结果起止为物理绝对行/列（结束列按宽字符宽度取闭区间末列）；向前查找首个起点不早于 `(start_line,start_col)` 的匹配，向后查找最后一个起点早于该位置的匹配，`wrap` 允许首尾回绕；每行末尾空白不参与匹配。
 
 ### 7.6 快照
 
@@ -419,7 +420,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
   2. 清屏为 `PLEX_THEME_BG`（黑）；
   3. 取 `t = pane_display_term(p)`（本地 Shell 或远端会话终端）；若为空则绘制未连接占位提示；
   4. 否则先 `term_snapshot(t, p->scroll_offset, &p->frame)`；
-  5. 背景层：按行合并连续相同背景色的单元格批量 `FillRectangle`，覆盖选区底色 `#3A6EA5`（选中格前景白色）；
+  5. 背景层：按行合并连续相同背景色的单元格批量 `FillRectangle`，覆盖选区底色 `#3A6EA5`（选中格前景白色）；查找命中由 `cell_find`（`Pane.find_hits/find_hit_cur`）叠加高亮：当前命中橙色 `#F3A03A`、其他命中黄色 `#FFE27A`，命中文字统一深色 `#1A1A1A`（优先级高于选区）；
   6. 文字层：ASCII 可打印字符按相同样式批量 `DrawText`；非 ASCII 与 CJK 逐字符绘制（宽字符占 2 格并水平居中）；处理下划线/删除线/隐藏属性；
   7. 光标（活动窗格半透明块 / 非活动窗格空心框）；
   8. IME 内联组合预览（在当前光标位置绘制深蓝底白字的 `p->comp` 与下划线）；
@@ -439,17 +440,17 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 窗口类 | 创建者 | 说明 |
 | --- | --- | --- |
 | `PlexShellMainWindow` | `main.c` | 顶层窗口：系统标题栏与菜单栏；客户区放工具栏、标签栏、会话管理器、标签视图区、状态栏；无边框拖拽逻辑交给系统 |
-| `PlexToolbar` | `chrome_create` | 经典工具栏：8 个带自绘图标的按钮（新建、会话、左右分屏、上下分屏、复制、粘贴、日志、断开；快速连接仅保留在文件菜单）；“会话”按钮右侧紧邻一个小三角下拉按钮（`g_tb_arrow_rc`，`toolbar_open_session_menu`），点击弹出目录树菜单：顶部“打开(O)... Alt+O”（`dialogs_show_sessions` 弹出会话窗口）与“本地Shell(L)”（新建本地 Shell 标签），分隔线后按文件夹生成子菜单（默认折叠、鼠标悬停展开，嵌套文件夹逐级展开；根目录会话直接列出在末尾），选择会话经 `App_ConnectInActivePaneOrNewTab` 连接；“会话”按钮本身（`IDM_VIEW_PANEL`）与 `查看 → 会话... Alt+O` 同样弹出会话窗口；悬停高亮、按下效果、禁用变灰；不可用时按钮点击无效并提示；每个按钮通过 `ToolbarItem.tip` 与子窗口 tooltip（`TTF_SUBCLASS`，`toolbar_sync_tips` 在按钮矩形/DPI 变化时重建工具）悬停显示功能名称与快捷键（如 `新建会话 (Alt+N)`、`复制选区 (Ctrl+Insert / Ctrl+Shift+C)`） |
+| `PlexToolbar` | `chrome_create` | 经典工具栏：9 个带自绘图标的按钮（新建、会话、左右分屏、上下分屏、复制、粘贴、查找、日志、断开；快速连接仅保留在文件菜单）；“会话”按钮右侧紧邻一个小三角下拉按钮（`g_tb_arrow_rc`，`toolbar_open_session_menu`），点击弹出目录树菜单：顶部“打开(O)... Alt+O”（`dialogs_show_sessions` 弹出会话窗口）与“本地Shell(L)”（新建本地 Shell 标签），分隔线后按文件夹生成子菜单（默认折叠、鼠标悬停展开，嵌套文件夹逐级展开；根目录会话直接列出在末尾），选择会话经 `App_ConnectInActivePaneOrNewTab` 连接；“会话”按钮本身（`IDM_VIEW_PANEL`）与 `查看 → 会话... Alt+O` 同样弹出会话窗口；悬停高亮、按下效果、禁用变灰；不可用时按钮点击无效并提示；每个按钮通过 `ToolbarItem.tip` 与子窗口 tooltip（`TTF_SUBCLASS`，`toolbar_sync_tips` 在按钮矩形/DPI 变化时重建工具）悬停显示功能名称与快捷键（如 `新建会话 (Alt+N)`、`复制选区 (Ctrl+Insert / Ctrl+Shift+C)`） |
 | `PlexLinkBar` | `chrome_create` | 链接栏（工具栏与标签栏之间）：显示 `folder` 为 `Links` 的会话（即 `Links\` 目录下的 `.xsh` 文件）；最左侧为 Xshell 风格的“小窗口+右箭头”添加按钮（悬停提示“添加到链接栏”，`App_AddActiveSessionToLinks` 把当前活动窗格的会话移入 `Links\` 目录：已有会话用 `sessions_add_to_links` 移动 `.xsh` 文件，临时会话先在 `Links\` 新建 `.xsh`，同文件夹重名追加序号）；链接项带书签图标，点击通过 `App_ConnectInActivePaneOrNewTab` 打开会话（活动窗格为本地 Shell 时直接复用当前窗格，否则在新标签页连接）；按住拖动可调整链接顺序（`App_MoveLinkSession`，仅调整运行期内存顺序，不写回文件） |
-| `PlexTabBar` | `chrome_create` | 标签栏：标签显示为“序号 标题”（序号为标签在 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），编号左侧绘制连接状态圆点（绿=已连接、橙=连接中、蓝=认证/打开中、红=未连接/失败；非当前标签收到远端输出时改为蓝底白色叹号徽标，切回后恢复为状态圆点）；宽度随显示文本自适应（最小 122 px、最大 224 px，含圆点预留，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建标签页并直接进入本地 Shell（不弹出快速连接；`+` 按钮宽 28 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白同样新建本地 Shell 标签 |
+| `PlexTabBar` | `chrome_create` | 标签栏：标签显示为“序号 标题”（序号为标签在 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），编号左侧绘制连接状态圆点（绿=已连接、橙=连接中、蓝=认证/打开中、红=未连接/失败；非当前标签收到远端输出时改为蓝底白色叹号徽标，切回后恢复为状态圆点）；宽度随显示文本自适应（最小 68 px、最大 224 px，含圆点预留，标签上边距 2px、关闭按钮 14px，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建标签页并直接进入本地 Shell（不弹出快速连接；`+` 按钮宽 24 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白同样新建本地 Shell 标签 |
 | `PlexPanel` | `chrome_create` | 会话管理器面板：标题“会话管理器”；按文件夹分组显示会话（文件夹头行 + 会话行，根目录空串分组排最前，其余按名称不区分大小写排序）；底部“新建/编辑/复制/删除”按钮；右键菜单：会话项“连接/编辑/复制/删除/添加到链接栏（非 Links 时）/移动到文件夹...”，文件夹头“新建会话.../新建(子)文件夹.../重命名文件夹.../删除文件夹/刷新（Links 文件夹不显示重命名/删除）”，空白处“新建文件夹.../刷新”；双击会话连接；选中项高亮；滚轮滚动 |
 | `PlexStatusBar` | `chrome_create` | 状态栏：连接状态圆点与 `SSH2 user@host:port 状态`（Telnet 会话为 `TELNET host:port 状态`，串口会话为 `SERIAL 端口 波特率 8N1 状态`；失败时显示错误摘要）、当前窗格尺寸 `尺寸: 列x行`、日志状态 `日志: 记录中/关闭`、`PlexShell 版本` |
-| `PlexQuickBar` | `chrome_create` | 快速命令栏（状态栏上方，高 28px 按 DPI 缩放）：按 `quick_cmds` 顺序绘制命令按钮（名称前加序号如 `1. 名称`，对应第 1 条命令的 `Ctrl+F1`；名称优先，否则命令文本，自适应宽度并省略过长文本），悬停高亮；左键单击按钮调用 `App_TriggerQuickCommand` 向活动窗格发送命令；双击空白处弹出“添加快速命令”对话框；右键按钮弹出“编辑/删除”菜单；空栏显示提示“双击空白处添加快速命令（快捷键 Ctrl+F1 起）” |
+| `PlexQuickBar` | `chrome_create` | 快速命令栏（状态栏上方，高 24px 按 DPI 缩放）：按 `quick_cmds` 顺序绘制命令按钮（名称前加序号如 `1. 名称`，对应第 1 条命令的 `Ctrl+F1`；名称优先，否则命令文本，自适应宽度并省略过长文本），悬停高亮；左键单击按钮调用 `App_TriggerQuickCommand` 向活动窗格发送命令；双击空白处弹出“添加快速命令”对话框；右键按钮弹出“编辑/删除”菜单；空栏显示提示“双击空白处添加快速命令（快捷键 Ctrl+F1 起）” |
 | `PlexTabView` | `tabview_create` | 每个标签页的容器窗口，负责布局子窗格与分隔条（`WM_SIZE` → `tabview_layout`）；隐藏非活动标签视图 |
 | `PlexSplitter` | `app.c`（`node_new_split`） | 6px（DPI 缩放）分隔条，悬停/拖动调整 `ratio`，双击恢复 50/50 |
 | `PlexPane` | `pane_create` | 终端窗格：绘制终端（远端会话或本地 Shell）、所有键盘/IME/鼠标交互、右键菜单、会话事件处理 |
 
-`chrome_layout(app)`（`WM_SIZE` 与显示/隐藏切换时调用）自顶向下计算：工具栏高度 `chrome_toolbar_height()`、标签栏 `chrome_tabbar_height()`、会话管理器宽度 `chrome_panel_width()`；底部自下而上放置状态栏（`chrome_status_height()`）与快速命令栏（`chrome_quickbar_height()`，位于状态栏上方），然后放置各控件窗口、活动标签视图（其余标签视图隐藏并保持尺寸）、以及各标签的 `tabview_layout`。主窗口设置最小尺寸 640×420（按 DPI 缩放）。
+`chrome_layout(app)`（`WM_SIZE` 与显示/隐藏切换时调用）自顶向下计算：工具栏高度 `chrome_toolbar_height()`（20px）、链接栏 `chrome_linkbar_height()`（24px）、标签栏 `chrome_tabbar_height()`（24px）、会话管理器宽度 `chrome_panel_width()`；底部自下而上放置状态栏（`chrome_status_height()`，22px）与快速命令栏（`chrome_quickbar_height()`，24px，位于状态栏上方），以上像素值均在 96 DPI 下定义并按 DPI 缩放；随后放置各控件窗口、活动标签视图（其余标签视图隐藏并保持尺寸）、以及各标签的 `tabview_layout`。会话管理器行高：标题 24px、文件夹头 20px、会话行 22px、底部按钮区 28px。主窗口设置最小尺寸 640×420（按 DPI 缩放）。
 
 ### 9.2 菜单与命令
 
@@ -462,6 +463,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 编辑 | 复制 | `IDM_EDIT_COPY` (1010) | 当前活动窗格有选区时可用 |
 | 编辑 | 粘贴 | `IDM_EDIT_PASTE` (1011) | 已连接时可用 |
 | 编辑 | 全选 | `IDM_EDIT_SELECT_ALL` (1012) | 选中当前屏幕可见区域 |
+| 编辑 | 查找... / 查找下一个 / 向上查找 / 清除查找标记 | `IDM_EDIT_FIND` (1013) / `_NEXT` (1014) / `_PREV` (1015) / `_CLEAR` (1016) | 打开非模态查找窗口（`IDD_FIND`，不阻塞主窗口与终端）；`F3` / `Shift+F3` 复用上次查询继续查找；清除当前窗格命中标记 |
 | 查看 | 会话 | 1020 (`IDM_VIEW_PANEL`) | 弹出“会话”窗口（`dialogs_show_sessions`，`IDD_SESSIONS`），`Alt+O` |
 | 查看 | 工具栏/标签栏 | 1021–1022 | 切换显示，菜单勾选与工具栏状态同步；快捷键 `Alt+T` / `Alt+B` |
 | 查看 | 状态栏 | 1023 (`IDM_VIEW_STATUSBAR`) | 切换 `g_app.show_statusbar`（同步 `settings.ini` 的 `[General] ShowStatusBar`）并重新布局，`Alt+U` |
@@ -511,6 +513,8 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `Shift+Insert` / `Ctrl+V` / `Ctrl+Shift+V` | 粘贴剪贴板文本（多行时按设置确认；bracketed paste；LF/CRLF → CR） |
 | `Ctrl+A` | 发送 `^A`（0x01）给远端；本地 Shell 中把光标移到行首 |
 | `Ctrl+Shift+A` | 全选当前屏幕 |
+| `Ctrl+F` | 打开查找窗口（`IDM_EDIT_FIND`，非模态；窗口已打开时聚焦输入框） |
+| `F3` / `Shift+F3` | 查找下一个 / 向上查找（`IDM_EDIT_FIND_NEXT` / `IDM_EDIT_FIND_PREV`，无上次查询时打开查找窗口） |
 | `Ctrl+T` / `Ctrl+W` | 新建标签页 / 关闭标签页 |
 | `Ctrl+Shift+R` | 重新连接当前终端（通过 `IDM_TOOLS_RECONNECT` 调用 `App_ReconnectPane`，无关联会话时忽略） |
 | `Ctrl+F1`…`Ctrl+F12` | 触发快速命令栏第 1…12 条命令（`PostMessage(WM_COMMAND, IDM_QUICKCMD_BASE + index)` → `App_TriggerQuickCommand`） |
@@ -598,7 +602,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 ### 9.10 链接栏（Links）
 
-- 约定：`Profile.folder` 等于 `Links`（不区分大小写）的会话即 Xshell 的 Links 目录会话，即磁盘上位于 `<会话目录>\Links\` 下的 `.xsh` 文件，会显示在主窗口工具栏下方、标签栏上方的链接栏（`PlexLinkBar`，高 28px 按 DPI 缩放）。会话管理器中仍按 `Links` 文件夹分组显示。
+- 约定：`Profile.folder` 等于 `Links`（不区分大小写）的会话即 Xshell 的 Links 目录会话，即磁盘上位于 `<会话目录>\Links\` 下的 `.xsh` 文件，会显示在主窗口工具栏下方、标签栏上方的链接栏（`PlexLinkBar`，高 24px 按 DPI 缩放）。会话管理器中仍按 `Links` 文件夹分组显示。
 - 添加：链接栏最左侧的按钮为 Xshell 风格图标（线框小窗口 + 右下实心右箭头），鼠标悬停时高亮并弹出 tooltip“添加到链接栏”；点击调用 `App_AddActiveSessionToLinks()`：活动窗格已关联已保存会话时调用 `App_AddProfileToLinks` → `sessions_add_to_links` 把对应 `.xsh` 移动到 `Links\`（原目录不再保留该会话，`Links\` 下已有同名会话时自动追加 ` (2)` 等序号）；临时会话（如 `ssh host port`）则先在 `Links\` 新建 `.xsh` 并加入 `profiles`；随后刷新会话管理器与链接栏，不再整份重写配置。无活动会话时按钮置灰，点击发出提示音。会话管理器会话右键菜单的“添加到链接栏”复用同一逻辑。
 - 交互：链接项以书签轮廓图标加会话名显示；单击链接项在新标签页中连接该会话；右键单击链接项弹出上下文菜单（`WM_RBUTTONUP` → `linkbar_hit` → `linkbar_profile_menu` → `TrackPopupMenu(TPM_RETURNCMD)`）：`在新选项卡中打开(&T)`（`App_NewTabWithProfile(..., true)`）、`在新窗口中打开(&W)`（`ShellExecuteW` 以 `-profile <id>` 启动新进程）、`删除(&D)`（`App_DeleteProfile`，带确认并删除 `Links\` 中的 `.xsh` 文件）、`属性(&P)...`（`App_ShowSessionDialog`）；按住并左右拖动超过 4px 进入拖动排序，显示插入位置竖线，松开后由 `App_MoveLinkSession(from, to)` 在 `profiles` 数组中重排 `Links` 会话的槽位（仅运行期内存顺序，不写回文件，重启后按扫描顺序显示）；悬停高亮、`WM_MOUSELEAVE` 清除悬停。无链接时显示提示“点击左侧按钮将当前会话添加到链接栏”。链接项总宽度超出链接栏可用宽度（为右侧按钮预留 20px）时，只排布能放下的前若干项，右侧末端绘制一个小三角按钮（悬停高亮）；点击弹出由 `TrackPopupMenu` 构成的菜单列出其余未显示的会话，选择后调用 `App_NewTabWithProfile` 在新标签页打开。`LinkBarGeom` 用 `count` 表示可见项数、`total`/`all_profile` 保存全部链接顺序，`has_more`/`more_rc` 记录溢出按钮。
 
@@ -649,6 +653,14 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 - **窗口最大化状态**：`WM_DESTROY` 中通过 `GetWindowPlacement` 记录 `showCmd == SW_SHOWMAXIMIZED` 或最小化且带 `WPF_RESTORETOMAXIMIZED` 为 `window_maximized`，随后 `App_SaveConfig()` 写入 `settings.ini`；`wWinMain` 在 `ShowWindow` 前根据该字段选择 `SW_SHOWMAXIMIZED` / `SW_SHOWNORMAL`（命令行显式最小化时除外）。
 - **关闭时收集快照**：`WM_CLOSE` 先对 `App_AnySessionConnected()` 为真的情况弹出退出确认；确认后置 `g_app.closing = true` 并 `DestroyWindow`。`WM_DESTROY` 在关闭标签页之前清空 `restore_count`，用 `App_ForEachPane(tab, collect_restore_session, NULL)` 遍历所有窗格，仅收集有 `session`、有 `has_profile` 且 `state` 不是 `SS_IDLE`/`SS_DISCONNECTED`/`SS_FAILED` 的窗格（即 SSH/Telnet 会话连接中或已连接），写入 `RestoreSession` 快照（最多 `PLEX_MAX_RESTORE_SESSIONS = 32` 条）；本地 Shell/空标签不收集。
 - **启动恢复**：窗口显示并完成命令行初始连接后调用 `maybe_restore_sessions()`。若 `restore_count > 0`，用 `MessageBoxW`（“恢复会话”，`MB_YESNO | MB_ICONQUESTION`，默认“是”）列出会话名与主机；在用户选择前先把 `restore_count` 清零并 `App_SaveConfig()`，避免恢复过程中崩溃导致重复提示。选择“是”时逐个恢复：优先按 `id` 查找当前 `profiles`（`config_find_profile_by_id`），找不到再按 `name` 查找（`config_find_profile_by_name`）；仍找不到则用快照字段构造临时 `Profile`（`profile_init_defaults` + 快照的 name/host/port/protocol/username），首个会话调用 `App_ConnectInActivePaneOrNewTab(prof, true)` 直接复用启动时创建的默认空标签（若该标签已被命令行连接占用则自动新开标签），其余会话调用 `App_NewTabWithProfile(prof, true)` 在新标签页连接，最后 `focus_active_pane()`；选择“否”则直接丢弃快照。
+
+### 9.15 终端查找（`IDD_FIND`）
+
+- **入口**：`编辑 → 查找...`、工具栏“查找”按钮、右键菜单“查找...”、`Ctrl+F` 打开非模态查找窗口 `IDD_FIND`（`dialogs_show_find`：`CreateDialogParamW` 创建，不调用 `DialogBoxParamW`，主窗口与终端保持可用；再次触发时复用并聚焦/全选输入框）；`F3` / `Shift+F3`（或编辑菜单“查找下一个 / 向上查找”）在已有上次查询时直接继续查找，否则打开查找窗口；“清除查找标记”清除当前窗格高亮。窗口内 `F3` 触发查找下一个，`Ctrl+F` 聚焦并全选输入框。
+- **对话框（仿 Xshell 5 紧凑模板 214×78 DLU，@96dpi 约 381×195，客户区 375×166；自上而下依次为查找内容行、方向/选项分组框、查找下一个/取消按钮，垂直间距已收紧）**：可编辑下拉框 `IDC_FIND_TEXT`（保留最近 16 条查询历史，输入变化时刷新按钮状态）、分组“方向”内单选按钮 `IDC_FIND_UP`（向上，默认）/`IDC_FIND_DOWN`（向下）、分组“选项”内复选框 `IDC_FIND_CASE`（区分大小写）/`IDC_FIND_REGEX`（正则表达式）、默认按钮 `IDC_FIND_NEXT`（查找下一个，输入为空时禁用，回车触发）与 `IDCANCEL`（取消，关闭窗口；`WM_CLOSE` 同效）。对话框不再包含全字匹配、标记全部、状态文本与单独清除按钮；目标窗格为当前活动窗格 `App_ActivePane()`，未找到时提示“未找到匹配项。”。
+- **消息分发**：主消息循环在 `TranslateMessage`/`DispatchMessage` 之前先调用 `dialogs_find_handle_msg(&msg)`：仅当消息属于查找窗口或其子控件时（`msg->hwnd == g_find_dlg` 或 `IsChild`）先处理 `Ctrl+F`/`F3`，其余交给 `IsDialogMessageW(g_find_dlg, msg)` 完成 Tab/回车/Esc 导航；属于终端或主窗口的消息不受影响，因此查找窗口打开时可直接点击并输入终端。窗口关闭、所属窗格销毁（`dialogs_find_close_for_pane`）或主窗口销毁（`dialogs_find_close`）时销毁该窗口。
+- **状态与高亮**：`Pane` 保存 `find_query[256]`、`find_flags`、`find_backward`（最近方向，供下次打开对话框回显，默认向上）、动态命中数组 `find_hits`（`FindHit { line0,col0,line1,col1 }`，统一绝对坐标，最多 20000 个）、`find_hit_cur`。新查询或选项变化时 `pane_find_collect` 从头反复调用 `term_find(..., backward=false, wrap=false)` 收集所有命中；`pane_find` 按方向从当前命中之后（向下）或之前（向上）选取目标，新查询时分别从视口顶部/底部开始，`wrap=true` 首尾回绕；命中不在视口内时 `pane_find_reveal` 调整 `scroll_offset` 使其约位于视口上 1/3 处。`render.c` 对命中单元格叠加高亮（其他命中黄底、当前命中橙底），`SEV_TERM` 回滚缓冲溢出时 `pane_find_shift` 同步平移/丢弃命中坐标，备用屏切换、尺寸变化、连接重置与窗格销毁时清理命中。
+- **旧配置合并**：`config_load()` 末尾检查 `IDM_EDIT_FIND` / `IDM_EDIT_FIND_NEXT` / `IDM_EDIT_FIND_PREV` 的默认绑定（`Ctrl+F` / `F3` / `Shift+F3`），若当前配置中不存在同 action 且未占用同组合键的绑定则追加，保证旧版 `settings.ini`（`Version=2` 且只有旧默认键）升级后 `Ctrl+F` 等立即生效，同时不覆盖已有自定义绑定。
 
 ---
 

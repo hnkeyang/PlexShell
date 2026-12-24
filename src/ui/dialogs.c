@@ -3391,6 +3391,198 @@ void dialogs_show_sessions(HWND parent) {
     }
 }
 
+/* ---------------- find dialog (modeless) ---------------- */
+
+typedef struct {
+    Pane *pane;
+} FindDlg;
+
+static HWND g_find_dlg = NULL;
+static FindDlg g_find_dlg_data;
+static char g_find_history[16][256];
+static int g_find_hist_count = 0;
+
+static void find_hist_add(const char *q) {
+    if (!q || !q[0]) return;
+    int found = -1;
+    for (int i = 0; i < g_find_hist_count; i++) {
+        if (strcmp(g_find_history[i], q) == 0) {
+            found = i;
+            break;
+        }
+    }
+    if (found == 0) return;
+    int n = found > 0 ? found : g_find_hist_count;
+    if (n > 15) n = 15;
+    if (n > 0) memmove(g_find_history[1], g_find_history[0], (size_t)n * sizeof(g_find_history[0]));
+    str_copy(g_find_history[0], sizeof g_find_history[0], q);
+    if (found < 0 && g_find_hist_count < 16) g_find_hist_count++;
+}
+
+static void find_read_inputs(HWND dlg, char *query, size_t cap, int *flags) {
+    get_utf8_text(dlg, IDC_FIND_TEXT, query, cap);
+    trim_inplace(query);
+    int f = 0;
+    if (IsDlgButtonChecked(dlg, IDC_FIND_CASE) == BST_CHECKED) f |= PLEX_FIND_CASE;
+    if (IsDlgButtonChecked(dlg, IDC_FIND_REGEX) == BST_CHECKED) f |= PLEX_FIND_REGEX;
+    if (flags) *flags = f;
+}
+
+static void find_update_buttons(HWND dlg) {
+    wchar_t buf[256];
+    buf[0] = 0;
+    GetDlgItemTextW(dlg, IDC_FIND_TEXT, buf, 256);
+    EnableWindow(GetDlgItem(dlg, IDC_FIND_NEXT), buf[0] != 0);
+}
+
+static void find_do_search(HWND dlg, FindDlg *d) {
+    char q[256];
+    q[0] = 0;
+    int flags = 0;
+    find_read_inputs(dlg, q, sizeof q, &flags);
+    if (!q[0]) {
+        SetFocus(GetDlgItem(dlg, IDC_FIND_TEXT));
+        return;
+    }
+    find_hist_add(q);
+    Pane *p = App_ActivePane();
+    if (!p || !p->hwnd || !IsWindow(p->hwnd)) {
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+    bool backward = IsDlgButtonChecked(dlg, IDC_FIND_UP) == BST_CHECKED;
+    if (d) d->pane = p;
+    if (!pane_find(p, q, flags, backward, true)) {
+        MessageBoxW(dlg, L"未找到匹配项。", L"查找", MB_OK | MB_ICONINFORMATION);
+    }
+}
+
+static INT_PTR CALLBACK find_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
+    FindDlg *d = (FindDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    switch (msg) {
+        case WM_INITDIALOG: {
+            d = (FindDlg *)lp;
+            SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)d);
+            center_dialog(dlg);
+            HWND combo = GetDlgItem(dlg, IDC_FIND_TEXT);
+            Pane *p = d ? d->pane : App_ActivePane();
+            const char *cur = p && p->find_query[0] ? p->find_query : NULL;
+            if (cur && cur[0]) find_hist_add(cur);
+            for (int i = 0; i < g_find_hist_count; i++) {
+                wchar_t *w = utf8_to_wide(g_find_history[i]);
+                if (w && w[0]) SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)w);
+                free(w);
+            }
+            if (cur && cur[0]) {
+                wchar_t *w = utf8_to_wide(cur);
+                SetWindowTextW(combo, w ? w : L"");
+                free(w);
+            } else if (g_find_hist_count > 0) {
+                wchar_t *w = utf8_to_wide(g_find_history[0]);
+                SetWindowTextW(combo, w ? w : L"");
+                free(w);
+            }
+            int flags = p ? p->find_flags : 0;
+            CheckDlgButton(dlg, IDC_FIND_CASE, (flags & PLEX_FIND_CASE) ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(dlg, IDC_FIND_REGEX, (flags & PLEX_FIND_REGEX) ? BST_CHECKED : BST_UNCHECKED);
+            bool up = p ? p->find_backward : true;
+            CheckDlgButton(dlg, IDC_FIND_UP, up ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(dlg, IDC_FIND_DOWN, up ? BST_UNCHECKED : BST_CHECKED);
+            find_update_buttons(dlg);
+            return TRUE;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            int code = HIWORD(wp);
+            if (id == IDC_FIND_TEXT) {
+                if (code == CBN_EDITCHANGE || code == EN_CHANGE || code == CBN_SELCHANGE) find_update_buttons(dlg);
+                return FALSE;
+            }
+            if (id == IDOK || (id == IDC_FIND_NEXT && code == BN_CLICKED)) {
+                find_do_search(dlg, d);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                DestroyWindow(dlg);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            DestroyWindow(dlg);
+            return TRUE;
+        case WM_DESTROY:
+            if (g_find_dlg == dlg) g_find_dlg = NULL;
+            break;
+        default:
+            break;
+    }
+    return FALSE;
+}
+
+void dialogs_show_find(HWND parent, Pane *p) {
+    if (!p) return;
+    if (g_find_dlg && IsWindow(g_find_dlg)) {
+        g_find_dlg_data.pane = p;
+        ShowWindow(g_find_dlg, SW_SHOWNORMAL);
+        SetForegroundWindow(g_find_dlg);
+        HWND combo = GetDlgItem(g_find_dlg, IDC_FIND_TEXT);
+        if (combo) {
+            SetFocus(combo);
+            SendMessageW(combo, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
+        }
+        return;
+    }
+    memset(&g_find_dlg_data, 0, sizeof g_find_dlg_data);
+    g_find_dlg_data.pane = p;
+    g_find_dlg = CreateDialogParamW(g_app.inst, MAKEINTRESOURCEW(IDD_FIND), parent ? parent : g_app.main, find_proc,
+                                    (LPARAM)&g_find_dlg_data);
+    if (!g_find_dlg) return;
+    ShowWindow(g_find_dlg, SW_SHOW);
+    HWND combo = GetDlgItem(g_find_dlg, IDC_FIND_TEXT);
+    if (combo) {
+        SetFocus(combo);
+        SendMessageW(combo, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
+    }
+}
+
+void dialogs_find_close(void) {
+    if (g_find_dlg && IsWindow(g_find_dlg)) DestroyWindow(g_find_dlg);
+    g_find_dlg = NULL;
+}
+
+void dialogs_find_close_for_pane(Pane *p) {
+    if (g_find_dlg && IsWindow(g_find_dlg) && g_find_dlg_data.pane == p) {
+        DestroyWindow(g_find_dlg);
+        g_find_dlg = NULL;
+    }
+}
+
+bool dialogs_find_handle_msg(MSG *msg) {
+    if (!msg) return false;
+    if (!g_find_dlg || !IsWindow(g_find_dlg)) {
+        g_find_dlg = NULL;
+        return false;
+    }
+    if (msg->hwnd != g_find_dlg && !IsChild(g_find_dlg, msg->hwnd)) return false;
+    if (msg->message == WM_KEYDOWN) {
+        bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        if (ctrl && msg->wParam == 'F') {
+            HWND combo = GetDlgItem(g_find_dlg, IDC_FIND_TEXT);
+            if (combo) {
+                SetFocus(combo);
+                SendMessageW(combo, CB_SETEDITSEL, 0, MAKELPARAM(0, -1));
+            }
+            return true;
+        }
+        if (msg->wParam == VK_F3) {
+            find_do_search(g_find_dlg, &g_find_dlg_data);
+            return true;
+        }
+    }
+    return IsDialogMessageW(g_find_dlg, msg) != FALSE;
+}
+
 /* ---------------- ZMODEM transfer progress window ---------------- */
 
 static const wchar_t *ZMODEM_DLG_CLASS = L"PlexZmodemDlg";

@@ -10,6 +10,10 @@
 #define IDM_EDIT_COPY             1010
 #define IDM_EDIT_PASTE            1011
 #define IDM_EDIT_SELECT_ALL       1012
+#define IDM_EDIT_FIND             1013
+#define IDM_EDIT_FIND_NEXT        1014
+#define IDM_EDIT_FIND_PREV        1015
+#define IDM_EDIT_FIND_CLEAR       1016
 
 #define IDM_VIEW_PANEL            1020
 #define IDM_VIEW_TOOLBAR          1021
@@ -62,6 +66,7 @@
 #define IDD_KEYMAP_EDIT           214
 #define IDD_STARTUP_PICK          215
 #define IDD_SESSIONS              216
+#define IDD_FIND                  217
 
 /* Session dialog controls */
 #define IDC_NAME                  300
@@ -179,6 +184,15 @@
 #define IDC_SESS_PASTE            510
 #define IDC_SESS_DELETE           511
 
+/* Find dialog controls */
+#define IDC_FIND_TEXT             520
+#define IDC_FIND_CASE             521
+#define IDC_FIND_WORD             522
+#define IDC_FIND_REGEX            523
+#define IDC_FIND_NEXT             524
+#define IDC_FIND_UP               525
+#define IDC_FIND_DOWN             526
+
 /* Internal commands posted by the session manager panel */
 #define IDC_PANEL_DUPLICATE_INTERNAL 2000
 #define IDC_PANEL_DELETE_INTERNAL    2001
@@ -231,8 +245,17 @@
 #ifndef CBS_DROPDOWN
 #define CBS_DROPDOWN              0x0002L
 #endif
+#ifndef CBS_AUTOHSCROLL
+#define CBS_AUTOHSCROLL           0x0040L
+#endif
 #ifndef BS_AUTOCHECKBOX
 #define BS_AUTOCHECKBOX           0x00000003L
+#endif
+#ifndef BS_AUTORADIOBUTTON
+#define BS_AUTORADIOBUTTON        0x00000009L
+#endif
+#ifndef WS_GROUP
+#define WS_GROUP                  0x00020000L
 #endif
 #ifndef BS_OWNERDRAW
 #define BS_OWNERDRAW              0x0000000BL

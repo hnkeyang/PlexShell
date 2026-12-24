@@ -1121,6 +1121,195 @@ void pane_select_all(Pane *p) {
     App_RefreshChrome();
 }
 
+/* ---------------- search ---------------- */
+
+static void pane_find_clear_hits(Pane *p) {
+    if (!p) return;
+    free(p->find_hits);
+    p->find_hits = NULL;
+    p->find_hit_count = 0;
+    p->find_hit_cap = 0;
+    p->find_hit_cur = -1;
+}
+
+void pane_find_reset(Pane *p) {
+    if (!p) return;
+    pane_find_clear_hits(p);
+    p->find_query[0] = 0;
+    p->find_flags = 0;
+}
+
+void pane_find_clear(Pane *p) {
+    if (!p) return;
+    pane_find_reset(p);
+    pane_invalidate(p);
+}
+
+static void pane_find_add_hit(Pane *p, int l0, int c0, int l1, int c1) {
+    if (p->find_hit_count >= p->find_hit_cap) {
+        int nc = p->find_hit_cap ? p->find_hit_cap * 2 : 32;
+        p->find_hits = xrealloc(p->find_hits, (size_t)nc * sizeof(FindHit));
+        p->find_hit_cap = nc;
+    }
+    FindHit *h = &p->find_hits[p->find_hit_count++];
+    h->line0 = l0;
+    h->col0 = c0;
+    h->line1 = l1;
+    h->col1 = c1;
+}
+
+/* Collects every match for query/flags in the currently displayed term. */
+static bool pane_find_collect(Pane *p, const char *query, int flags) {
+    pane_find_clear_hits(p);
+    str_copy(p->find_query, sizeof p->find_query, query ? query : "");
+    p->find_flags = flags;
+    Term *t = pane_display_term(p);
+    if (!t || !query || !query[0]) return false;
+    pane_refresh_frame(p);
+    int cols = p->frame.cols > 0 ? p->frame.cols : (p->cols > 0 ? p->cols : 1);
+    int line = 0, col = 0;
+    while (p->find_hit_count < 20000) {
+        int l0 = 0, c0 = 0, l1 = 0, c1 = 0;
+        if (!term_find(t, query, flags, line, col, false, false, &l0, &c0, &l1, &c1)) break;
+        pane_find_add_hit(p, l0, c0, l1, c1);
+        line = l1;
+        col = c1 + 1;
+        if (col >= cols) {
+            line = l1 + 1;
+            col = 0;
+        }
+    }
+    return p->find_hit_count > 0;
+}
+
+static bool pos_ge(int l, int c, int sl, int sc) {
+    return l > sl || (l == sl && c >= sc);
+}
+
+static bool pos_lt(int l, int c, int sl, int sc) {
+    return l < sl || (l == sl && c < sc);
+}
+
+static void pane_find_reveal(Pane *p, const FindHit *h) {
+    pane_refresh_frame(p);
+    int rows = p->frame.rows;
+    int total = p->frame.total_lines;
+    if (rows <= 0 || total <= 0) return;
+    int view_top = p->frame.view_top;
+    if (h->line0 >= view_top && h->line1 <= view_top + rows - 1) return;
+    int want_top = h->line0 - rows / 3;
+    int max_top = total - rows;
+    if (max_top < 0) max_top = 0;
+    if (want_top + rows - 1 < h->line1) want_top = h->line1 - rows + 1;
+    if (want_top > max_top) want_top = max_top;
+    if (want_top < 0) want_top = 0;
+    int sb = p->frame.sb_count;
+    int off = max_top - want_top; /* total - rows == sb_count */
+    if (off < 0) off = 0;
+    if (off > sb) off = sb;
+    p->scroll_offset = off;
+    pane_refresh_frame(p);
+}
+
+bool pane_find(Pane *p, const char *query, int flags, bool backward, bool wrap) {
+    if (!p) return false;
+    if (!query || !query[0]) {
+        pane_find_clear(p);
+        return false;
+    }
+    p->find_backward = backward;
+    bool same = p->find_hit_count > 0 && p->find_flags == flags && strcmp(p->find_query, query) == 0;
+    if (!same) {
+        if (!pane_find_collect(p, query, flags)) {
+            pane_invalidate(p);
+            return false;
+        }
+    }
+    pane_refresh_frame(p);
+    int rows = p->frame.rows > 0 ? p->frame.rows : 1;
+    int cols = p->frame.cols > 0 ? p->frame.cols : (p->cols > 0 ? p->cols : 1);
+    int view_top = p->frame.view_top;
+    bool have_cur = p->find_hit_cur >= 0 && p->find_hit_cur < p->find_hit_count;
+    int sl = view_top, sc = 0;
+    if (have_cur) {
+        const FindHit *cur = &p->find_hits[p->find_hit_cur];
+        if (!backward) {
+            sl = cur->line1;
+            sc = cur->col1 + 1;
+            if (sc >= cols) {
+                sl = cur->line1 + 1;
+                sc = 0;
+            }
+        } else {
+            sl = cur->line0;
+            sc = cur->col0;
+        }
+    } else if (backward) {
+        sl = view_top + rows;
+        sc = 0;
+    }
+    int idx = -1;
+    if (!backward) {
+        for (int i = 0; i < p->find_hit_count; i++) {
+            if (pos_ge(p->find_hits[i].line0, p->find_hits[i].col0, sl, sc)) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0 && wrap) idx = 0;
+    } else {
+        for (int i = p->find_hit_count - 1; i >= 0; i--) {
+            if (pos_lt(p->find_hits[i].line0, p->find_hits[i].col0, sl, sc)) {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0 && wrap) idx = p->find_hit_count - 1;
+    }
+    if (idx < 0) return false;
+    p->find_hit_cur = idx;
+    pane_find_reveal(p, &p->find_hits[idx]);
+    pane_invalidate(p);
+    return true;
+}
+
+bool pane_find_mark_all(Pane *p, const char *query, int flags) {
+    if (!p) return false;
+    if (!query || !query[0]) {
+        pane_find_clear(p);
+        return false;
+    }
+    bool ok = pane_find_collect(p, query, flags);
+    p->find_hit_cur = -1;
+    pane_invalidate(p);
+    return ok;
+}
+
+bool pane_find_repeat(Pane *p, bool backward) {
+    if (!p || !p->find_query[0]) return false;
+    return pane_find(p, p->find_query, p->find_flags, backward, true);
+}
+
+static void pane_find_shift(Pane *p, int shift) {
+    if (!p || !p->find_hits || p->find_hit_count <= 0 || shift == 0) return;
+    int w = 0;
+    int new_cur = -1;
+    for (int i = 0; i < p->find_hit_count; i++) {
+        FindHit h = p->find_hits[i];
+        h.line0 -= shift;
+        h.line1 -= shift;
+        if (h.line1 < 0) continue;
+        if (h.line0 < 0) {
+            h.line0 = 0;
+            h.col0 = 0;
+        }
+        if (i == p->find_hit_cur) new_cur = w;
+        p->find_hits[w++] = h;
+    }
+    p->find_hit_count = w;
+    p->find_hit_cur = w > 0 ? new_cur : -1;
+}
+
 void pane_scroll_by(Pane *p, int delta) {
     if (!p || delta == 0) return;
     pane_refresh_frame(p);
@@ -1150,6 +1339,7 @@ void pane_resize_now(Pane *p) {
     if (rows < 2) rows = 2;
     if (cols != p->cols || rows != p->rows) {
         bool had_size = p->cols > 0 && p->rows > 0;
+        if (had_size) pane_find_clear_hits(p);
         p->cols = cols;
         p->rows = rows;
         if (p->session && had_size) session_resize(p->session, cols, rows);
@@ -1229,6 +1419,7 @@ static void pane_reset_for_connect(Pane *p, const Profile *prof) {
     p->comp[0] = 0;
     p->high_surrogate = 0;
     p->click_count = 0;
+    pane_find_reset(p);
     pane_reset_frame(p);
     if (p->tab) App_SetPaneTitle(p, "");
 }
@@ -1621,6 +1812,8 @@ void pane_open_context_menu(Pane *p, int screen_x, int screen_y, HWND from_hwnd)
     AppendMenuW(m, MF_STRING | (has_sel ? 0 : MF_GRAYED), IDM_EDIT_COPY, L"复制(&C)\tCtrl+Insert / Ctrl+Shift+C");
     AppendMenuW(m, MF_STRING | (conn || local_active ? 0 : MF_GRAYED), IDM_EDIT_PASTE, L"粘贴(&P)\tShift+Insert");
     AppendMenuW(m, MF_STRING | (has_sel ? 0 : MF_GRAYED), IDM_EDIT_SELECT_ALL, L"全选(&A)\tCtrl+Shift+A");
+    AppendMenuW(m, MF_STRING, IDM_EDIT_FIND, L"查找(&F)...\tCtrl+F");
+    AppendMenuW(m, MF_STRING | (p->find_hit_count > 0 ? 0 : MF_GRAYED), IDM_EDIT_FIND_CLEAR, L"清除查找标记(&L)");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, IDM_TAB_NEW, L"新建标签页(&N)");
     AppendMenuW(m, MF_STRING | (ap ? 0 : MF_GRAYED), IDM_VIEW_SPLIT_H, L"左右分屏(&H)");
@@ -1675,6 +1868,7 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
                             p->sel_anchor_set = false;
                         }
                     }
+                    if (base_shift != 0) pane_find_shift(p, (int)base_shift);
                     p->sb_base = (unsigned long long)new_base;
                     if (seq_delta > 0 && old_off > 0) {
                         int want = old_off + (int)seq_delta;
@@ -1686,6 +1880,7 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
                     p->dragging = false;
                     p->sel_anchor_set = false;
                     p->scroll_offset = 0;
+                    pane_find_clear_hits(p);
                 }
                 session_ack_update(p->session);
             }
@@ -1708,6 +1903,7 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
                 p->sel_active = false;
                 p->dragging = false;
                 p->sel_anchor_set = false;
+                pane_find_reset(p);
                 pane_invalidate(p);
                 if (p->has_profile && p->profile.log_auto && p->profile.log_prompt_path && p->session &&
                     !session_log_active(p->session)) {
@@ -2414,6 +2610,7 @@ Pane *pane_create(Tab *tab, HWND parent, int pane_id) {
     p->tab = tab;
     p->pane_id = pane_id;
     p->state = SS_IDLE;
+    p->find_backward = true; /* Xshell's Find dialog defaults to "up" */
     p->dpi = g_app.dpi > 0 ? g_app.dpi : 96;
     p->margin_x = MulDiv(6, p->dpi, 96);
     p->margin_y = MulDiv(4, p->dpi, 96);
@@ -2447,6 +2644,7 @@ Pane *pane_create(Tab *tab, HWND parent, int pane_id) {
 
 void pane_destroy(Pane *p) {
     if (!p) return;
+    dialogs_find_close_for_pane(p);
     dialogs_zmodem_close(p);
     if (p->session) {
         session_destroy(p->session);
@@ -2470,5 +2668,6 @@ void pane_destroy(Pane *p) {
         p->renderer = NULL;
     }
     term_frame_free(&p->frame);
+    free(p->find_hits);
     free(p);
 }

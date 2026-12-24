@@ -133,6 +133,7 @@ static const ToolbarItem g_tb_items[] = {
     {IDM_VIEW_SPLIT_V, L"上下分屏", L"上下分屏 (Alt+V)", false},
     {IDM_EDIT_COPY, L"复制", L"复制选区 (Ctrl+Insert / Ctrl+Shift+C)", true},
     {IDM_EDIT_PASTE, L"粘贴", L"粘贴 (Shift+Insert / Ctrl+V)", false},
+    {IDM_EDIT_FIND, L"查找", L"查找 (Ctrl+F)", false},
     {IDM_TOOLS_LOG, L"日志", L"日志记录 (Alt+L)", true},
     {IDM_TOOLS_DISCONNECT, L"断开", L"断开连接 (Alt+D)", false},
 };
@@ -175,23 +176,23 @@ static void toolbar_calc(HWND hwnd) {
     HDC dc = GetDC(hwnd);
     HFONT old;
     select_ui_font(dc, false, &old);
-    int x = 4;
+    int x = 3;
     int isz = toolbar_icon_size();
-    int arrow_w = MulDiv(14, g_app.dpi, 96);
+    int arrow_w = MulDiv(12, g_app.dpi, 96);
     SetRectEmpty(&g_tb_arrow_rc);
     for (int i = 0; i < TB_COUNT; i++) {
-        if (g_tb_items[i].sep_before) x += 8;
+        if (g_tb_items[i].sep_before) x += 6;
         SIZE sz;
         GetTextExtentPoint32W(dc, g_tb_items[i].label, (int)wcslen(g_tb_items[i].label), &sz);
-        int w = 5 + isz + 4 + sz.cx + 6;
+        int w = 4 + isz + 3 + sz.cx + 5;
         g_tb_rc[i].left = x;
-        g_tb_rc[i].top = 2;
+        g_tb_rc[i].top = 1;
         g_tb_rc[i].right = x + w;
-        g_tb_rc[i].bottom = chrome_toolbar_height() - 2;
+        g_tb_rc[i].bottom = chrome_toolbar_height() - 1;
         x += w;
         if (g_tb_items[i].id == IDM_VIEW_PANEL) {
             g_tb_arrow_rc.left = x;
-            g_tb_arrow_rc.top = 2;
+            g_tb_arrow_rc.top = 1;
             g_tb_arrow_rc.right = x + arrow_w;
             g_tb_arrow_rc.bottom = g_tb_rc[i].bottom;
             x += arrow_w;
@@ -312,6 +313,11 @@ static void draw_tool_icon16(HDC dc, int id, int x, int y, bool disabled, bool a
             tb_fill(dc, x + 5, y + 7, 6, 1, blue);
             tb_fill(dc, x + 5, y + 10, 6, 1, blue);
             tb_fill(dc, x + 5, y + 13, 4, 1, blue);
+            break;
+        case IDM_EDIT_FIND:
+            frame_col(dc, x + 2, y + 2, 9, 9, blue, 1);
+            tb_fill(dc, x + 4, y + 4, 5, 5, white);
+            line_col(dc, x + 10, y + 10, x + 14, y + 14, blue, 2);
             break;
         case IDM_TOOLS_LOG: {
             COLORREF lc = active ? RGB(30, 150, 70) : blue;
@@ -609,9 +615,9 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                     frame_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top,
                               log_active ? RGB(110, 185, 130) : RGB(180, 200, 225), 1);
                 }
-                draw_tool_icon_scaled(dc, g_tb_items[i].id, r.left + 5, r.top + (r.bottom - r.top - isz) / 2, isz,
+                draw_tool_icon_scaled(dc, g_tb_items[i].id, r.left + 4, r.top + (r.bottom - r.top - isz) / 2, isz,
                                       !en, log_active, icon_bg);
-                RECT tr = {r.left + 5 + isz + 4, r.top, r.right - 5, r.bottom};
+                RECT tr = {r.left + 4 + isz + 3, r.top, r.right - 4, r.bottom};
                 draw_text_rect(dc, g_tb_items[i].label, tr,
                                !en ? CLR_TEXT_DIS : (log_active ? RGB(25, 110, 55) : CLR_TEXT),
                                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS, false);
@@ -719,7 +725,7 @@ static bool g_tab_hover_left = false, g_tab_hover_right = false;
 static bool g_tab_tracking = false;
 
 int chrome_tabbar_height(void) {
-    return g_app.show_tabbar ? MulDiv(28, g_app.dpi, 96) : 0;
+    return g_app.show_tabbar ? MulDiv(24, g_app.dpi, 96) : 0;
 }
 
 static int tabbar_arrow_w(void) {
@@ -773,15 +779,15 @@ static void tabbar_calc(HWND hwnd) {
         wchar_t disp[300];
         tab_display_title(i, disp, 300);
         GetTextExtentPoint32W(dc, disp, (int)wcslen(disp), &sz);
-        int w = sz.cx + 30 + dot_extra;
-        if (w < MulDiv(58, g_app.dpi, 96) + dot_extra) w = MulDiv(58, g_app.dpi, 96) + dot_extra;
+        int w = sz.cx + 27 + dot_extra;
+        if (w < MulDiv(54, g_app.dpi, 96) + dot_extra) w = MulDiv(54, g_app.dpi, 96) + dot_extra;
         if (w > 210 + dot_extra) w = 210 + dot_extra;
         widths[i] = w;
         total += w;
     }
     SelectObject(dc, old);
     ReleaseDC(hwnd, dc);
-    int plus_w = MulDiv(28, g_app.dpi, 96);
+    int plus_w = MulDiv(24, g_app.dpi, 96);
     int content = total + plus_w + 4;
     int arrows = tabbar_arrow_w();
     int avail = cw;
@@ -807,12 +813,12 @@ static void tabbar_calc(HWND hwnd) {
 
     int x = 4 - g_tabgeom.scroll;
     for (int i = 0; i < g_app.tab_count; i++) {
-        RECT rc = {x, MulDiv(3, g_app.dpi, 96), x + widths[i], ch};
+        RECT rc = {x, MulDiv(2, g_app.dpi, 96), x + widths[i], ch};
         if (rc.right > 0 && rc.left < avail) {
             g_tabgeom.rc[i] = rc;
             g_tabgeom.vis_index[g_tabgeom.visible_count++] = i;
-            int cw_close = MulDiv(16, g_app.dpi, 96);
-            int cr = MulDiv(2, g_app.dpi, 96);
+            int cw_close = MulDiv(14, g_app.dpi, 96);
+            int cr = MulDiv(1, g_app.dpi, 96);
             RECT cl = {rc.right - cw_close - cr, rc.top + (rc.bottom - rc.top - cw_close) / 2, rc.right - cr,
                        rc.top + (rc.bottom - rc.top - cw_close) / 2 + cw_close};
             g_tabgeom.close_rc[i] = cl;
@@ -827,7 +833,7 @@ static void tabbar_calc(HWND hwnd) {
     if (plus_x >= 0 && plus_x + plus_w <= avail) {
         g_tabgeom.plus_rc.left = plus_x;
         g_tabgeom.plus_rc.right = plus_x + plus_w;
-        g_tabgeom.plus_rc.top = MulDiv(4, g_app.dpi, 96);
+        g_tabgeom.plus_rc.top = MulDiv(3, g_app.dpi, 96);
         g_tabgeom.plus_rc.bottom = ch - MulDiv(2, g_app.dpi, 96);
     } else {
         SetRectEmpty(&g_tabgeom.plus_rc);
@@ -903,7 +909,7 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 } else {
                     fill_circle(dc, dot_cx, dot_cy, dot_d, tab_status_color(i));
                 }
-                RECT tr = {dot_x + dot_d + dot_gap, rc.top, rc.right - MulDiv(20, g_app.dpi, 96), rc.bottom};
+                RECT tr = {dot_x + dot_d + dot_gap, rc.top, rc.right - MulDiv(17, g_app.dpi, 96), rc.bottom};
                 HFONT f = active && g_app.font_bold ? g_app.font_bold : g_app.font;
                 HFONT of = (HFONT)SelectObject(dc, f ? f : (HFONT)GetStockObject(DEFAULT_GUI_FONT));
                 SetBkMode(dc, TRANSPARENT);
@@ -1107,7 +1113,7 @@ static int g_link_down_x = 0;
 static HWND g_link_tip = NULL;
 
 int chrome_linkbar_height(void) {
-    return MulDiv(28, g_app.dpi, 96);
+    return MulDiv(24, g_app.dpi, 96);
 }
 
 static void linkbar_update_tip(HWND hwnd) {
@@ -1128,14 +1134,14 @@ static void linkbar_calc(HWND hwnd) {
     int cw = crc.right - crc.left;
     int ch = crc.bottom - crc.top;
     int dpi = g_app.dpi;
-    int add_w = MulDiv(30, dpi, 96);
+    int add_w = MulDiv(26, dpi, 96);
     SetRect(&g_linkgeom.add_rc, 0, 0, add_w, ch);
     linkbar_update_tip(hwnd);
     Config *cfg = g_app.cfg;
     if (!cfg) return;
     int gap = MulDiv(2, dpi, 96);
-    int start_x = add_w + MulDiv(6, dpi, 96);
-    int more_w = MulDiv(20, dpi, 96);
+    int start_x = add_w + MulDiv(4, dpi, 96);
+    int more_w = MulDiv(18, dpi, 96);
     int idxs[PLEX_MAX_PROFILES];
     int widths[PLEX_MAX_PROFILES];
     int n = 0;
@@ -1173,15 +1179,15 @@ static void linkbar_calc(HWND hwnd) {
         if (x + widths[k] > limit) break;
         int pos = g_linkgeom.count++;
         g_linkgeom.profile[pos] = idxs[k];
-        SetRect(&g_linkgeom.rc[pos], x, MulDiv(2, dpi, 96), x + widths[k], ch - MulDiv(2, dpi, 96));
+        SetRect(&g_linkgeom.rc[pos], x, MulDiv(1, dpi, 96), x + widths[k], ch - MulDiv(1, dpi, 96));
         x += widths[k] + gap;
     }
     for (int k = 0; k < n; k++) g_linkgeom.all_profile[k] = idxs[k];
     g_linkgeom.total = n;
     if (g_linkgeom.count < n) {
         g_linkgeom.has_more = true;
-        SetRect(&g_linkgeom.more_rc, cw - more_w, MulDiv(2, dpi, 96), cw - MulDiv(2, dpi, 96),
-                ch - MulDiv(2, dpi, 96));
+        SetRect(&g_linkgeom.more_rc, cw - more_w, MulDiv(1, dpi, 96), cw - MulDiv(2, dpi, 96),
+                ch - MulDiv(1, dpi, 96));
     }
 }
 
@@ -1380,7 +1386,7 @@ static LRESULT CALLBACK linkbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 ti.uId = 1;
                 ti.lpszText = L"添加到链接栏";
                 GetClientRect(hwnd, &ti.rect);
-                ti.rect.right = MulDiv(30, g_app.dpi, 96);
+                ti.rect.right = MulDiv(26, g_app.dpi, 96);
                 SendMessageW(g_link_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
                 SendMessageW(g_link_tip, TTM_SETDELAYTIME, TTDT_INITIAL, MAKELPARAM(300, 0));
             }
@@ -1601,10 +1607,10 @@ int chrome_panel_width(void) {
     return 0;
 }
 
-static int panel_header_h(void) { return MulDiv(28, g_app.dpi, 96); }
-static int panel_footer_h(void) { return MulDiv(32, g_app.dpi, 96); }
-static int panel_row_header_h(void) { return MulDiv(22, g_app.dpi, 96); }
-static int panel_row_session_h(void) { return MulDiv(24, g_app.dpi, 96); }
+static int panel_header_h(void) { return MulDiv(24, g_app.dpi, 96); }
+static int panel_footer_h(void) { return MulDiv(28, g_app.dpi, 96); }
+static int panel_row_header_h(void) { return MulDiv(20, g_app.dpi, 96); }
+static int panel_row_session_h(void) { return MulDiv(22, g_app.dpi, 96); }
 
 static void panel_calc_buttons(HWND hwnd, int w, int h) {
     int fh = panel_footer_h();
@@ -1969,7 +1975,7 @@ void chrome_panel_click_profile(int profile_index, bool dbl) {
 /* ---------------- Status bar ---------------- */
 
 int chrome_status_height(void) {
-    return g_app.show_statusbar ? MulDiv(24, g_app.dpi, 96) : 0;
+    return g_app.show_statusbar ? MulDiv(22, g_app.dpi, 96) : 0;
 }
 
 static const wchar_t *state_label(int st) {
@@ -2151,7 +2157,7 @@ static int g_qb_tip_count = 0;
 static wchar_t g_qb_tip_texts[PLEX_MAX_QUICK_CMDS][640];
 
 int chrome_quickbar_height(void) {
-    return g_app.show_quickcmd ? MulDiv(28, g_app.dpi, 96) : 0;
+    return g_app.show_quickcmd ? MulDiv(24, g_app.dpi, 96) : 0;
 }
 
 static void quickbar_label(const QuickCmd *qc, int index, wchar_t *out, size_t cap) {
@@ -2202,7 +2208,7 @@ static void quickbar_calc(HWND hwnd) {
         int iw = tw + MulDiv(11, dpi, 96);
         int pos = g_qbgeom.count++;
         g_qbgeom.index[pos] = i;
-        SetRect(&g_qbgeom.rc[pos], x, MulDiv(4, dpi, 96), x + iw, ch - MulDiv(4, dpi, 96));
+        SetRect(&g_qbgeom.rc[pos], x, MulDiv(2, dpi, 96), x + iw, ch - MulDiv(2, dpi, 96));
         x += iw + MulDiv(4, dpi, 96);
     }
     SelectObject(dc, old);

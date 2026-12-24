@@ -64,6 +64,20 @@ unsigned long long term_scroll_seq(Term *t);
 bool term_select_word_ex(Term *t, int abs_line, int col, const char *delims, int *sline, int *scol, int *eline,
                          int *ecol);
 
+/* Text search in unified absolute coordinates (scrollback + live screen).
+   flags: PLEX_FIND_CASE / PLEX_FIND_WORD / PLEX_FIND_REGEX.
+   start_line/start_col is the position to search from: forward finds the first match
+   starting at or after it, backward finds the last match starting before it.
+   A match may span soft-wrapped physical lines; returned end column is inclusive. */
+enum {
+    PLEX_FIND_CASE = 1,
+    PLEX_FIND_WORD = 2,
+    PLEX_FIND_REGEX = 4
+};
+
+bool term_find(Term *t, const char *query, int flags, int start_line, int start_col, bool backward, bool wrap,
+               int *out_line0, int *out_col0, int *out_line1, int *out_col1);
+
 /* Mouse reporting via libvterm (only when remote enabled it). */
 void term_mouse_move(Term *t, int row, int col, int mods, StrBuf *out);
 void term_mouse_button(Term *t, int button, bool pressed, int mods, StrBuf *out);
