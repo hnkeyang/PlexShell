@@ -499,10 +499,18 @@ static void test_config_options(void) {
     CHECK(config_save(cfg));
     sb_free(&err);
 
+    wchar_t defini[MAX_PATH];
+    _snwprintf(defini, MAX_PATH, L"%ls\\settings.ini", g_tmp);
     wchar_t spath[MAX_PATH];
-    _snwprintf(spath, MAX_PATH, L"%ls\\settings.ini", g_tmp);
+    _snwprintf(spath, MAX_PATH, L"%ls\\settings.ini", alt);
     char *ini = read_file_utf8(spath, NULL);
     CHECK(ini != NULL);
+    CHECK(GetFileAttributesW(defini) == INVALID_FILE_ATTRIBUTES);
+    wchar_t ptrpath[MAX_PATH];
+    _snwprintf(ptrpath, MAX_PATH, L"%ls\\session_dir.txt", g_tmp);
+    char *ptr = read_file_utf8(ptrpath, NULL);
+    CHECK(ptr != NULL && strstr(ptr, "alt_sessions") != NULL);
+    free(ptr);
     if (ini) {
         CHECK(strstr(ini, "MouseMiddle=2") != NULL);
         CHECK(strstr(ini, "MouseRight=0") != NULL);
@@ -564,8 +572,9 @@ static void test_config_options(void) {
 
     /* version 1 settings only had the original shortcut set: newer defaults are merged in */
     wchar_t spath2[MAX_PATH];
-    _snwprintf(spath, MAX_PATH, L"%ls\\settings.ini", g_tmp);
+    DeleteFileW(ptrpath);
     DeleteFileW(spath);
+    DeleteFileW(defini);
     _snwprintf(spath, MAX_PATH, L"%ls\\settings.json", g_tmp);
     _snwprintf(spath2, MAX_PATH, L"%ls\\settings.json.migrated", g_tmp);
     DeleteFileW(spath2);
@@ -1412,9 +1421,17 @@ static void test_settings_and_migration(void) {
     CHECK(config_save(cfg));
 
     wchar_t ipath[MAX_PATH];
-    _snwprintf(ipath, MAX_PATH, L"%ls\\settings.ini", g_tmp);
+    _snwprintf(ipath, MAX_PATH, L"%ls\\settings.ini", sdir);
     char *ini = read_file_utf8(ipath, NULL);
     CHECK(ini != NULL);
+    wchar_t defipath[MAX_PATH];
+    _snwprintf(defipath, MAX_PATH, L"%ls\\settings.ini", g_tmp);
+    CHECK(GetFileAttributesW(defipath) == INVALID_FILE_ATTRIBUTES);
+    wchar_t ptrpath[MAX_PATH];
+    _snwprintf(ptrpath, MAX_PATH, L"%ls\\session_dir.txt", g_tmp);
+    char *ptr = read_file_utf8(ptrpath, NULL);
+    CHECK(ptr != NULL && strstr(ptr, "sess_settings") != NULL);
+    free(ptr);
     if (ini) {
         CHECK(strstr(ini, "[General]") != NULL);
         CHECK(strstr(ini, "MouseMiddle=2") != NULL);
@@ -1472,6 +1489,7 @@ static void test_settings_and_migration(void) {
 
     /* Legacy settings.json -> settings.ini migration. */
     DeleteFileW(ipath);
+    DeleteFileW(ptrpath);
     wchar_t migrated[MAX_PATH];
     _snwprintf(migrated, MAX_PATH, L"%ls\\settings.json.migrated", g_tmp);
     DeleteFileW(migrated);
@@ -1486,7 +1504,7 @@ static void test_settings_and_migration(void) {
     CHECK(config_load(mig));
     CHECK(GetFileAttributesW(jpath) == INVALID_FILE_ATTRIBUTES);
     CHECK(GetFileAttributesW(migrated) != INVALID_FILE_ATTRIBUTES);
-    CHECK(GetFileAttributesW(ipath) != INVALID_FILE_ATTRIBUTES);
+    CHECK(GetFileAttributesW(defipath) != INVALID_FILE_ATTRIBUTES);
     CHECK(mig->mouse_middle == 1);
     CHECK(mig->startup_count == 2);
     CHECK_STR_EQ(mig->startup_sessions[0], "a");
@@ -1495,10 +1513,40 @@ static void test_settings_and_migration(void) {
     CHECK_STR_EQ(mig->restore_sessions[0].protocol == PLEX_PROTO_TELNET ? "telnet" : "", "telnet");
     CHECK(mig->keybind_count >= 54);
     CHECK_STR_EQ(mig->keybinds[0].combo, "Ctrl+Shift+K");
-    char *mig_ini = read_file_utf8(ipath, NULL);
+    char *mig_ini = read_file_utf8(defipath, NULL);
     CHECK(mig_ini && strstr(mig_ini, "MouseMiddle=1") != NULL);
     free(mig_ini);
     free(mig);
+
+    /* settings.ini from an older version in the default directory moves into
+       the session directory on load; deleting it from the old directory is
+       also covered. */
+    DeleteFileW(defipath);
+    {
+        wchar_t odir[MAX_PATH];
+        _snwprintf(odir, MAX_PATH, L"%ls\\old_sess", g_tmp);
+        char odiru[512];
+        dir_to_utf8(odir, odiru, sizeof odiru);
+        CreateDirectoryW(odir, NULL);
+        char legacy_ini[1024];
+        _snprintf(legacy_ini, sizeof legacy_ini,
+                  "[General]\r\nSessionDir=%s\r\nMouseMiddle=2\r\n", odiru);
+        write_file_utf8(defipath, legacy_ini);
+        Config *mc = xcalloc(1, sizeof(Config));
+        CHECK(config_load(mc));
+        CHECK_STR_EQ(mc->session_dir, odiru);
+        CHECK(mc->mouse_middle == 2);
+        wchar_t sp[MAX_PATH];
+        _snwprintf(sp, MAX_PATH, L"%ls\\settings.ini", odir);
+        CHECK(GetFileAttributesW(sp) != INVALID_FILE_ATTRIBUTES);
+        CHECK(GetFileAttributesW(defipath) == INVALID_FILE_ATTRIBUTES);
+        char *p = read_file_utf8(ptrpath, NULL);
+        CHECK(p != NULL && strstr(p, "old_sess") != NULL);
+        free(p);
+        config_delete_settings_in_dir(odiru);
+        CHECK(GetFileAttributesW(sp) == INVALID_FILE_ATTRIBUTES);
+        free(mc);
+    }
 
     /* Legacy sessions.json -> per-host .xsh migration. */
     wchar_t mdir[MAX_PATH];

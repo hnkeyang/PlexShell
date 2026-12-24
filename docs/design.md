@@ -178,6 +178,7 @@ Config
  ├─ last_profile
  ├─ show_statusbar          默认 true（状态栏显示，可在查看菜单切换并保存）
  ├─ show_quick_cmd          默认 true（快速命令栏显示，可在查看菜单切换）
+ ├─ sessions_show_on_startup 默认 false（启动时是否自动弹出“会话”窗口，对应 settings.ini ShowSessionsDialog）
  ├─ window_maximized        默认 false（关闭主窗口时记录是否最大化，下次启动按此状态最大化/还原）
  ├─ restore_sessions[32]    RestoreSession { id, name, host, port, protocol, username } 上次退出时连接中的会话快照
  ├─ restore_count
@@ -428,7 +429,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 窗口类 | 创建者 | 说明 |
 | --- | --- | --- |
 | `PlexShellMainWindow` | `main.c` | 顶层窗口：系统标题栏与菜单栏；客户区放工具栏、标签栏、会话管理器、标签视图区、状态栏；无边框拖拽逻辑交给系统 |
-| `PlexToolbar` | `chrome_create` | 经典工具栏：8 个带自绘图标的按钮（新建、会话管理器、左右分屏、上下分屏、复制、粘贴、日志、断开；快速连接仅保留在文件菜单）；“会话管理器”右侧紧邻一个小三角下拉按钮（`g_tb_arrow_rc`，`toolbar_open_session_menu`），点击弹出目录树菜单：顶部“打开(O)... Alt+O”（显示会话管理器面板）与“本地Shell(L)”（新建本地 Shell 标签），分隔线后按文件夹生成子菜单（默认折叠、鼠标悬停展开，嵌套文件夹逐级展开；根目录会话直接列出在末尾），选择会话经 `App_ConnectInActivePaneOrNewTab` 连接；悬停高亮、按下效果、禁用变灰、`会话管理器` 复选状态；不可用时按钮点击无效并提示；每个按钮通过 `ToolbarItem.tip` 与子窗口 tooltip（`TTF_SUBCLASS`，`toolbar_sync_tips` 在按钮矩形/DPI 变化时重建工具）悬停显示功能名称与快捷键（如 `新建会话 (Alt+N)`、`复制选区 (Ctrl+Insert / Ctrl+Shift+C)`） |
+| `PlexToolbar` | `chrome_create` | 经典工具栏：8 个带自绘图标的按钮（新建、会话、左右分屏、上下分屏、复制、粘贴、日志、断开；快速连接仅保留在文件菜单）；“会话”按钮右侧紧邻一个小三角下拉按钮（`g_tb_arrow_rc`，`toolbar_open_session_menu`），点击弹出目录树菜单：顶部“打开(O)... Alt+O”（`dialogs_show_sessions` 弹出会话窗口）与“本地Shell(L)”（新建本地 Shell 标签），分隔线后按文件夹生成子菜单（默认折叠、鼠标悬停展开，嵌套文件夹逐级展开；根目录会话直接列出在末尾），选择会话经 `App_ConnectInActivePaneOrNewTab` 连接；“会话”按钮本身（`IDM_VIEW_PANEL`）与 `查看 → 会话... Alt+O` 同样弹出会话窗口；悬停高亮、按下效果、禁用变灰；不可用时按钮点击无效并提示；每个按钮通过 `ToolbarItem.tip` 与子窗口 tooltip（`TTF_SUBCLASS`，`toolbar_sync_tips` 在按钮矩形/DPI 变化时重建工具）悬停显示功能名称与快捷键（如 `新建会话 (Alt+N)`、`复制选区 (Ctrl+Insert / Ctrl+Shift+C)`） |
 | `PlexLinkBar` | `chrome_create` | 链接栏（工具栏与标签栏之间）：显示 `folder` 为 `Links` 的会话（即 `Links\` 目录下的 `.xsh` 文件）；最左侧为 Xshell 风格的“小窗口+右箭头”添加按钮（悬停提示“添加到链接栏”，`App_AddActiveSessionToLinks` 把当前活动窗格的会话移入 `Links\` 目录：已有会话用 `sessions_add_to_links` 移动 `.xsh` 文件，临时会话先在 `Links\` 新建 `.xsh`，同文件夹重名追加序号）；链接项带书签图标，点击通过 `App_ConnectInActivePaneOrNewTab` 打开会话（活动窗格为本地 Shell 时直接复用当前窗格，否则在新标签页连接）；按住拖动可调整链接顺序（`App_MoveLinkSession`，仅调整运行期内存顺序，不写回文件） |
 | `PlexTabBar` | `chrome_create` | 标签栏：标签显示为“序号 标题”（序号为标签在 `tabs[]` 中的位置，从 1 开始，关闭标签后自动重排），编号左侧绘制连接状态圆点（绿=已连接、橙=连接中、蓝=认证/打开中、红=未连接/失败；非当前标签收到远端输出时改为蓝底白色叹号徽标，切回后恢复为状态圆点）；宽度随显示文本自适应（最小 122 px、最大 224 px，含圆点预留，标题过长时截断）；活动标签高亮；每标签带关闭按钮 `X`（悬停高亮红色）；末尾 `+` 新建标签页并直接进入本地 Shell（不弹出快速连接；`+` 按钮宽 28 px 按 DPI 缩放）；标签过多时显示左右溢出滚动箭头；滚轮滚动标签；双击空白同样新建本地 Shell 标签 |
 | `PlexPanel` | `chrome_create` | 会话管理器面板：标题“会话管理器”；按文件夹分组显示会话（文件夹头行 + 会话行，根目录空串分组排最前，其余按名称不区分大小写排序）；底部“新建/编辑/复制/删除”按钮；右键菜单：会话项“连接/编辑/复制/删除/添加到链接栏（非 Links 时）/移动到文件夹...”，文件夹头“新建会话.../新建(子)文件夹.../重命名文件夹.../删除文件夹/刷新（Links 文件夹不显示重命名/删除）”，空白处“新建文件夹.../刷新”；双击会话连接；选中项高亮；滚轮滚动 |
@@ -451,7 +452,8 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 编辑 | 复制 | `IDM_EDIT_COPY` (1010) | 当前活动窗格有选区时可用 |
 | 编辑 | 粘贴 | `IDM_EDIT_PASTE` (1011) | 已连接时可用 |
 | 编辑 | 全选 | `IDM_EDIT_SELECT_ALL` (1012) | 选中当前屏幕可见区域 |
-| 查看 | 会话管理器/工具栏/标签栏 | 1020–1022 | 切换显示，菜单勾选与工具栏状态同步；快捷键 `Alt+O` / `Alt+T` / `Alt+B` |
+| 查看 | 会话 | 1020 (`IDM_VIEW_PANEL`) | 弹出“会话”窗口（`dialogs_show_sessions`，`IDD_SESSIONS`），`Alt+O` |
+| 查看 | 工具栏/标签栏 | 1021–1022 | 切换显示，菜单勾选与工具栏状态同步；快捷键 `Alt+T` / `Alt+B` |
 | 查看 | 状态栏 | 1023 (`IDM_VIEW_STATUSBAR`) | 切换 `g_app.show_statusbar`（同步 `settings.ini` 的 `[General] ShowStatusBar`）并重新布局，`Alt+U` |
 | 查看 | 快速命令栏 | 1027 (`IDM_VIEW_QUICKCMD`) | 切换 `g_app.show_quickcmd`（同步 `settings.ini` 的 `[General] ShowQuickCmd`）并重新布局，`Alt+K` |
 | 查看 | 放大/缩小/重置字体 | 1028/1029/1045 | `App_ZoomFont(±1/0)`，与 `Ctrl+加号/减号/0` 一致 |
@@ -543,7 +545,16 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 - 收到 `GCS_RESULTSTR` 时把结果（含 UTF-16 代理对拆解为码点）通过 `term_encode_unichar` 发送；`WM_IME_CHAR` 被吞掉避免重复提交。
 - `WM_CHAR` 处理 BMP 与代理对组合，支持非 BMP 的 Unicode 字符。
 
-### 9.7 会话管理器面板
+### 9.7 会话窗口（`IDD_SESSIONS`）
+
+- 工具栏“会话”按钮、`查看 → 会话...`（`Alt+O`）与下拉菜单“打开(O)...”调用 `dialogs_show_sessions(parent)` 弹出模态“会话”窗口；原左侧停靠会话管理器面板不再显示（`chrome_panel_width()` 恒为 0）。
+- 窗口内容：文件浏览器式 `SysListView32` 报表视图，列“名称 / 主机 / 端口 / 协议 / 用户名 / 说明”，只显示当前目录（`SessionsDlg.cwd`，相对会话目录的 `\` 分隔路径）的内容：若不在根目录先显示 `..` 行（lParam 负数标记），随后列出当前目录的直接子文件夹行（来自 `cfg->session_folders` 与 `profiles[].folder`，去重排序，名称列显示叶子名），再列出 `folder` 等于当前目录的会话行。行图标使用自绘 32bpp `ImageList`（`sess_make_imagelist`：黄色文件夹、蓝色外框 + 绿色提示符的会话图标），图标由 `sess_render_icon` 以 4 倍超采样在黑白两种背景上用 GDI 绘制再降采样，生成预乘 alpha 位图以获得抗锯齿边缘，不再使用系统记事本/文件夹图标；双击 `..` 或文件夹行进入对应目录，双击会话行或选中后点击“连接”(`IDOK`) 关闭窗口并由 `App_ConnectInActivePaneOrNewTab` 连接（本地 Shell 复用当前窗格，否则新开标签）；无选中或选中文件夹/`..` 行时“连接”禁用。路径文本 `IDC_SESS_PATH` 显示“所有会话\子目录...”，离开根目录时“上一级”按钮可用。
+- 顶部工具按钮：**新建**（`IDC_SESS_NEW`，`BS_OWNERDRAW`，自绘文档 + 绿色加号图标与“新建”文字，文字使用对话框字体 `WM_GETFONT`；调用 `dialogs_show_session_in_folder(dlg, -1, d->cwd)` 在当前目录新建会话）、**剪切**（`IDC_SESS_CUT`，剪刀图标）、**复制**（`IDC_SESS_COPY`，双文档图标）、**粘贴**（`IDC_SESS_PASTE`，剪贴板图标）、**删除**（`IDC_SESS_DELETE`，红叉图标）、**属性**（`IDC_SESS_PROPS`，窗口 + 金色齿轮图标并带“属性”文字，调用 `dialogs_show_session(dlg, pi)` 修改当前选中会话的属性后刷新列表）、**打开会话文件夹**（`IDC_SESS_OPEN_DIR`，黄色文件夹，`ShellExecuteW` 打开当前生效会话目录 + `cwd`）、**回到上一级目录**（`IDC_SESS_UP`，蓝色向上箭头，不可用时为灰色）、**刷新目录**（`IDC_SESS_REFRESH`，绿色圆弧箭头，重新 `config_load_sessions_from_dir` 后刷新列表）。剪切/复制把选中会话 id 记入窗口内剪贴板 `SessionsDlg.clip_id`（`clip_cut` 区分剪切与复制），粘贴时对剪切调用 `sessions_move_profile` 把会话移动到当前目录（同目录为空操作并清空剪贴板），对复制用 `profile_add` 在当前目录创建“名称 - 副本”/“名称 - 副本 (n)”新会话并选中；删除弹出确认框后调用 `profile_delete` 并重建面板/刷新；未选中会话（或选中文件夹/`..` 行）时剪切/复制/删除/属性与“连接”一同禁用，剪贴板为空或源会话已不存在时粘贴禁用，禁用按钮使用 `icon_dis` 灰色位图；按钮采用扁平圆角卡片样式（对话框底色上 1px 边框、白色填充，悬停浅蓝高亮、按下更深蓝、禁用灰化），子类化 `sess_btn_subclass` 跟踪悬停（`TME_LEAVE`）并触发重绘，图标位图按 DPI 缓存在 `SessionsDlg.icon_bmp`/`icon_dis`（`AlphaBlend` 绘制），按钮均有 tooltip（`IDC_SESS_*` 与 `ToolTip` 控件）。
+- 拖放移动：在会话行上按下拖动（`LVN_BEGINDRAG` → `ImageList_BeginDrag` + `SetCapture`）时显示拖动图标并高亮目标行；松开（`WM_LBUTTONUP`）命中文件夹行或 `..` 行则调用 `sessions_move_profile` 把该会话移动到目标目录（`..` 移入父目录，根目录下的 `..` 不存在；失败如重名弹出提示），成功后重建面板并刷新列表；拖到会话/空白处或丢失捕获（`WM_CAPTURECHANGED`）取消。
+- 右键会话弹出菜单：连接/编辑.../复制/移动到文件夹.../删除（编辑调用 `dialogs_show_session`，复制/删除通过主窗口内部命令 `IDC_PANEL_DUPLICATE_INTERNAL` / `IDC_PANEL_DELETE_INTERNAL` 复用原有逻辑，操作后刷新列表并保持按会话 id 选中）。
+- 底部“启动时显示此对话框(S)”复选框写回 `Config.sessions_show_on_startup`（`settings.ini` 的 `[General] ShowSessionsDialog`）；勾选后 `wWinMain` 在启动恢复与启动会话打开完成后自动弹出该窗口（命令行带 `-url`/`-profile` 目标时不弹出）。
+
+#### 9.7.1 旧会话管理器面板（保留但不再显示）
 
 - 启动时默认隐藏（`g_app.show_panel = false`），可通过 查看 菜单或工具栏“会话管理器”按钮显示；隐藏时 `chrome_panel_width()` 返回 0，终端区域占满左侧空间。
 - `App_PanelRebuild` 收集文件夹（根目录空串排最前，其余来自 `cfg->session_folders` 与各 `profiles.folder` 去重后按 `_stricmp` 排序），生成 `PanelRow[]`：文件夹头行 + 该文件夹下的会话行（按名称不区分大小写排序）；选中索引 `panel_selected` 指向 profile 索引，重建后按选中会话 id 重新定位。
@@ -640,11 +651,12 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 | `<folder>\<name>.xsh` | 会话目录（默认 `%APPDATA%\PlexShell\`，可用 `PLEXSHELL_DATA_DIR` 覆盖；可在 工具 → 选项 的“会话文件夹路径”指定，即 `settings.ini` 的 `[General] SessionDir`） | 每个会话一个 Xshell 兼容 INI 文件（CP936/ANSI，含无法表示的字符时写 UTF-8）；受管键沿用 Xshell 名称：`[CONNECTION]` Host/Port/Protocol/Description、`[CONNECTION:AUTHENTICATION]` UserName/Method/Password/Passphrase、`[TERMINAL]` Cols/Rows、`[TERMINAL:WINDOW]` FontFace/FontSize、`[LOGGING]` AutoStart/FilePath/Overwrite/Timestamp；`[SessionInfo] Version=0.1.0`、`Description=PlexShell session file`；`[PlexShell]` 只放 Xshell 无对应项的字段（Id、KeyPath、ColorScheme、CursorStyle、LogFormat、LogDir、LogRaw、LogPromptPath）。读写保留未知节/键/注释/原顺序；`Protocol` 非 SSH/TELNET（如 SERIAL）的文件跳过不加载也不修改 |
 | `<folder>\folder.ini` | 会话目录下各文件夹 | 标记文件夹（`[State]` 中 `Expanded=1`）；不作为会话加载；删除文件夹时一并删除 |
 | `Links\*.xsh` | 会话目录下 `Links\` | 链接栏会话（即 `folder` 为 `Links` 的 `.xsh` 文件） |
-| `settings.ini` | 会话目录（默认 `%APPDATA%\PlexShell\`） | UTF-8 CRLF INI：`[General]`（Version、LastProfile、ScrollbackLines、ConfirmMultilinePaste、CopyOnSelect、FontSize、FontFamily、ColorScheme、CursorStyle、LogDir、SessionDir、MouseMiddle、MouseRight、ShowStatusBar、ShowQuickCmd、WindowMaximized、WordDelimiters）、`[Zmodem]`（Enabled、CloseOnDone、Dir、UploadDir）、`[KeyBinding.N]`（Combo、Type、Action、Param）、`[QuickCommand.N]`（Name、Text、Enter）、`[StartupSession.N]`（Id）、`[RestoreSession.N]`（Id、Name、Host、Port、Protocol、Username）；值中 `\` 与换行以 `\\`/`\n`/`\r` 转义，布尔用 1/0 |
+| `settings.ini` | 当前生效的会话目录（默认 `%APPDATA%\PlexShell\`；设置 `SessionDir` 指向其他目录后保存到该目录） | UTF-8 CRLF INI：`[General]`（Version、LastProfile、ScrollbackLines、ConfirmMultilinePaste、CopyOnSelect、FontSize、FontFamily、ColorScheme、CursorStyle、LogDir、SessionDir、MouseMiddle、MouseRight、ShowStatusBar、ShowQuickCmd、ShowSessionsDialog、WindowMaximized、WordDelimiters）、`[Zmodem]`（Enabled、CloseOnDone、Dir、UploadDir）、`[KeyBinding.N]`（Combo、Type、Action、Param）、`[QuickCommand.N]`（Name、Text、Enter）、`[StartupSession.N]`（Id）、`[RestoreSession.N]`（Id、Name、Host、Port、Protocol、Username）；值中 `\` 与换行以 `\\`/`\n`/`\r` 转义，布尔用 1/0 |
+| `session_dir.txt` | 默认数据目录（`%APPDATA%\PlexShell\` 或 `PLEXSHELL_DATA_DIR`） | UTF-8 单行文本，记录生效会话目录绝对路径的指针；`config_save` 在会话目录≠默认目录时写入并删除默认目录旧的 `settings.ini`，使用默认目录时删除该指针。`config_load` 优先按指针读取该目录下的 `settings.ini`（`Config.session_dir` 同步设为该路径） |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts`（可用 `PLEXSHELL_KNOWN_HOSTS` 覆盖） | 每行 `host algo base64key`，非 22 端口 `[host]:port` |
 | 日志文件 | 默认 `[程序目录]\logs\` | 文件名默认模板 `%n_%Y-%m-%d_%t.log`（`%n` 会话名称、`%Y` 年、`%m` 月、`%d` 日、`%t` 时间 `HHMMSS`）；模板含路径分隔符/盘符时视为完整路径；扩展名 `.html`/`.htm` 决定 HTML 格式，否则 TXT；`log_overwrite` 为真时覆盖，否则同名自动追加 `_1`、`_2`… |
 
-所有文本配置使用 `win_atomic_write`（临时文件 + 替换，降低崩溃写坏配置的风险）。首次加载若存在旧 `settings.json` 或会话目录下的 `sessions.json`，会自动迁移为 `settings.ini` 与每会话一个 `.xsh`（重名追加 ` (2)` 等序号），并把旧文件改名为 `settings.json.migrated` / `sessions.json.migrated`；迁移时旧 DPAPI 密码解密后按 Xshell 加密写入 `Password=`/`Passphrase=`。
+所有文本配置使用 `win_atomic_write`（临时文件 + 替换，降低崩溃写坏配置的风险）。`settings.ini` 随会话目录存放：`config_load` 先看默认目录的 `session_dir.txt` 指针，无指针则读默认目录 `settings.ini`（或旧 `settings.json`），若其中 `SessionDir` 指向其他目录则把配置搬移到该目录 `settings.ini`、写指针并删除默认目录旧副本（会话目录已有 `settings.ini` 时以会话目录为准）；选项对话框切换会话目录成功后用 `config_delete_settings_in_dir` 删除旧目录的 `settings.ini`。首次加载若存在旧 `settings.json` 或会话目录下的 `sessions.json`，会自动迁移为 `settings.ini` 与每会话一个 `.xsh`（重名追加 ` (2)` 等序号），并把旧文件改名为 `settings.json.migrated` / `sessions.json.migrated`；迁移时旧 DPAPI 密码解密后按 Xshell 加密写入 `Password=`/`Passphrase=`。
 
 ### 10.2 凭据保护（DPAPI 内存态 + Xshell 兼容密文）
 
@@ -714,12 +726,12 @@ cmake --build build
 | `test_xsh_profile_roundtrip` | 读写真实结构 `.xsh` 夹具：未知节 `[Custom]` 保留、`[SessionInfo] Version/Description` 改写成 PlexShell 值、密码/口令往返、光标/日志/HTML/公钥路径、非 SSH/TELNET 协议跳过、新模板写出与重新加载 |
 | `test_config_secret` | 默认配置、Profile 增删改查、`.xsh` 文件落盘（`<folder>/<name>.xsh`，无明文、含 `Password=` 与 `[PlexShell]`）、`settings.ini` 存在、重载后文件夹与端口/密码保持、删除后文件消失 |
 | `test_config_folders_links` | 子目录文件夹（`office`/`office/sub`/`qn`）、同文件夹重名拒绝与跨文件夹允许、改名保留 id 并删除旧文件、`sessions_move_profile`、`sessions_create_folder`/`rename_folder`/`delete_folder`（`folder.ini`、非法名拒绝、非空拒绝）、`sessions_add_to_links` 移动 `.xsh` 到 `Links\` 与同名自动 ` (2)`、重载持久化、删除 `Links\` 文件 |
-| `test_settings_and_migration` | `settings.ini` 全字段往返（`[General]`/`[Zmodem]`/`[KeyBinding.N]`/`[QuickCommand.N]`/`[StartupSession.N]`）、旧 `settings.json` 迁移为 `settings.ini` 并改名为 `.migrated`、旧 `sessions.json` 迁移 3 个 profile（含旧 DPAPI 密码解密后以 Xshell 密文写入 `Password=` 且可解） |
+| `test_settings_and_migration` | `settings.ini` 全字段往返（`[General]`/`[Zmodem]`/`[KeyBinding.N]`/`[QuickCommand.N]`/`[StartupSession.N]`）、设置随会话目录存放（`session_dir.txt` 指针、默认目录不再保留 `settings.ini`）、从默认目录 `settings.ini` 搬移到 `SessionDir` 与 `config_delete_settings_in_dir`、旧 `settings.json` 迁移为 `settings.ini` 并改名为 `.migrated`、旧 `sessions.json` 迁移 3 个 profile（含旧 DPAPI 密码解密后以 Xshell 密文写入 `Password=` 且可解） |
 | `test_known_hosts` | 未知主机、添加、匹配、端口区分（`[host]:port`）、密钥不匹配检测、SHA-256 指纹格式 |
 | `test_logger` | TXT 与 HTML 输出、SGR 颜色/加粗、时间戳、`\r` 回退、多行、停止时闭合 HTML |
 | `test_term` | 颜色与真彩色、256 色调色板、CJK 宽字符与尾格、滚动缓冲与回滚、软换行复制、备用屏、应用光标/粘贴/鼠标编码、选词与自定义分隔符 |
 | `test_keymap` | 组合键解析/格式化/匹配、非法组合键拒绝、默认 54 条绑定（含菜单 Alt 快捷键与 Ctrl+F1…F12 快速命令）、菜单动作表查询 |
-| `test_config_options` | 选项默认值（含默认分隔符）、`settings.ini` 字段（`MouseMiddle`/`WordDelimiters`/`KeyBinding.N`/`StartupSession.N` 等）读写往返、`.xsh` 落盘、旧 `settings.json` 迁移与 v1 补齐新默认按键、按会话文件夹重载档案 |
+| `test_config_options` | 选项默认值（含默认分隔符）、`settings.ini` 跟随会话目录写入（`session_dir.txt`、默认目录不写）、`settings.ini` 字段（`MouseMiddle`/`WordDelimiters`/`KeyBinding.N`/`StartupSession.N` 等）读写往返、`.xsh` 落盘、旧 `settings.json` 迁移与 v1 补齐新默认按键、按会话文件夹重载档案 |
 | `test_zmodem` | CRC16 向量（`01 00 00 00 23`→`0xbe50`、`08 00 00 00 00`→`0x022d`、`01 00 00 00 20`→`0x8e33`）、CRC32 标准向量、ZRQINIT/ZRINIT HEX 头输出、17 字节取消序列、发送/接收内存回环双文件传输（二进制 + UTF-8 文本，逐字节比对与成功消息）、接收端忽略头部垃圾字节、远端 ZCAN 取消发送端 |
 
 GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速连接对话框渲染与保存、会话管理器分组显示、快速连接失败路径（状态栏错误提示与按钮禁用状态）、左右/上下分屏与关闭窗格、新建/关闭标签页、面板显隐切换、Direct2D 渲染目标创建与 `EndDraw` 成功、经 `WM_CLOSE` 正常退出。ZMODEM 端到端验证：模拟 SSH 服务器经 shell 通道运行真实 `lrzsz` 的 `lsz`/`lrz`，PlexShell 界面自动化完成 `sz` 下载（目录选择框默认选中配置目录）、`rz` 上传（文件对话框输入路径）与取消目录选择，校验落盘文件 SHA-256 与取消序列，状态栏显示“ZMODEM 接收完成：2 个文件”“ZMODEM 上传完成：1 个文件”。

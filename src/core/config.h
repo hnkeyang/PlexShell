@@ -102,6 +102,7 @@ typedef struct {
     char last_profile[PLEX_PROFILE_ID_LEN];
     bool show_statusbar;
     bool show_quick_cmd;
+    bool sessions_show_on_startup; /* Show the 会话 dialog at startup. */
     bool window_maximized;
     RestoreSession restore_sessions[PLEX_MAX_RESTORE_SESSIONS];
     int restore_count;
@@ -120,6 +121,7 @@ wchar_t *plex_local_dir(void);
 void config_defaults(Config *cfg);
 bool config_load(Config *cfg);
 bool config_save(const Config *cfg);
+void config_delete_settings_in_dir(const char *dir_utf8);
 void config_default_log_dir(char *out, size_t cap);
 void config_effective_log_dir(const Config *cfg, const Profile *p, char *out, size_t cap);
 void config_default_session_dir(char *out, size_t cap);

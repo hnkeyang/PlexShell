@@ -60,6 +60,7 @@
 #define IDD_KEYMAP                213
 #define IDD_KEYMAP_EDIT           214
 #define IDD_STARTUP_PICK          215
+#define IDD_SESSIONS              216
 
 /* Session dialog controls */
 #define IDC_NAME                  300
@@ -157,6 +158,20 @@
 /* Startup session picker */
 #define IDC_SP_LIST               460
 
+/* 会话 window */
+#define IDC_SESS_LIST             500
+#define IDC_SESS_AUTOSHOW         501
+#define IDC_SESS_NEW              502
+#define IDC_SESS_OPEN_DIR         503
+#define IDC_SESS_UP               504
+#define IDC_SESS_REFRESH          505
+#define IDC_SESS_PATH             506
+#define IDC_SESS_PROPS            507
+#define IDC_SESS_CUT              508
+#define IDC_SESS_COPY             509
+#define IDC_SESS_PASTE            510
+#define IDC_SESS_DELETE           511
+
 /* Internal commands posted by the session manager panel */
 #define IDC_PANEL_DUPLICATE_INTERNAL 2000
 #define IDC_PANEL_DELETE_INTERNAL    2001
@@ -208,6 +223,9 @@
 #endif
 #ifndef BS_AUTOCHECKBOX
 #define BS_AUTOCHECKBOX           0x00000003L
+#endif
+#ifndef BS_OWNERDRAW
+#define BS_OWNERDRAW              0x0000000BL
 #endif
 #ifndef BS_DEFPUSHBUTTON
 #define BS_DEFPUSHBUTTON          0x00000001L

@@ -267,6 +267,7 @@ void renderer_paint(Pane *p);
 
 /* dialogs.c */
 void dialogs_show_session(HWND parent, int profile_index);
+void dialogs_show_sessions(HWND parent);
 void dialogs_show_session_in_folder(HWND parent, int profile_index, const char *folder);
 void dialogs_show_quick(HWND parent);
 void dialogs_show_options(HWND parent);

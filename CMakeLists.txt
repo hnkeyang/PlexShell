@@ -62,7 +62,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/main.c")
     target_link_options(PlexShell PRIVATE -municode)
     target_link_libraries(PlexShell PRIVATE
         plexcore
-        ws2_32 d2d1 dwrite d3d11 dxgi dcomp comctl32 comdlg32 imm32 dwmapi shlwapi gdi32 user32 shell32 ole32 uuid)
+        ws2_32 d2d1 dwrite d3d11 dxgi dcomp comctl32 comdlg32 imm32 dwmapi shlwapi gdi32 msimg32 user32 shell32 ole32 uuid)
     set_target_properties(PlexShell PROPERTIES RC_FLAGS "-I${CMAKE_CURRENT_SOURCE_DIR}/src/ui -c 65001")
 endif()
 

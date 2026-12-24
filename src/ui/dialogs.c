@@ -11,6 +11,7 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1300,6 +1301,8 @@ static INT_PTR CALLBACK options_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                         int ni = sel_id[0] ? config_find_profile_by_id(cfg, sel_id) : -1;
                         g_app.panel_selected = ni >= 0 ? ni : (cfg->profile_count > 0 ? 0 : -1);
                     }
+                    /* settings.ini follows the session directory: drop the old copy. */
+                    config_delete_settings_in_dir(oldeff);
                 }
                 str_copy(cfg->session_dir, sizeof cfg->session_dir, newdir);
 
@@ -2015,6 +2018,1228 @@ bool dialogs_browse_files_initial(HWND parent, const wchar_t *title, const wchar
     *paths_out = list;
     *count_out = n;
     return true;
+}
+
+/* ---------------- 会话 window ---------------- */
+
+#define SESS_LPARAM_PARENT (-2)
+#define SESS_LPARAM_FOLDER_BASE (-1000)
+#define SESS_MAX_FOLDERS 256
+
+typedef enum {
+    SESS_ICON_FOLDER = 0,
+    SESS_ICON_SESSION = 1,
+    SESS_ICON_NEW = 2,
+    SESS_ICON_UP = 3,
+    SESS_ICON_REFRESH = 4,
+    SESS_ICON_CUT = 5,
+    SESS_ICON_COPY = 6,
+    SESS_ICON_PASTE = 7,
+    SESS_ICON_DELETE = 8,
+    SESS_ICON_PROPS = 9,
+    SESS_ICON_COUNT = 10
+} SessIconKind;
+
+typedef struct {
+    char cwd[128];
+    char folders[SESS_MAX_FOLDERS][128];
+    int folder_count;
+    HIMAGELIST iml;
+    HWND tip;
+    int hover_id;
+    int icon_sz;
+    HBITMAP icon_bmp[SESS_ICON_COUNT];
+    HBITMAP icon_dis[SESS_ICON_COUNT];
+    bool dragging;
+    int drag_profile;
+    int drag_item;
+    int drop_item;
+    char clip_id[PLEX_PROFILE_ID_LEN];
+    bool clip_cut;
+} SessionsDlg;
+
+static void sess_ci_copy(char *dst, size_t cap, const char *src) {
+    str_copy(dst, cap, src ? src : "");
+}
+
+static int sess_folder_cmp(const void *a, const void *b) {
+    const char *fa = (const char *)a;
+    const char *fb = (const char *)b;
+    return _stricmp(fa, fb);
+}
+
+static void sess_parent_folder(const char *folder, char *out, size_t cap) {
+    const char *slash = strrchr(folder ? folder : "", '/');
+    if (!slash) {
+        str_copy(out, cap, "");
+        return;
+    }
+    size_t n = (size_t)(slash - folder);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, folder, n);
+    out[n] = 0;
+}
+
+static bool sess_folder_child(const char *f, const char *parent, const char **leaf) {
+    if (!f || !f[0]) return false;
+    if (!parent[0]) {
+        if (strchr(f, '/')) return false;
+        if (leaf) *leaf = f;
+        return true;
+    }
+    size_t n = strlen(parent);
+    if (_strnicmp(f, parent, n) != 0) return false;
+    if (f[n] != '/') return false;
+    const char *rest = f + n + 1;
+    if (!rest[0] || strchr(rest, '/')) return false;
+    if (leaf) *leaf = rest;
+    return true;
+}
+
+static int sessions_row_lparam(HWND lv, int row) {
+    if (row < 0) return -1;
+    LVITEMW it;
+    memset(&it, 0, sizeof it);
+    it.mask = LVIF_PARAM;
+    it.iItem = row;
+    if (!SendMessageW(lv, LVM_GETITEMW, 0, (LPARAM)&it)) return -1;
+    return (int)it.lParam;
+}
+
+static int sessions_selected_profile(HWND dlg) {
+    HWND lv = GetDlgItem(dlg, IDC_SESS_LIST);
+    int sel = (int)SendMessageW(lv, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
+    return sessions_row_lparam(lv, sel);
+}
+
+static void sessions_update_ok(HWND dlg) {
+    int pi = sessions_selected_profile(dlg);
+    BOOL can = pi >= 0 && g_app.cfg && pi < g_app.cfg->profile_count;
+    EnableWindow(GetDlgItem(dlg, IDOK), can);
+    EnableWindow(GetDlgItem(dlg, IDC_SESS_CUT), can);
+    EnableWindow(GetDlgItem(dlg, IDC_SESS_COPY), can);
+    EnableWindow(GetDlgItem(dlg, IDC_SESS_DELETE), can);
+    EnableWindow(GetDlgItem(dlg, IDC_SESS_PROPS), can);
+    SessionsDlg *d = (SessionsDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    bool can_paste = d && d->clip_id[0] && g_app.cfg &&
+                     config_find_profile_by_id(g_app.cfg, d->clip_id) >= 0;
+    EnableWindow(GetDlgItem(dlg, IDC_SESS_PASTE), can_paste ? TRUE : FALSE);
+}
+
+static void sessions_select_row(HWND dlg, int row) {
+    HWND lv = GetDlgItem(dlg, IDC_SESS_LIST);
+    LVITEMW st;
+    memset(&st, 0, sizeof st);
+    st.state = LVIS_SELECTED | LVIS_FOCUSED;
+    st.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+    SendMessageW(lv, LVM_SETITEMSTATE, (WPARAM)-1, (LPARAM)&st);
+    SendMessageW(lv, LVM_SETITEMSTATE, (WPARAM)row, (LPARAM)&st);
+    SendMessageW(lv, LVM_ENSUREVISIBLE, (WPARAM)row, FALSE);
+}
+
+static void sessions_select_profile_row(HWND dlg, int profile_index) {
+    if (profile_index < 0) return;
+    HWND lv = GetDlgItem(dlg, IDC_SESS_LIST);
+    int n = (int)SendMessageW(lv, LVM_GETITEMCOUNT, 0, 0);
+    for (int r = 0; r < n; r++) {
+        if (sessions_row_lparam(lv, r) == profile_index) {
+            sessions_select_row(dlg, r);
+            sessions_update_ok(dlg);
+            return;
+        }
+    }
+}
+
+static void sessions_save_autoshow(HWND dlg) {
+    bool on = SendDlgItemMessageW(dlg, IDC_SESS_AUTOSHOW, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    if (g_app.cfg && g_app.cfg->sessions_show_on_startup != on) {
+        g_app.cfg->sessions_show_on_startup = on;
+        App_SaveConfig();
+    }
+}
+
+static int sessions_list_add(HWND lv, wchar_t *const cols[6], int icon, LPARAM lparam) {
+    int row = (int)SendMessageW(lv, LVM_GETITEMCOUNT, 0, 0);
+    LVITEMW it;
+    memset(&it, 0, sizeof it);
+    it.mask = LVIF_TEXT | LVIF_IMAGE | LVIF_PARAM;
+    it.iItem = row;
+    it.iSubItem = 0;
+    it.pszText = cols[0];
+    it.iImage = icon;
+    it.lParam = lparam;
+    SendMessageW(lv, LVM_INSERTITEMW, 0, (LPARAM)&it);
+    for (int c = 1; c < 6; c++) {
+        LVITEMW sub;
+        memset(&sub, 0, sizeof sub);
+        sub.iItem = row;
+        sub.iSubItem = c;
+        sub.pszText = cols[c];
+        SendMessageW(lv, LVM_SETITEMTEXTW, (WPARAM)row, (LPARAM)&sub);
+    }
+    return row;
+}
+
+/* SESS_ICON_BEGIN */
+#define SESS_PI 3.14159265358979323846
+
+static int sess_px(int S, double v) {
+    return (int)(v * (double)S / 16.0 + 0.5);
+}
+
+static HPEN sess_make_pen(int S, double width_u, COLORREF c) {
+    LOGBRUSH lb;
+    lb.lbStyle = BS_SOLID;
+    lb.lbColor = c;
+    lb.lbHatch = 0;
+    int w = sess_px(S, width_u);
+    if (w < 1) w = 1;
+    return ExtCreatePen(PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND, (DWORD)w, &lb, 0, NULL);
+}
+
+static void sess_draw_poly(HDC dc, int S, const double *xy, int n, bool fill, COLORREF fillc,
+                           double penw, COLORREF penc) {
+    POINT pts[128];
+    if (n > 128) n = 128;
+    for (int i = 0; i < n; i++) {
+        pts[i].x = sess_px(S, xy[i * 2]);
+        pts[i].y = sess_px(S, xy[i * 2 + 1]);
+    }
+    HPEN pen = penw > 0 ? sess_make_pen(S, penw, penc) : NULL;
+    HBRUSH br = fill ? CreateSolidBrush(fillc) : NULL;
+    HGDIOBJ op = pen ? SelectObject(dc, pen) : NULL;
+    HGDIOBJ ob = SelectObject(dc, br ? br : GetStockObject(NULL_BRUSH));
+    Polygon(dc, pts, n);
+    SelectObject(dc, ob);
+    if (pen) SelectObject(dc, op);
+    if (br) DeleteObject(br);
+    if (pen) DeleteObject(pen);
+}
+
+static void sess_draw_line(HDC dc, int S, const double *xy, int n, double penw, COLORREF c) {
+    POINT pts[128];
+    if (n > 128) n = 128;
+    for (int i = 0; i < n; i++) {
+        pts[i].x = sess_px(S, xy[i * 2]);
+        pts[i].y = sess_px(S, xy[i * 2 + 1]);
+    }
+    HPEN pen = sess_make_pen(S, penw, c);
+    HGDIOBJ op = SelectObject(dc, pen);
+    Polyline(dc, pts, n);
+    SelectObject(dc, op);
+    DeleteObject(pen);
+}
+
+static void sess_draw_rr(HDC dc, int S, double x0, double y0, double x1, double y1, double rad,
+                         bool fill, COLORREF fillc, double penw, COLORREF penc) {
+    double pts[4 * 8 * 2];
+    int n = 0;
+    if (rad > (x1 - x0) / 2.0) rad = (x1 - x0) / 2.0;
+    if (rad > (y1 - y0) / 2.0) rad = (y1 - y0) / 2.0;
+    double cx[4] = {x0 + rad, x1 - rad, x1 - rad, x0 + rad};
+    double cy[4] = {y0 + rad, y0 + rad, y1 - rad, y1 - rad};
+    if (rad <= 0.01) {
+        const double rect[] = {x0, y0, x1, y0, x1, y1, x0, y1};
+        sess_draw_poly(dc, S, rect, 4, fill, fillc, penw, penc);
+        return;
+    }
+    for (int k = 0; k < 4; k++) {
+        double start = 180.0 + 90.0 * k;
+        for (int i = 0; i < 8; i++) {
+            double a = (start + 90.0 * i / 7.0) * SESS_PI / 180.0;
+            pts[n++] = cx[k] + rad * cos(a);
+            pts[n++] = cy[k] + rad * sin(a);
+        }
+    }
+    sess_draw_poly(dc, S, pts, n / 2, fill, fillc, penw, penc);
+}
+
+static void sess_draw_circle(HDC dc, int S, double cx, double cy, double r, bool fill, COLORREF fillc,
+                             double penw, COLORREF penc) {
+    double pts[40 * 2];
+    for (int i = 0; i < 40; i++) {
+        double a = 2.0 * SESS_PI * i / 40.0;
+        pts[i * 2] = cx + r * cos(a);
+        pts[i * 2 + 1] = cy + r * sin(a);
+    }
+    sess_draw_poly(dc, S, pts, 40, fill, fillc, penw, penc);
+}
+
+static void sess_icon_paint(HDC dc, int S, SessIconKind kind, bool disabled) {
+    SetBkMode(dc, TRANSPARENT);
+    if (kind == SESS_ICON_FOLDER) {
+        const double tab[] = {1.4, 3.4, 6.1, 3.4, 7.5, 5.0, 14.6, 5.0, 14.6, 12.9, 1.4, 12.9};
+        sess_draw_poly(dc, S, tab, 6, true, RGB(232, 179, 60), 1.0, RGB(188, 140, 38));
+        sess_draw_rr(dc, S, 1.4, 5.5, 14.6, 13.6, 1.3, true, RGB(247, 205, 96), 1.05, RGB(188, 140, 38));
+        sess_draw_rr(dc, S, 2.3, 6.4, 13.7, 8.2, 0.5, true, RGB(253, 228, 148), 0, 0);
+    } else if (kind == SESS_ICON_SESSION) {
+        sess_draw_rr(dc, S, 1.4, 2.4, 14.6, 13.6, 1.6, true, RGB(255, 255, 255), 1.15, RGB(58, 110, 165));
+        sess_draw_rr(dc, S, 2.5, 3.5, 13.5, 5.3, 0.5, true, RGB(214, 229, 244), 0, 0);
+        const double prompt[] = {4.3, 7.3, 6.6, 9.1, 4.3, 10.9};
+        sess_draw_line(dc, S, prompt, 3, 1.55, RGB(46, 158, 91));
+        const double under[] = {8.2, 11.2, 11.7, 11.2};
+        sess_draw_line(dc, S, under, 2, 1.45, RGB(46, 158, 91));
+    } else if (kind == SESS_ICON_NEW) {
+        const double page[] = {3.4, 1.5, 9.0, 1.5, 12.1, 4.6, 12.1, 13.2, 3.4, 13.2};
+        sess_draw_poly(dc, S, page, 5, true, RGB(255, 255, 255), 1.1, RGB(74, 111, 154));
+        const double fold[] = {8.9, 1.8, 8.9, 4.7, 11.9, 4.7};
+        sess_draw_line(dc, S, fold, 3, 1.0, RGB(74, 111, 154));
+        const double l1[] = {5.4, 6.8, 10.0, 6.8};
+        sess_draw_line(dc, S, l1, 2, 0.95, RGB(166, 192, 220));
+        const double l2[] = {5.4, 8.7, 8.6, 8.7};
+        sess_draw_line(dc, S, l2, 2, 0.95, RGB(166, 192, 220));
+        sess_draw_circle(dc, S, 11.8, 11.8, 3.55, true, RGB(255, 255, 255), 0, 0);
+        sess_draw_circle(dc, S, 11.8, 11.8, 2.95, true, RGB(46, 158, 91), 0, 0);
+        const double ph[] = {10.4, 11.8, 13.2, 11.8};
+        const double pv[] = {11.8, 10.4, 11.8, 13.2};
+        sess_draw_line(dc, S, ph, 2, 1.35, RGB(255, 255, 255));
+        sess_draw_line(dc, S, pv, 2, 1.35, RGB(255, 255, 255));
+    } else if (kind == SESS_ICON_UP) {
+        COLORREF c = disabled ? RGB(176, 180, 186) : RGB(58, 110, 168);
+        const double stem[] = {8.0, 13.2, 8.0, 3.8};
+        sess_draw_line(dc, S, stem, 2, 2.0, c);
+        const double head[] = {4.0, 7.6, 8.0, 3.7, 12.0, 7.6};
+        sess_draw_line(dc, S, head, 3, 2.0, c);
+    } else if (kind == SESS_ICON_REFRESH) {
+        COLORREF c = disabled ? RGB(176, 180, 186) : RGB(46, 158, 91);
+        double arc[41 * 2];
+        double cx = 8.0, cy = 8.0, r = 4.8;
+        for (int i = 0; i <= 40; i++) {
+            double a = (302.0 * (double)i / 40.0) * SESS_PI / 180.0;
+            arc[i * 2] = cx + r * cos(a);
+            arc[i * 2 + 1] = cy + r * sin(a);
+        }
+        sess_draw_line(dc, S, arc, 41, 1.85, c);
+        double enda = 302.0 * SESS_PI / 180.0;
+        double ex = cx + r * cos(enda), ey = cy + r * sin(enda);
+        double tx = -sin(enda), ty = cos(enda);
+        double nx = -ty, ny = tx;
+        double bx = ex - tx * 0.25, by = ey - ty * 0.25;
+        const double headp[] = {bx + nx * 1.7, by + ny * 1.7, ex + tx * 2.35, ey + ty * 2.35,
+                                bx - nx * 1.7, by - ny * 1.7};
+        sess_draw_poly(dc, S, headp, 3, true, c, 0, 0);
+    } else if (kind == SESS_ICON_CUT) {
+        COLORREF c = disabled ? RGB(180, 184, 190) : RGB(84, 102, 128);
+        const double b1[] = {4.3, 2.1, 10.9, 9.9};
+        const double b2[] = {11.7, 2.1, 5.1, 9.9};
+        sess_draw_line(dc, S, b1, 2, 1.35, c);
+        sess_draw_line(dc, S, b2, 2, 1.35, c);
+        sess_draw_circle(dc, S, 4.3, 11.5, 1.85, false, 0, 1.35, c);
+        sess_draw_circle(dc, S, 11.7, 11.5, 1.85, false, 0, 1.35, c);
+        sess_draw_circle(dc, S, 8.0, 6.0, 0.7, true, c, 0, 0);
+    } else if (kind == SESS_ICON_COPY) {
+        COLORREF bfill = disabled ? RGB(240, 241, 243) : RGB(215, 229, 244);
+        COLORREF bline = disabled ? RGB(188, 191, 196) : RGB(86, 124, 168);
+        COLORREF ffill = disabled ? RGB(247, 248, 249) : RGB(255, 255, 255);
+        COLORREF fline = disabled ? RGB(176, 180, 186) : RGB(58, 110, 165);
+        COLORREF tline = disabled ? RGB(214, 216, 220) : RGB(150, 180, 212);
+        sess_draw_rr(dc, S, 2.0, 1.5, 10.4, 10.6, 1.2, true, bfill, 1.0, bline);
+        sess_draw_rr(dc, S, 5.2, 4.6, 13.9, 14.4, 1.2, true, ffill, 1.05, fline);
+        const double l1[] = {7.2, 8.6, 12.0, 8.6};
+        const double l2[] = {7.2, 10.5, 11.0, 10.5};
+        sess_draw_line(dc, S, l1, 2, 0.95, tline);
+        sess_draw_line(dc, S, l2, 2, 0.95, tline);
+    } else if (kind == SESS_ICON_PASTE) {
+        COLORREF bfill = disabled ? RGB(242, 243, 245) : RGB(244, 231, 196);
+        COLORREF bline = disabled ? RGB(190, 193, 198) : RGB(166, 140, 86);
+        COLORREF cfill = disabled ? RGB(225, 227, 231) : RGB(202, 213, 227);
+        COLORREF cline = disabled ? RGB(176, 180, 186) : RGB(104, 126, 154);
+        COLORREF tline = disabled ? RGB(212, 214, 218) : RGB(166, 140, 86);
+        sess_draw_rr(dc, S, 3.0, 2.8, 13.0, 14.0, 1.3, true, bfill, 1.05, bline);
+        sess_draw_rr(dc, S, 5.7, 1.4, 10.3, 3.9, 0.8, true, cfill, 1.0, cline);
+        const double l1[] = {5.4, 8.0, 10.6, 8.0};
+        const double l2[] = {5.4, 10.4, 9.4, 10.4};
+        sess_draw_line(dc, S, l1, 2, 0.95, tline);
+        sess_draw_line(dc, S, l2, 2, 0.95, tline);
+    } else if (kind == SESS_ICON_DELETE) {
+        COLORREF c = disabled ? RGB(188, 191, 196) : RGB(212, 58, 48);
+        const double l1[] = {3.9, 3.9, 12.1, 12.1};
+        const double l2[] = {12.1, 3.9, 3.9, 12.1};
+        sess_draw_line(dc, S, l1, 2, 2.1, c);
+        sess_draw_line(dc, S, l2, 2, 2.1, c);
+    } else {
+        COLORREF frame = disabled ? RGB(180, 184, 190) : RGB(58, 110, 165);
+        COLORREF fill = disabled ? RGB(247, 248, 249) : RGB(255, 255, 255);
+        COLORREF bar = disabled ? RGB(226, 228, 232) : RGB(214, 229, 244);
+        COLORREF tline = disabled ? RGB(212, 214, 218) : RGB(150, 180, 212);
+        COLORREF gc = disabled ? RGB(190, 193, 198) : RGB(226, 166, 46);
+        sess_draw_rr(dc, S, 1.5, 2.4, 13.8, 13.4, 1.5, true, fill, 1.1, frame);
+        sess_draw_rr(dc, S, 2.6, 3.4, 12.7, 5.1, 0.5, true, bar, 0, 0);
+        const double l1[] = {4.2, 7.3, 9.2, 7.3};
+        const double l2[] = {4.2, 9.4, 8.0, 9.4};
+        sess_draw_line(dc, S, l1, 2, 0.95, tline);
+        sess_draw_line(dc, S, l2, 2, 0.95, tline);
+        double cx = 11.5, cy = 10.8;
+        sess_draw_circle(dc, S, cx, cy, 3.65, true, RGB(255, 255, 255), 0, 0);
+        for (int k = 0; k < 6; k++) {
+            double a = (double)k * 60.0 * SESS_PI / 180.0;
+            double ux = cos(a), uy = sin(a);
+            double tx = -uy, ty = ux;
+            double r_in = 2.3, r_out = 3.95, wi = 0.95, wo = 0.62;
+            double pts[8];
+            pts[0] = cx + ux * r_in - tx * wi;
+            pts[1] = cy + uy * r_in - ty * wi;
+            pts[2] = cx + ux * r_out - tx * wo;
+            pts[3] = cy + uy * r_out - ty * wo;
+            pts[4] = cx + ux * r_out + tx * wo;
+            pts[5] = cy + uy * r_out + ty * wo;
+            pts[6] = cx + ux * r_in + tx * wi;
+            pts[7] = cy + uy * r_in + ty * wi;
+            sess_draw_poly(dc, S, pts, 4, true, gc, 0, 0);
+        }
+        sess_draw_circle(dc, S, cx, cy, 2.8, true, gc, 0, 0);
+        sess_draw_circle(dc, S, cx, cy, 1.05, true, RGB(255, 255, 255), 0, 0);
+    }
+}
+
+static HBITMAP sess_dib_create(HDC ref, int w, int h, void **bits) {
+    BITMAPINFO bmi;
+    memset(&bmi, 0, sizeof bmi);
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = w;
+    bmi.bmiHeader.biHeight = -h;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    return CreateDIBSection(ref, &bmi, DIB_RGB_COLORS, bits, NULL, 0);
+}
+
+/* Render an icon at 4x with GDI on black and white backgrounds, then
+   downsample and derive a premultiplied-alpha bitmap for smooth edges. */
+static HBITMAP sess_render_icon(int sz, SessIconKind kind, bool disabled) {
+    if (sz < 8) sz = 8;
+    const int ss = 4;
+    int big = sz * ss;
+    HDC screen = GetDC(NULL);
+    void *bbits = NULL, *wbits = NULL;
+    HBITMAP bbmp = sess_dib_create(screen, big, big, &bbits);
+    HBITMAP wbmp = sess_dib_create(screen, big, big, &wbits);
+    if (!bbmp || !wbmp || !bbits || !wbits) {
+        if (bbmp) DeleteObject(bbmp);
+        if (wbmp) DeleteObject(wbmp);
+        ReleaseDC(NULL, screen);
+        return NULL;
+    }
+    HDC bdc = CreateCompatibleDC(screen);
+    HDC wdc = CreateCompatibleDC(screen);
+    HGDIOBJ ob = SelectObject(bdc, bbmp);
+    HGDIOBJ ow = SelectObject(wdc, wbmp);
+    RECT br = {0, 0, big, big};
+    FillRect(bdc, &br, (HBRUSH)GetStockObject(BLACK_BRUSH));
+    FillRect(wdc, &br, (HBRUSH)GetStockObject(WHITE_BRUSH));
+    sess_icon_paint(bdc, big, kind, disabled);
+    sess_icon_paint(wdc, big, kind, disabled);
+
+    void *obits = NULL;
+    HBITMAP obmp = sess_dib_create(screen, sz, sz, &obits);
+    if (obmp && obits) {
+        int area = ss * ss;
+        int bigstride = big * 4;
+        int outstride = sz * 4;
+        for (int y = 0; y < sz; y++) {
+            for (int x = 0; x < sz; x++) {
+                int brc = 0, bgc = 0, bbc = 0, wrc = 0, wgc = 0, wbc = 0;
+                for (int dy = 0; dy < ss; dy++) {
+                    const unsigned char *pb = (const unsigned char *)bbits +
+                                              (size_t)(y * ss + dy) * bigstride + (size_t)(x * ss) * 4;
+                    const unsigned char *pw = (const unsigned char *)wbits +
+                                              (size_t)(y * ss + dy) * bigstride + (size_t)(x * ss) * 4;
+                    for (int dx = 0; dx < ss; dx++) {
+                        bbc += pb[0];
+                        bgc += pb[1];
+                        brc += pb[2];
+                        wbc += pw[0];
+                        wgc += pw[1];
+                        wrc += pw[2];
+                        pb += 4;
+                        pw += 4;
+                    }
+                }
+                brc /= area;
+                bgc /= area;
+                bbc /= area;
+                wrc /= area;
+                wgc /= area;
+                wbc /= area;
+                int diff = ((wrc - brc) + (wgc - bgc) + (wbc - bbc)) / 3;
+                int a = 255 - diff;
+                if (a < 0) a = 0;
+                if (a > 255) a = 255;
+                if (brc > a) brc = a;
+                if (bgc > a) bgc = a;
+                if (bbc > a) bbc = a;
+                if (a == 0) brc = bgc = bbc = 0;
+                unsigned char *po = (unsigned char *)obits + (size_t)y * outstride + (size_t)x * 4;
+                po[0] = (unsigned char)bbc;
+                po[1] = (unsigned char)bgc;
+                po[2] = (unsigned char)brc;
+                po[3] = (unsigned char)a;
+            }
+        }
+    }
+    SelectObject(bdc, ob);
+    SelectObject(wdc, ow);
+    DeleteDC(bdc);
+    DeleteDC(wdc);
+    DeleteObject(bbmp);
+    DeleteObject(wbmp);
+    ReleaseDC(NULL, screen);
+    return obmp;
+}
+
+static void sess_draw_bitmap(HDC dc, HBITMAP bmp, int x, int y, int w, int h) {
+    if (!bmp) return;
+    HDC mem = CreateCompatibleDC(dc);
+    if (!mem) return;
+    HGDIOBJ old = SelectObject(mem, bmp);
+    BLENDFUNCTION bf;
+    bf.BlendOp = AC_SRC_OVER;
+    bf.BlendFlags = 0;
+    bf.SourceConstantAlpha = 255;
+    bf.AlphaFormat = AC_SRC_ALPHA;
+    AlphaBlend(dc, x, y, w, h, mem, 0, 0, w, h, bf);
+    SelectObject(mem, old);
+    DeleteDC(mem);
+}
+/* SESS_ICON_END */
+
+static HIMAGELIST sess_make_imagelist(int dpi) {
+    int sz = MulDiv(16, dpi, 96);
+    if (sz < 12) sz = 12;
+    HIMAGELIST iml = ImageList_Create(sz, sz, ILC_COLOR32, 2, 1);
+    if (!iml) return NULL;
+    HBITMAP bf = sess_render_icon(sz, SESS_ICON_FOLDER, false);
+    HBITMAP bs = sess_render_icon(sz, SESS_ICON_SESSION, false);
+    if (bf) {
+        ImageList_Add(iml, bf, NULL);
+        DeleteObject(bf);
+    }
+    if (bs) {
+        ImageList_Add(iml, bs, NULL);
+        DeleteObject(bs);
+    }
+    return iml;
+}
+
+static void sessions_update_path(SessionsDlg *d, HWND dlg) {
+    wchar_t path[256];
+    if (!d->cwd[0]) {
+        wcscpy(path, L"所有会话");
+    } else {
+        char shown[128];
+        str_copy(shown, sizeof shown, d->cwd);
+        for (char *p = shown; *p; p++) {
+            if (*p == '/') *p = '\\';
+        }
+        wchar_t *w = utf8_to_wide(shown);
+        _snwprintf(path, 256, L"所有会话\\%ls", w ? w : L"");
+        free(w);
+    }
+    path[255] = 0;
+    SetDlgItemTextW(dlg, IDC_SESS_PATH, path);
+    EnableWindow(GetDlgItem(dlg, IDC_SESS_UP), d->cwd[0] ? TRUE : FALSE);
+}
+
+static bool sessions_folder_known(const char *folder) {
+    if (!folder || !folder[0]) return true;
+    if (!g_app.cfg) return false;
+    for (int i = 0; i < g_app.cfg->session_folder_count; i++) {
+        if (str_ieq(g_app.cfg->session_folders[i], folder)) return true;
+    }
+    for (int i = 0; i < g_app.cfg->profile_count; i++) {
+        if (str_ieq(g_app.cfg->profiles[i].folder, folder)) return true;
+    }
+    return false;
+}
+
+static void sessions_list_fill(SessionsDlg *d, HWND dlg) {
+    HWND lv = GetDlgItem(dlg, IDC_SESS_LIST);
+    int keep = sessions_selected_profile(dlg);
+    char keep_id[PLEX_PROFILE_ID_LEN] = "";
+    if (g_app.cfg && keep >= 0 && keep < g_app.cfg->profile_count) {
+        str_copy(keep_id, sizeof keep_id, g_app.cfg->profiles[keep].id);
+    }
+    SendMessageW(lv, LVM_DELETEALLITEMS, 0, 0);
+    d->folder_count = 0;
+    if (!g_app.cfg) {
+        sessions_update_ok(dlg);
+        return;
+    }
+    App_PanelRebuild();
+    if (d->cwd[0] && !sessions_folder_known(d->cwd)) d->cwd[0] = 0;
+    /* collect direct child folders of cwd */
+    char (*tmp)[128] = xcalloc(SESS_MAX_FOLDERS, 128);
+    int ntmp = 0;
+    if (tmp) {
+        for (int i = 0; i < g_app.cfg->session_folder_count; i++) {
+            const char *f = g_app.cfg->session_folders[i];
+            if (!sess_folder_child(f, d->cwd, NULL)) continue;
+            bool dup = false;
+            for (int j = 0; j < ntmp; j++) {
+                if (str_ieq(tmp[j], f)) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup && ntmp < SESS_MAX_FOLDERS) sess_ci_copy(tmp[ntmp++], 128, f);
+        }
+        for (int i = 0; i < g_app.cfg->profile_count; i++) {
+            const char *f = g_app.cfg->profiles[i].folder;
+            if (!sess_folder_child(f, d->cwd, NULL)) continue;
+            bool dup = false;
+            for (int j = 0; j < ntmp; j++) {
+                if (str_ieq(tmp[j], f)) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup && ntmp < SESS_MAX_FOLDERS) sess_ci_copy(tmp[ntmp++], 128, f);
+        }
+        if (ntmp > 1) qsort(tmp, (size_t)ntmp, 128, sess_folder_cmp);
+        for (int i = 0; i < ntmp; i++) sess_ci_copy(d->folders[d->folder_count++], 128, tmp[i]);
+        free(tmp);
+    }
+    int select_row = -1;
+    if (d->cwd[0]) {
+        wchar_t *cols[6] = {L"..", L"", L"", L"", L"", L""};
+        sessions_list_add(lv, cols, 0, SESS_LPARAM_PARENT);
+    }
+    for (int i = 0; i < d->folder_count; i++) {
+        const char *leaf = NULL;
+        sess_folder_child(d->folders[i], d->cwd, &leaf);
+        wchar_t *wf = utf8_to_wide(leaf ? leaf : d->folders[i]);
+        wchar_t *cols[6] = {wf, L"", L"", L"", L"", L""};
+        sessions_list_add(lv, cols, 0, SESS_LPARAM_FOLDER_BASE - i);
+        free(wf);
+    }
+    for (int pi = 0; pi < g_app.cfg->profile_count; pi++) {
+        const Profile *p = &g_app.cfg->profiles[pi];
+        if (!str_ieq(p->folder, d->cwd)) continue;
+        wchar_t *wn = utf8_to_wide(p->name);
+        wchar_t *wh = utf8_to_wide(p->host);
+        wchar_t *wu = utf8_to_wide(p->username);
+        wchar_t *wd = utf8_to_wide(p->description);
+        wchar_t wport[16], wproto[16];
+        _snwprintf(wport, 16, L"%d", p->port);
+        wport[15] = 0;
+        wcscpy(wproto, p->protocol == PLEX_PROTO_TELNET ? L"Telnet" : L"SSH");
+        wchar_t *cols[6] = {wn, wh, wport, wproto, wu, wd};
+        int r = sessions_list_add(lv, cols, 1, (LPARAM)pi);
+        if (keep_id[0] && str_ieq(p->id, keep_id)) select_row = r;
+        free(wn);
+        free(wh);
+        free(wu);
+        free(wd);
+    }
+    if (select_row >= 0) sessions_select_row(dlg, select_row);
+    sessions_update_path(d, dlg);
+    sessions_update_ok(dlg);
+}
+
+static void sessions_navigate(SessionsDlg *d, HWND dlg, const char *folder) {
+    str_copy(d->cwd, sizeof d->cwd, folder ? folder : "");
+    sessions_list_fill(d, dlg);
+}
+
+static void sessions_open_folder_disk(SessionsDlg *d, HWND dlg) {
+    char eff[512] = "";
+    config_effective_session_dir(g_app.cfg, eff, sizeof eff);
+    char full[1024];
+    if (d->cwd[0]) snprintf(full, sizeof full, "%s\\%s", eff, d->cwd);
+    else str_copy(full, sizeof full, eff);
+    for (char *p = full; *p; p++) {
+        if (*p == '/') *p = '\\';
+    }
+    wchar_t *w = utf8_to_wide(full);
+    if (w && w[0]) ShellExecuteW(dlg, L"open", w, NULL, NULL, SW_SHOWNORMAL);
+    free(w);
+}
+
+static void sessions_context_menu(SessionsDlg *d, HWND dlg, int profile_index) {
+    (void)d;
+    if (!g_app.cfg || profile_index < 0 || profile_index >= g_app.cfg->profile_count) return;
+    g_app.panel_selected = profile_index;
+    HMENU m = CreatePopupMenu();
+    if (!m) return;
+    AppendMenuW(m, MF_STRING, 1, L"连接(&C)");
+    AppendMenuW(m, MF_STRING, 2, L"编辑(&E)...");
+    AppendMenuW(m, MF_STRING, 3, L"复制(&D)");
+    AppendMenuW(m, MF_STRING, 4, L"移动到文件夹(&M)...");
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING, 5, L"删除(&L)");
+    POINT pt;
+    GetCursorPos(&pt);
+    SetForegroundWindow(dlg);
+    int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0,
+                                  dlg, NULL);
+    DestroyMenu(m);
+    PostMessageW(dlg, WM_NULL, 0, 0);
+    if (cmd == 1) {
+        SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+    } else if (cmd == 2) {
+        dialogs_show_session(dlg, profile_index);
+        sessions_list_fill(d, dlg);
+    } else if (cmd == 3) {
+        SendMessageW(g_app.main, WM_COMMAND, MAKEWPARAM(IDC_PANEL_DUPLICATE_INTERNAL, 0), 0);
+        sessions_list_fill(d, dlg);
+    } else if (cmd == 4) {
+        dialogs_move_profile_to_folder(dlg, profile_index);
+        sessions_list_fill(d, dlg);
+    } else if (cmd == 5) {
+        SendMessageW(g_app.main, WM_COMMAND, MAKEWPARAM(IDC_PANEL_DELETE_INTERNAL, 0), 0);
+        sessions_list_fill(d, dlg);
+    }
+}
+
+static void sessions_add_tooltip(SessionsDlg *d, HWND dlg, int id, const wchar_t *text) {
+    if (!d->tip) return;
+    HWND ctl = GetDlgItem(dlg, id);
+    if (!ctl) return;
+    TOOLINFOW ti;
+    memset(&ti, 0, sizeof ti);
+    ti.cbSize = sizeof ti;
+    ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+    ti.hwnd = dlg;
+    ti.uId = (UINT_PTR)ctl;
+    ti.lpszText = (LPWSTR)text;
+    SendMessageW(d->tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+}
+
+static void sessions_drag_cancel(SessionsDlg *d, HWND dlg) {
+    if (!d->dragging) return;
+    HWND lv = GetDlgItem(dlg, IDC_SESS_LIST);
+    if (d->iml) ImageList_EndDrag();
+    ImageList_DragLeave(lv);
+    if (GetCapture() == dlg) ReleaseCapture();
+    d->dragging = false;
+    d->drag_profile = -1;
+    d->drag_item = -1;
+    d->drop_item = -1;
+}
+
+static void sessions_drag_drop(SessionsDlg *d, HWND dlg, LPARAM lp) {
+    HWND lv = GetDlgItem(dlg, IDC_SESS_LIST);
+    POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
+    MapWindowPoints(dlg, lv, &pt, 1);
+    LVHITTESTINFO hti;
+    memset(&hti, 0, sizeof hti);
+    hti.pt = pt;
+    int item = (int)SendMessageW(lv, LVM_HITTEST, 0, (LPARAM)&hti);
+    int target = item >= 0 ? sessions_row_lparam(lv, item) : -1;
+    int profile = d->drag_profile;
+    sessions_drag_cancel(d, dlg);
+    char dest[128] = "";
+    if (target == SESS_LPARAM_PARENT) {
+        sess_parent_folder(d->cwd, dest, sizeof dest);
+    } else if (target <= SESS_LPARAM_FOLDER_BASE) {
+        int fi = SESS_LPARAM_FOLDER_BASE - target;
+        if (fi >= 0 && fi < d->folder_count) str_copy(dest, sizeof dest, d->folders[fi]);
+        else return;
+    } else {
+        return;
+    }
+    if (!g_app.cfg || profile < 0 || profile >= g_app.cfg->profile_count) return;
+    if (str_ieq(g_app.cfg->profiles[profile].folder, dest)) return;
+    StrBuf err;
+    sb_init(&err);
+    if (sessions_move_profile(g_app.cfg, profile, dest, &err)) {
+        g_app.panel_selected = -1;
+        App_PanelRebuild();
+        sessions_list_fill(d, dlg);
+    } else {
+        wchar_t *we = utf8_to_wide(err.data ? err.data : "无法移动会话。");
+        MessageBoxW(dlg, we, L"移动会话", MB_OK | MB_ICONWARNING);
+        free(we);
+    }
+    sb_free(&err);
+}
+
+static LRESULT CALLBACK sess_btn_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id,
+                                          DWORD_PTR ref) {
+    SessionsDlg *d = (SessionsDlg *)ref;
+    int cid = (int)GetDlgCtrlID(hwnd);
+    switch (msg) {
+        case WM_MOUSEMOVE:
+            if (d && d->hover_id != cid) {
+                int old = d->hover_id;
+                d->hover_id = cid;
+                if (old) {
+                    HWND prev = GetDlgItem(GetParent(hwnd), old);
+                    if (prev) InvalidateRect(prev, NULL, FALSE);
+                }
+                InvalidateRect(hwnd, NULL, FALSE);
+                TRACKMOUSEEVENT tme;
+                tme.cbSize = sizeof tme;
+                tme.dwFlags = TME_LEAVE;
+                tme.hwndTrack = hwnd;
+                tme.dwHoverTime = 0;
+                TrackMouseEvent(&tme);
+            }
+            break;
+        case WM_MOUSELEAVE:
+            if (d && d->hover_id == cid) {
+                d->hover_id = 0;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            break;
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONUP:
+            InvalidateRect(hwnd, NULL, FALSE);
+            break;
+        case WM_NCDESTROY:
+            RemoveWindowSubclass(hwnd, sess_btn_subclass, id);
+            break;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+static INT_PTR CALLBACK sessions_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
+    SessionsDlg *d = (SessionsDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    switch (msg) {
+        case WM_INITDIALOG: {
+            d = (SessionsDlg *)lp;
+            SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)d);
+            center_dialog(dlg);
+            HWND lv = GetDlgItem(dlg, IDC_SESS_LIST);
+            SendMessageW(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LPARAM)LVS_EX_FULLROWSELECT);
+            int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
+            struct {
+                const wchar_t *text;
+                int width;
+            } cols[6] = {
+                {L"名称", 180},
+                {L"主机", 160},
+                {L"端口", 58},
+                {L"协议", 56},
+                {L"用户名", 105},
+                {L"说明", 175},
+            };
+            for (int i = 0; i < 6; i++) {
+                LVCOLUMNW col;
+                memset(&col, 0, sizeof col);
+                col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
+                col.fmt = LVCFMT_LEFT;
+                col.pszText = (LPWSTR)cols[i].text;
+                col.cx = MulDiv(cols[i].width, dpi, 96);
+                SendMessageW(lv, LVM_INSERTCOLUMNW, (WPARAM)i, (LPARAM)&col);
+            }
+            d->iml = sess_make_imagelist(dpi);
+            if (d->iml) SendMessageW(lv, LVM_SETIMAGELIST, LVSIL_SMALL, (LPARAM)d->iml);
+            d->tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+                                     WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
+                                     CW_USEDEFAULT, CW_USEDEFAULT, dlg, NULL, g_app.inst, NULL);
+            if (d->tip) SendMessageW(d->tip, TTM_SETDELAYTIME, TTDT_INITIAL, MAKELPARAM(350, 0));
+            sessions_add_tooltip(d, dlg, IDC_SESS_NEW, L"新建会话");
+            sessions_add_tooltip(d, dlg, IDC_SESS_CUT, L"剪切");
+            sessions_add_tooltip(d, dlg, IDC_SESS_COPY, L"复制");
+            sessions_add_tooltip(d, dlg, IDC_SESS_PASTE, L"粘贴");
+            sessions_add_tooltip(d, dlg, IDC_SESS_DELETE, L"删除");
+            sessions_add_tooltip(d, dlg, IDC_SESS_PROPS, L"属性");
+            sessions_add_tooltip(d, dlg, IDC_SESS_OPEN_DIR, L"打开会话文件夹");
+            sessions_add_tooltip(d, dlg, IDC_SESS_UP, L"回到上一级目录");
+            sessions_add_tooltip(d, dlg, IDC_SESS_REFRESH, L"刷新目录");
+            d->icon_sz = MulDiv(16, dpi, 96);
+            if (d->icon_sz < 12) d->icon_sz = 12;
+            const int icon_kinds[] = {SESS_ICON_FOLDER, SESS_ICON_NEW, SESS_ICON_UP,
+                                      SESS_ICON_REFRESH, SESS_ICON_CUT, SESS_ICON_COPY,
+                                      SESS_ICON_PASTE, SESS_ICON_DELETE, SESS_ICON_PROPS};
+            for (int i = 0; i < (int)(sizeof icon_kinds / sizeof icon_kinds[0]); i++) {
+                int k = icon_kinds[i];
+                d->icon_bmp[k] = sess_render_icon(d->icon_sz, (SessIconKind)k, false);
+                d->icon_dis[k] = sess_render_icon(d->icon_sz, (SessIconKind)k, true);
+            }
+            const int btn_ids[9] = {IDC_SESS_NEW,  IDC_SESS_OPEN_DIR, IDC_SESS_UP,    IDC_SESS_REFRESH,
+                                    IDC_SESS_CUT,  IDC_SESS_COPY,     IDC_SESS_PASTE, IDC_SESS_DELETE,
+                                    IDC_SESS_PROPS};
+            for (int i = 0; i < 9; i++) {
+                HWND b = GetDlgItem(dlg, btn_ids[i]);
+                if (b) SetWindowSubclass(b, sess_btn_subclass, (UINT_PTR)btn_ids[i], (DWORD_PTR)d);
+            }
+            if (g_app.cfg) {
+                SendDlgItemMessageW(dlg, IDC_SESS_AUTOSHOW, BM_SETCHECK,
+                                    g_app.cfg->sessions_show_on_startup ? BST_CHECKED : BST_UNCHECKED, 0);
+            }
+            d->cwd[0] = 0;
+            d->drag_profile = -1;
+            sessions_list_fill(d, dlg);
+            SetFocus(lv);
+            return FALSE;
+        }
+        case WM_DESTROY:
+            if (d) {
+                if (d->tip && IsWindow(d->tip)) DestroyWindow(d->tip);
+                d->tip = NULL;
+                if (d->iml) {
+                    ImageList_Destroy(d->iml);
+                    d->iml = NULL;
+                }
+                for (int i = 0; i < SESS_ICON_COUNT; i++) {
+                    if (d->icon_bmp[i]) {
+                        DeleteObject(d->icon_bmp[i]);
+                        d->icon_bmp[i] = NULL;
+                    }
+                    if (d->icon_dis[i]) {
+                        DeleteObject(d->icon_dis[i]);
+                        d->icon_dis[i] = NULL;
+                    }
+                }
+            }
+            return FALSE;
+        case WM_DRAWITEM: {
+            DRAWITEMSTRUCT *di = (DRAWITEMSTRUCT *)lp;
+            if (!di) return FALSE;
+            int id = (int)di->CtlID;
+            int ikind = -1;
+            const wchar_t *label = NULL;
+            switch (id) {
+                case IDC_SESS_NEW:
+                    ikind = SESS_ICON_NEW;
+                    label = L"新建";
+                    break;
+                case IDC_SESS_CUT: ikind = SESS_ICON_CUT; break;
+                case IDC_SESS_COPY: ikind = SESS_ICON_COPY; break;
+                case IDC_SESS_PASTE: ikind = SESS_ICON_PASTE; break;
+                case IDC_SESS_DELETE: ikind = SESS_ICON_DELETE; break;
+                case IDC_SESS_PROPS:
+                    ikind = SESS_ICON_PROPS;
+                    label = L"属性";
+                    break;
+                case IDC_SESS_OPEN_DIR: ikind = SESS_ICON_FOLDER; break;
+                case IDC_SESS_UP: ikind = SESS_ICON_UP; break;
+                case IDC_SESS_REFRESH: ikind = SESS_ICON_REFRESH; break;
+                default: return FALSE;
+            }
+            int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
+            bool pressed = (di->itemState & ODS_SELECTED) != 0;
+            bool disabled = (di->itemState & ODS_DISABLED) != 0;
+            bool hot = d && d->hover_id == id && !pressed && !disabled;
+            HDC dc = di->hDC;
+            RECT r = di->rcItem;
+            FillRect(dc, &r, GetSysColorBrush(COLOR_BTNFACE));
+            COLORREF fill, border;
+            if (disabled) {
+                fill = RGB(246, 246, 246);
+                border = RGB(228, 228, 228);
+            } else if (pressed) {
+                fill = RGB(209, 228, 247);
+                border = RGB(107, 161, 212);
+            } else if (hot) {
+                fill = RGB(238, 245, 253);
+                border = RGB(147, 190, 232);
+            } else {
+                fill = RGB(252, 252, 252);
+                border = RGB(213, 219, 226);
+            }
+            int rad = MulDiv(3, dpi, 96);
+            if (rad < 2) rad = 2;
+            HBRUSH br = CreateSolidBrush(fill);
+            HPEN pen = CreatePen(PS_SOLID, 1, border);
+            HGDIOBJ ob = SelectObject(dc, br);
+            HGDIOBJ op = SelectObject(dc, pen);
+            RoundRect(dc, r.left, r.top, r.right - 1, r.bottom - 1, rad, rad);
+            SelectObject(dc, ob);
+            SelectObject(dc, op);
+            DeleteObject(br);
+            DeleteObject(pen);
+            int h = r.bottom - r.top;
+            int isz = d && d->icon_sz > 0 ? d->icon_sz : MulDiv(16, dpi, 96);
+            int iy = r.top + (h - isz) / 2;
+            HBITMAP bmp = NULL;
+            if (d) {
+                bmp = disabled ? d->icon_dis[ikind] : d->icon_bmp[ikind];
+                if (!bmp) bmp = d->icon_bmp[ikind];
+            }
+            if (label) {
+                int pad = MulDiv(8, dpi, 96);
+                int gap = MulDiv(5, dpi, 96);
+                int ix = r.left + pad;
+                sess_draw_bitmap(dc, bmp, ix, iy, isz, isz);
+                RECT tr = {ix + isz + gap, r.top, r.right - pad, r.bottom};
+                SetBkMode(dc, TRANSPARENT);
+                SetTextColor(dc, disabled ? RGB(165, 169, 175) : RGB(38, 44, 52));
+                HFONT hf = (HFONT)SendMessageW(dlg, WM_GETFONT, 0, 0);
+                HGDIOBJ of = SelectObject(dc, hf ? hf : GetStockObject(DEFAULT_GUI_FONT));
+                DrawTextW(dc, label, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+                SelectObject(dc, of);
+            } else {
+                int ix = r.left + ((r.right - r.left) - isz) / 2;
+                sess_draw_bitmap(dc, bmp, ix, iy, isz, isz);
+            }
+            return TRUE;
+        }
+        case WM_MOUSEMOVE:
+            if (d && d->dragging) {
+                HWND lv = GetDlgItem(dlg, IDC_SESS_LIST);
+                POINT pt = {(short)LOWORD(lp), (short)HIWORD(lp)};
+                POINT lpt = pt;
+                ClientToScreen(dlg, &pt);
+                MapWindowPoints(dlg, lv, &lpt, 1);
+                if (d->iml) ImageList_DragMove(pt.x, pt.y);
+                LVHITTESTINFO hti;
+                memset(&hti, 0, sizeof hti);
+                hti.pt = lpt;
+                int item = (int)SendMessageW(lv, LVM_HITTEST, 0, (LPARAM)&hti);
+                d->drop_item = item;
+                return TRUE;
+            }
+            break;
+        case WM_LBUTTONUP:
+            if (d && d->dragging) {
+                sessions_drag_drop(d, dlg, lp);
+                return TRUE;
+            }
+            break;
+        case WM_CAPTURECHANGED:
+            if (d && d->dragging) {
+                if (d->iml) ImageList_EndDrag();
+                ImageList_DragLeave(GetDlgItem(dlg, IDC_SESS_LIST));
+                d->dragging = false;
+                d->drag_profile = -1;
+                d->drop_item = -1;
+            }
+            return TRUE;
+        case WM_NOTIFY: {
+            NMHDR *nm = (NMHDR *)lp;
+            if (!nm || nm->idFrom != IDC_SESS_LIST) return FALSE;
+            if (nm->code == NM_DBLCLK) {
+                NMLISTVIEW *nmv = (NMLISTVIEW *)lp;
+                if (nmv->iItem >= 0 && d) {
+                    HWND lv = GetDlgItem(dlg, IDC_SESS_LIST);
+                    int target = sessions_row_lparam(lv, nmv->iItem);
+                    if (target == SESS_LPARAM_PARENT) {
+                        char up[128];
+                        sess_parent_folder(d->cwd, up, sizeof up);
+                        sessions_navigate(d, dlg, up);
+                    } else if (target <= SESS_LPARAM_FOLDER_BASE) {
+                        int fi = SESS_LPARAM_FOLDER_BASE - target;
+                        if (fi >= 0 && fi < d->folder_count) sessions_navigate(d, dlg, d->folders[fi]);
+                    } else if (target >= 0) {
+                        sessions_select_row(dlg, nmv->iItem);
+                        SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(IDOK, BN_CLICKED), 0);
+                    }
+                }
+                return TRUE;
+            }
+            if (nm->code == LVN_ITEMCHANGED) {
+                NMLISTVIEW *nmv = (NMLISTVIEW *)lp;
+                if (nmv->iItem >= 0 && (nmv->uChanged & LVIF_STATE) &&
+                    ((nmv->uNewState & LVIS_SELECTED) != (nmv->uOldState & LVIS_SELECTED))) {
+                    sessions_update_ok(dlg);
+                }
+                return FALSE;
+            }
+            if (nm->code == NM_RCLICK) {
+                NMLISTVIEW *nmv = (NMLISTVIEW *)lp;
+                int item = nmv->iItem;
+                if (item >= 0 && d) {
+                    int pi = sessions_row_lparam(GetDlgItem(dlg, IDC_SESS_LIST), item);
+                    if (pi >= 0) {
+                        sessions_select_row(dlg, item);
+                        g_app.panel_selected = pi;
+                        sessions_context_menu(d, dlg, pi);
+                    }
+                }
+                return TRUE;
+            }
+            if (nm->code == LVN_BEGINDRAG) {
+                NMLISTVIEW *nmv = (NMLISTVIEW *)lp;
+                if (nmv->iItem >= 0 && d && d->iml) {
+                    HWND lv = GetDlgItem(dlg, IDC_SESS_LIST);
+                    int pi = sessions_row_lparam(lv, nmv->iItem);
+                    if (pi >= 0) {
+                        d->dragging = true;
+                        d->drag_profile = pi;
+                        d->drag_item = nmv->iItem;
+                        d->drop_item = -1;
+                        int isz = MulDiv(16, g_app.dpi > 0 ? g_app.dpi : 96, 96);
+                        if (isz < 12) isz = 12;
+                        if (ImageList_BeginDrag(d->iml, 1, isz / 2, isz / 2)) {
+                            POINT pt;
+                            GetCursorPos(&pt);
+                            ScreenToClient(lv, &pt);
+                            ImageList_DragEnter(lv, pt.x, pt.y);
+                        }
+                        SetCapture(dlg);
+                        return TRUE;
+                    }
+                }
+                return FALSE;
+            }
+            return FALSE;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            if (id == IDC_SESS_NEW) {
+                if (d) {
+                    dialogs_show_session_in_folder(dlg, -1, d->cwd);
+                    sessions_list_fill(d, dlg);
+                }
+                return TRUE;
+            }
+            if (id == IDC_SESS_OPEN_DIR) {
+                if (d) sessions_open_folder_disk(d, dlg);
+                return TRUE;
+            }
+            if (id == IDC_SESS_UP) {
+                if (d && d->cwd[0]) {
+                    char up[128];
+                    sess_parent_folder(d->cwd, up, sizeof up);
+                    sessions_navigate(d, dlg, up);
+                }
+                return TRUE;
+            }
+            if (id == IDC_SESS_REFRESH) {
+                if (d) {
+                    if (g_app.cfg) config_load_sessions_from_dir(g_app.cfg, NULL);
+                    sessions_list_fill(d, dlg);
+                }
+                return TRUE;
+            }
+            if (id == IDC_SESS_CUT || id == IDC_SESS_COPY) {
+                int pi = sessions_selected_profile(dlg);
+                if (d && g_app.cfg && pi >= 0 && pi < g_app.cfg->profile_count) {
+                    str_copy(d->clip_id, sizeof d->clip_id, g_app.cfg->profiles[pi].id);
+                    d->clip_cut = (id == IDC_SESS_CUT);
+                    sessions_update_ok(dlg);
+                }
+                return TRUE;
+            }
+            if (id == IDC_SESS_PASTE) {
+                if (d && g_app.cfg) {
+                    Config *cfg = g_app.cfg;
+                    int src = config_find_profile_by_id(cfg, d->clip_id);
+                    if (src >= 0 && src < cfg->profile_count) {
+                        bool changed = false;
+                        char sel_id[PLEX_PROFILE_ID_LEN] = "";
+                        if (d->clip_cut) {
+                            str_copy(sel_id, sizeof sel_id, cfg->profiles[src].id);
+                            if (!str_ieq(cfg->profiles[src].folder, d->cwd)) {
+                                StrBuf err;
+                                sb_init(&err);
+                                if (sessions_move_profile(cfg, src, d->cwd, &err)) changed = true;
+                                else show_err_box(dlg, L"粘贴会话", &err, L"无法移动会话。");
+                                sb_free(&err);
+                            }
+                            d->clip_id[0] = 0;
+                            d->clip_cut = false;
+                        } else {
+                            Profile np = cfg->profiles[src];
+                            char base[128];
+                            str_copy(base, sizeof base, np.name);
+                            char name[128] = "";
+                            for (int n = 1; n < 1000; n++) {
+                                if (n == 1) snprintf(name, sizeof name, "%.100s - 副本", base);
+                                else snprintf(name, sizeof name, "%.100s - 副本 (%d)", base, n);
+                                if (config_find_profile_by_name_in_folder(cfg, name, d->cwd) < 0) break;
+                            }
+                            str_copy(np.name, sizeof np.name, name);
+                            str_copy(np.folder, sizeof np.folder, d->cwd);
+                            np.id[0] = 0;
+                            StrBuf err;
+                            sb_init(&err);
+                            if (profile_add(cfg, &np, &err)) {
+                                str_copy(sel_id, sizeof sel_id, np.id);
+                                changed = true;
+                            } else {
+                                show_err_box(dlg, L"粘贴会话", &err, L"无法复制会话。");
+                            }
+                            sb_free(&err);
+                        }
+                        if (changed) {
+                            int ni = sel_id[0] ? config_find_profile_by_id(cfg, sel_id) : -1;
+                            if (ni >= 0) g_app.panel_selected = ni;
+                            App_PanelRebuild();
+                            App_RefreshChrome();
+                            sessions_list_fill(d, dlg);
+                            if (ni >= 0) sessions_select_profile_row(dlg, ni);
+                        }
+                        sessions_update_ok(dlg);
+                    } else {
+                        d->clip_id[0] = 0;
+                        d->clip_cut = false;
+                        sessions_update_ok(dlg);
+                    }
+                }
+                return TRUE;
+            }
+            if (id == IDC_SESS_DELETE) {
+                int pi = sessions_selected_profile(dlg);
+                if (d && g_app.cfg && pi >= 0 && pi < g_app.cfg->profile_count) {
+                    Config *cfg = g_app.cfg;
+                    char del_id[PLEX_PROFILE_ID_LEN];
+                    str_copy(del_id, sizeof del_id, cfg->profiles[pi].id);
+                    wchar_t *wn = utf8_to_wide(cfg->profiles[pi].name);
+                    wchar_t msg[512];
+                    _snwprintf(msg, 512, L"确定要删除会话 \"%ls\" 吗？", wn ? wn : L"");
+                    msg[511] = 0;
+                    free(wn);
+                    if (MessageBoxW(dlg, msg, L"删除会话", MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                        if (profile_delete(cfg, pi)) {
+                            if (str_ieq(d->clip_id, del_id)) {
+                                d->clip_id[0] = 0;
+                                d->clip_cut = false;
+                            }
+                            if (g_app.panel_selected >= cfg->profile_count)
+                                g_app.panel_selected = cfg->profile_count - 1;
+                            App_PanelRebuild();
+                            App_RefreshChrome();
+                            sessions_list_fill(d, dlg);
+                        } else {
+                            MessageBoxW(dlg, L"无法删除会话文件（文件可能正被其他程序占用）。",
+                                        L"删除会话", MB_OK | MB_ICONWARNING);
+                        }
+                    }
+                }
+                return TRUE;
+            }
+            if (id == IDC_SESS_PROPS) {
+                int pi = sessions_selected_profile(dlg);
+                if (d && g_app.cfg && pi >= 0 && pi < g_app.cfg->profile_count) {
+                    dialogs_show_session(dlg, pi);
+                    sessions_list_fill(d, dlg);
+                }
+                return TRUE;
+            }
+            if (id == IDOK) {
+                int pi = sessions_selected_profile(dlg);
+                if (pi < 0 || !g_app.cfg || pi >= g_app.cfg->profile_count) {
+                    MessageBeep(MB_ICONWARNING);
+                    return TRUE;
+                }
+                sessions_save_autoshow(dlg);
+                EndDialog(dlg, (INT_PTR)(pi + 1));
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                sessions_save_autoshow(dlg);
+                EndDialog(dlg, 0);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            sessions_save_autoshow(dlg);
+            EndDialog(dlg, 0);
+            return TRUE;
+        default:
+            break;
+    }
+    return FALSE;
+}
+
+void dialogs_show_sessions(HWND parent) {
+    SessionsDlg *d = xcalloc(1, sizeof *d);
+    if (!d) return;
+    d->drag_profile = -1;
+    INT_PTR r = DialogBoxParamW(g_app.inst, MAKEINTRESOURCEW(IDD_SESSIONS), parent, sessions_proc, (LPARAM)d);
+    if (d->iml) ImageList_Destroy(d->iml);
+    free(d);
+    if (r > 0 && g_app.cfg) {
+        int idx = (int)(r - 1);
+        if (idx >= 0 && idx < g_app.cfg->profile_count) {
+            App_ConnectInActivePaneOrNewTab(&g_app.cfg->profiles[idx], true);
+        }
+    }
 }
 
 /* ---------------- ZMODEM transfer progress window ---------------- */

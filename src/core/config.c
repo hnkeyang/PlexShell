@@ -268,6 +268,7 @@ void config_defaults(Config *cfg) {
     cfg->cursor_style = 0;
     cfg->show_statusbar = true;
     cfg->show_quick_cmd = true;
+    cfg->sessions_show_on_startup = false;
     cfg->window_maximized = false;
     cfg->session_dir[0] = 0;
     cfg->zmodem_enabled = true;
@@ -338,6 +339,46 @@ static char *read_utf8_file(const wchar_t *path, size_t *len_out) {
     }
     if (len_out) *len_out = rd;
     return buf;
+}
+
+/* The effective session directory is recorded in a small pointer file inside
+   the default data directory so settings.ini itself can live in the session
+   directory (and travel with it). */
+static wchar_t *session_dir_pointer_path(void) {
+    wchar_t *dir = dir_data();
+    wchar_t path[MAX_PATH];
+    _snwprintf(path, MAX_PATH, L"%ls\\session_dir.txt", dir ? dir : L"");
+    path[MAX_PATH - 1] = 0;
+    free(dir);
+    return _wcsdup(path);
+}
+
+static bool read_session_dir_pointer(char *out, size_t cap) {
+    if (out && cap) out[0] = 0;
+    wchar_t *pp = session_dir_pointer_path();
+    size_t len = 0;
+    char *text = read_utf8_file(pp, &len);
+    free(pp);
+    if (!text) return false;
+    while (len > 0 && (text[len - 1] == '\r' || text[len - 1] == '\n' || text[len - 1] == ' ' || text[len - 1] == '\t')) {
+        text[--len] = 0;
+    }
+    char *p = text;
+    while (*p == ' ' || *p == '\t') p++;
+    bool ok = p[0] != 0;
+    if (ok) str_copy(out, cap, p);
+    free(text);
+    return ok;
+}
+
+static void write_session_dir_pointer(const char *session_dir_utf8) {
+    wchar_t *pp = session_dir_pointer_path();
+    if (!session_dir_utf8 || !session_dir_utf8[0]) {
+        DeleteFileW(pp);
+    } else {
+        win_atomic_write(pp, session_dir_utf8, strlen(session_dir_utf8));
+    }
+    free(pp);
 }
 
 static void parse_profile_legacy(const cJSON *pj, Profile *p) {
@@ -447,6 +488,7 @@ static bool write_settings_ini(const Config *cfg, const wchar_t *path) {
     ini_set_int(d, "General", "MouseRight", cfg->mouse_right);
     ini_set_bool(d, "General", "ShowStatusBar", cfg->show_statusbar);
     ini_set_bool(d, "General", "ShowQuickCmd", cfg->show_quick_cmd);
+    ini_set_bool(d, "General", "ShowSessionsDialog", cfg->sessions_show_on_startup);
     ini_set_bool(d, "General", "WindowMaximized", cfg->window_maximized);
     ini_set(d, "General", "WordDelimiters", cfg->word_delimiters);
 
@@ -528,6 +570,7 @@ static void load_settings_ini(Config *cfg, const IniDoc *d) {
     if (cfg->mouse_right < 0 || cfg->mouse_right > 2) cfg->mouse_right = 1;
     cfg->show_statusbar = ini_bool(d, "General", "ShowStatusBar", cfg->show_statusbar);
     cfg->show_quick_cmd = ini_bool(d, "General", "ShowQuickCmd", cfg->show_quick_cmd);
+    cfg->sessions_show_on_startup = ini_bool(d, "General", "ShowSessionsDialog", cfg->sessions_show_on_startup);
     cfg->window_maximized = ini_bool(d, "General", "WindowMaximized", cfg->window_maximized);
     buf[0] = 0;
     ini_to_buf(d, "General", "WordDelimiters", buf, sizeof buf, "");
@@ -737,19 +780,86 @@ bool config_load(Config *cfg) {
     _snwprintf(bak, MAX_PATH, L"%ls\\%ls", dir, SETTINGS_JSON_MIGRATED);
     ipath[MAX_PATH - 1] = jpath[MAX_PATH - 1] = bak[MAX_PATH - 1] = 0;
 
-    size_t len = 0;
-    char *text = read_utf8_file(ipath, &len);
-    if (text) {
-        IniDoc *d = ini_parse(text, len, true);
-        free(text);
-        if (d) {
-            load_settings_ini(cfg, d);
-            ini_free(d);
+    char pointed[512] = "";
+    bool have_ptr = read_session_dir_pointer(pointed, sizeof pointed);
+    bool loaded = false;
+    if (have_ptr) {
+        wchar_t *pdir = utf8_to_wide(pointed);
+        if (pdir && pdir[0]) {
+            win_ensure_dir(pdir);
+            wchar_t spath[MAX_PATH];
+            _snwprintf(spath, MAX_PATH, L"%ls\\%ls", pdir, SETTINGS_INI);
+            spath[MAX_PATH - 1] = 0;
+            size_t len = 0;
+            char *text = read_utf8_file(spath, &len);
+            if (text) {
+                IniDoc *d = ini_parse(text, len, true);
+                free(text);
+                if (d) {
+                    load_settings_ini(cfg, d);
+                    ini_free(d);
+                }
+            }
+            str_copy(cfg->session_dir, sizeof cfg->session_dir, pointed);
+            loaded = true;
         }
-    } else if (load_settings_json_legacy(cfg, jpath)) {
-        /* One-time migration: settings.json -> settings.ini. */
-        write_settings_ini(cfg, ipath);
-        MoveFileExW(jpath, bak, MOVEFILE_REPLACE_EXISTING);
+        free(pdir);
+    }
+    if (!loaded) {
+        size_t len = 0;
+        char *text = read_utf8_file(ipath, &len);
+        if (text) {
+            IniDoc *d = ini_parse(text, len, true);
+            free(text);
+            if (d) {
+                load_settings_ini(cfg, d);
+                ini_free(d);
+            }
+        } else if (load_settings_json_legacy(cfg, jpath)) {
+            /* One-time migration: settings.json -> settings.ini. */
+            write_settings_ini(cfg, ipath);
+            MoveFileExW(jpath, bak, MOVEFILE_REPLACE_EXISTING);
+        }
+        /* Previous versions kept settings.ini in the default directory even
+           when SessionDir pointed elsewhere: move it into the session dir. */
+        if (cfg->session_dir[0]) {
+            wchar_t *pdir = utf8_to_wide(cfg->session_dir);
+            if (pdir && pdir[0] && _wcsicmp(pdir, dir) != 0) {
+                win_ensure_dir(pdir);
+                wchar_t spath[MAX_PATH];
+                _snwprintf(spath, MAX_PATH, L"%ls\\%ls", pdir, SETTINGS_INI);
+                spath[MAX_PATH - 1] = 0;
+                /* If the session dir already has a settings.ini prefer it. */
+                size_t slen = 0;
+                char *stext = read_utf8_file(spath, &slen);
+                if (stext) {
+                    IniDoc *d = ini_parse(stext, slen, true);
+                    free(stext);
+                    if (d) {
+                        config_defaults(cfg);
+                        load_settings_ini(cfg, d);
+                        ini_free(d);
+                        str_copy(cfg->session_dir, sizeof cfg->session_dir, pointed[0] ? pointed : "");
+                        if (!cfg->session_dir[0]) {
+                            char *u = wide_to_utf8(pdir);
+                            if (u) {
+                                str_copy(cfg->session_dir, sizeof cfg->session_dir, u);
+                                free(u);
+                            }
+                        }
+                    }
+                } else {
+                    write_settings_ini(cfg, spath);
+                }
+                wchar_t *pp = session_dir_pointer_path();
+                char *u = wide_to_utf8(pdir);
+                if (u) win_atomic_write(pp, u, strlen(u));
+                free(u);
+                free(pp);
+                DeleteFileW(ipath);
+            }
+            free(pdir);
+        }
     }
     free(dir);
 
@@ -759,13 +869,47 @@ bool config_load(Config *cfg) {
 
 bool config_save(const Config *cfg) {
     if (!cfg) return false;
-    wchar_t *dir = dir_data();
+    wchar_t *defdir = dir_data();
+    wchar_t *effdir = NULL;
+    if (cfg->session_dir[0]) {
+        effdir = utf8_to_wide(cfg->session_dir);
+    }
+    if (!effdir || !effdir[0]) {
+        free(effdir);
+        effdir = _wcsdup(defdir ? defdir : L"");
+    }
+    bool external = cfg->session_dir[0] && effdir && defdir && _wcsicmp(effdir, defdir) != 0;
+    if (effdir && effdir[0]) win_ensure_dir(effdir);
     wchar_t path[MAX_PATH];
-    _snwprintf(path, MAX_PATH, L"%ls\\%ls", dir, SETTINGS_INI);
+    _snwprintf(path, MAX_PATH, L"%ls\\%ls", effdir ? effdir : L"", SETTINGS_INI);
     path[MAX_PATH - 1] = 0;
     bool ok = write_settings_ini(cfg, path);
-    free(dir);
+    if (external) {
+        write_session_dir_pointer(cfg->session_dir);
+        wchar_t defpath[MAX_PATH];
+        _snwprintf(defpath, MAX_PATH, L"%ls\\%ls", defdir, SETTINGS_INI);
+        defpath[MAX_PATH - 1] = 0;
+        DeleteFileW(defpath);
+    } else {
+        write_session_dir_pointer(NULL);
+    }
+    free(effdir);
+    free(defdir);
     return ok;
+}
+
+void config_delete_settings_in_dir(const char *dir_utf8) {
+    if (!dir_utf8 || !dir_utf8[0]) return;
+    wchar_t *d = utf8_to_wide(dir_utf8);
+    if (!d || !d[0]) {
+        free(d);
+        return;
+    }
+    wchar_t path[MAX_PATH];
+    _snwprintf(path, MAX_PATH, L"%ls\\%ls", d, SETTINGS_INI);
+    path[MAX_PATH - 1] = 0;
+    DeleteFileW(path);
+    free(d);
 }
 
 /* ---------------- session directory (.xsh) ---------------- */

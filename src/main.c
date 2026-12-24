@@ -382,7 +382,7 @@ static HMENU build_menu(void) {
     AppendMenuW(edit, MF_STRING, IDM_EDIT_SELECT_ALL, L"全选(&A)\tCtrl+Shift+A");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)edit, L"编辑(&E)");
 
-    AppendMenuW(view, MF_STRING, IDM_VIEW_PANEL, L"会话管理器(&O)\tAlt+O");
+    AppendMenuW(view, MF_STRING, IDM_VIEW_PANEL, L"会话(&O)...\tAlt+O");
     AppendMenuW(view, MF_STRING, IDM_VIEW_TOOLBAR, L"工具栏(&T)\tAlt+T");
     AppendMenuW(view, MF_STRING, IDM_VIEW_TABBAR, L"标签栏(&B)\tAlt+B");
     AppendMenuW(view, MF_STRING, IDM_VIEW_STATUSBAR, L"状态栏(&U)\tAlt+U");
@@ -716,10 +716,7 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (p) pane_select_all(p);
                     break;
                 case IDM_VIEW_PANEL:
-                    g_app.show_panel = !g_app.show_panel;
-                    App_Layout();
-                    App_UpdateMenuChecks();
-                    App_RefreshChrome();
+                    dialogs_show_sessions(hwnd);
                     focus_active_pane();
                     break;
                 case IDM_VIEW_TOOLBAR:
@@ -1010,6 +1007,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     focus_active_pane();
     maybe_restore_sessions();
     open_startup_sessions();
+    if (g_app.cfg && g_app.cfg->sessions_show_on_startup && !g_cli.error[0] && !g_cli.have_target &&
+        !g_cli.have_profile) {
+        dialogs_show_sessions(hwnd);
+        focus_active_pane();
+    }
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {

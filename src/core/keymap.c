@@ -187,7 +187,7 @@ const KeymapAction *keymap_actions(int *count) {
         {IDM_EDIT_COPY, "编辑", "复制"},
         {IDM_EDIT_PASTE, "编辑", "粘贴"},
         {IDM_EDIT_SELECT_ALL, "编辑", "全选"},
-        {IDM_VIEW_PANEL, "查看", "会话管理器"},
+        {IDM_VIEW_PANEL, "查看", "会话"},
         {IDM_VIEW_TOOLBAR, "查看", "工具栏"},
         {IDM_VIEW_TABBAR, "查看", "标签栏"},
         {IDM_VIEW_STATUSBAR, "查看", "状态栏"},

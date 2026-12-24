@@ -128,7 +128,7 @@ typedef struct {
 
 static const ToolbarItem g_tb_items[] = {
     {IDM_FILE_NEW_SESSION, L"新建", L"新建会话 (Alt+N)", false},
-    {IDM_VIEW_PANEL, L"会话管理器", L"会话管理器 (Alt+O)", true},
+    {IDM_VIEW_PANEL, L"会话", L"会话 (Alt+O)", true},
     {IDM_VIEW_SPLIT_H, L"左右分屏", L"左右分屏 (Alt+H)", true},
     {IDM_VIEW_SPLIT_V, L"上下分屏", L"上下分屏 (Alt+V)", false},
     {IDM_EDIT_COPY, L"复制", L"复制选区 (Ctrl+Insert / Ctrl+Shift+C)", true},
@@ -533,12 +533,7 @@ static void toolbar_open_session_menu(HWND hwnd) {
     DestroyMenu(m);
     PostMessageW(g_app.main, WM_NULL, 0, 0);
     if (cmd == 1) {
-        if (!g_app.show_panel) {
-            g_app.show_panel = true;
-            App_Layout();
-            App_UpdateMenuChecks();
-            App_RefreshChrome();
-        }
+        dialogs_show_sessions(g_app.main);
     } else if (cmd == 2) {
         PostMessageW(g_app.main, WM_COMMAND, (WPARAM)IDM_TAB_NEW, 0);
     } else if (cmd >= 100) {
@@ -1504,7 +1499,7 @@ static int g_panel_content_h = 0;
 static bool g_panel_tracking = false;
 
 int chrome_panel_width(void) {
-    return g_app.show_panel ? MulDiv(214, g_app.dpi, 96) : 0;
+    return 0;
 }
 
 static int panel_header_h(void) { return MulDiv(28, g_app.dpi, 96); }
