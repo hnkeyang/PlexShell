@@ -2942,6 +2942,19 @@ static LRESULT CALLBACK sess_btn_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
+static LRESULT CALLBACK sess_list_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref) {
+    if (msg == WM_KEYDOWN && wp == VK_DELETE) {
+        HWND dlg = GetParent(hwnd);
+        int pi = sessions_selected_profile(dlg);
+        if (ref && g_app.cfg && pi >= 0 && pi < g_app.cfg->profile_count) {
+            PostMessageW(dlg, WM_COMMAND, MAKEWPARAM(IDC_SESS_DELETE, BN_CLICKED), 0);
+        }
+        return 0;
+    }
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(hwnd, sess_list_subclass, id);
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
 static INT_PTR CALLBACK sessions_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
     SessionsDlg *d = (SessionsDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
     switch (msg) {
@@ -3004,6 +3017,7 @@ static INT_PTR CALLBACK sessions_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) 
                 HWND b = GetDlgItem(dlg, btn_ids[i]);
                 if (b) SetWindowSubclass(b, sess_btn_subclass, (UINT_PTR)btn_ids[i], (DWORD_PTR)d);
             }
+            SetWindowSubclass(lv, sess_list_subclass, 1, (DWORD_PTR)d);
             if (g_app.cfg) {
                 SendDlgItemMessageW(dlg, IDC_SESS_AUTOSHOW, BM_SETCHECK,
                                     g_app.cfg->sessions_show_on_startup ? BST_CHECKED : BST_UNCHECKED, 0);
