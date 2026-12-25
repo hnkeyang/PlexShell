@@ -87,6 +87,13 @@ struct Session {
     uint64_t zm_drain_last_ms;
     uint64_t zm_fin_oo_since;
 
+    /* Drag-and-drop ZMODEM upload request: UI fills zm_upload_files under cs;
+       the worker sends "rz\r" and consumes the list when ZRINIT arrives. */
+    char zm_upload_files[16384];
+    bool zm_upload_req;
+    uint64_t zm_upload_ts;
+    volatile LONG zm_busy;
+
     /* One-shot password supplied by the UI (local shell retry prompt). */
     char pw_override[512];
     bool has_pw_override;
@@ -424,6 +431,25 @@ void session_send(Session *s, const char *data, size_t len) {
     s->input_len += len;
     LeaveCriticalSection(&s->cs);
     SetEvent(s->wake_event);
+}
+
+bool session_zmodem_busy(Session *s) {
+    return s && InterlockedCompareExchange(&s->zm_busy, 0, 0) != 0;
+}
+
+bool session_zmodem_upload_files(Session *s, const char *paths_nl_utf8) {
+    if (!s || !paths_nl_utf8 || !paths_nl_utf8[0]) return false;
+    if (!session_connected(s)) return false;
+    if (InterlockedCompareExchange(&s->zm_busy, 0, 0)) return false;
+    size_t len = strlen(paths_nl_utf8);
+    if (len >= sizeof s->zm_upload_files) return false;
+    EnterCriticalSection(&s->cs);
+    memcpy(s->zm_upload_files, paths_nl_utf8, len + 1);
+    s->zm_upload_req = true;
+    s->zm_upload_ts = now_ms();
+    LeaveCriticalSection(&s->cs);
+    if (s->wake_event) SetEvent(s->wake_event);
+    return true;
 }
 
 void session_resize(Session *s, int cols, int rows) {
@@ -940,6 +966,7 @@ static bool zm_settle_finished(Session *s);
 static void zm_check_fin_timeout(Session *s);
 static void zm_process_stream(Session *s, const unsigned char *data, size_t len, StrBuf *tmp, OutBuf *out,
                               ZmodemIo *io);
+static void zm_poll_upload_req(Session *s, OutBuf *out);
 
 static void tel_emit(Session *s, const char *data, size_t n, OutBuf *out, StrBuf *tmp) {
     if (!n) return;
@@ -1139,6 +1166,7 @@ static void run_telnet(Session *s, SOCKET sock, int *end_state, char *end_text, 
             zmodem_abort(s->zm, "已取消 ZMODEM 传输");
             zm_settle_finished(s);
         }
+        zm_poll_upload_req(s, &out);
 
         while (out.off < out.len) {
             size_t rem = out.len - out.off;
@@ -1170,6 +1198,7 @@ done:
         if (!zmodem_finished(s->zm)) zmodem_abort(s->zm, "连接已关闭，ZMODEM 传输已中止");
         Zmodem *z = s->zm;
         s->zm = NULL;
+        InterlockedExchange(&s->zm_busy, 0);
         if (!s->zm_done_posted) {
             post_zmodem_event(s, PLEX_ZMODEM_EV_DONE, zmodem_succeeded(z) ? 1 : 0, zmodem_message(z), NULL, 0, 0, 0);
         }
@@ -1457,6 +1486,7 @@ static void run_serial(Session *s, int *end_state, char *end_text, size_t end_ca
             zmodem_abort(s->zm, "已取消 ZMODEM 传输");
             zm_settle_finished(s);
         }
+        zm_poll_upload_req(s, &out);
 
         if (out.len > out.off) {
             DWORD werr = 0;
@@ -1501,6 +1531,7 @@ done:
         if (!zmodem_finished(s->zm)) zmodem_abort(s->zm, "连接已关闭，ZMODEM 传输已中止");
         Zmodem *z = s->zm;
         s->zm = NULL;
+        InterlockedExchange(&s->zm_busy, 0);
         if (!s->zm_done_posted) {
             post_zmodem_event(s, PLEX_ZMODEM_EV_DONE, zmodem_succeeded(z) ? 1 : 0, zmodem_message(z), NULL, 0, 0, 0);
         }
@@ -1603,6 +1634,7 @@ static void zm_finish_and_notify(Session *s) {
     zm_notify_done_once(s);
     Zmodem *z = s->zm;
     s->zm = NULL;
+    InterlockedExchange(&s->zm_busy, 0);
     s->zm_done_posted = false;
     s->zm_drain_last_ms = 0;
     s->zm_fin_oo_since = 0;
@@ -1666,6 +1698,26 @@ static void zm_send_cancel_now(Session *s, OutBuf *out) {
     s->zm_suppress_until = now_ms() + 1500;
 }
 
+/* Run the remote `rz` command requested by dragging files onto the terminal.
+   The queued file list is consumed when the peer's ZRINIT arrives. */
+static void zm_poll_upload_req(Session *s, OutBuf *out) {
+    bool req = false;
+    bool busy = false;
+    EnterCriticalSection(&s->cs);
+    if (s->zm_upload_req) {
+        req = true;
+        s->zm_upload_req = false;
+        if (s->zm) {
+            busy = true;
+            s->zm_upload_files[0] = 0;
+            s->zm_upload_ts = 0;
+        }
+    }
+    LeaveCriticalSection(&s->cs);
+    if (!req || busy) return;
+    ob_append(out, "rz\r", 3);
+}
+
 static void zm_start_transfer(Session *s, int kind, const unsigned char *frame, size_t frame_len, StrBuf *tmp,
                               OutBuf *out, ZmodemIo *io) {
     /* kind: 0 = ZRQINIT (peer sends files to us), 1 = ZRINIT (peer wants our files). */
@@ -1702,10 +1754,23 @@ static void zm_start_transfer(Session *s, int kind, const unsigned char *frame, 
         }
     } else {
         char updef[512] = "";
-        if (s->cfg) config_effective_zmodem_upload_dir(s->cfg, updef, sizeof updef);
-        ok = prompt_request(s, PROMPT_ZMODEM_FILES, "ZMODEM 上传",
-                            "远端正在等待接收文件，请选择要上传的本地文件（可多选）：", updef, false, answer,
-                            sizeof answer, NULL);
+        bool have_pending = false;
+        EnterCriticalSection(&s->cs);
+        if (s->zm_upload_files[0] && now_ms() - s->zm_upload_ts <= 15000) {
+            str_copy(answer, sizeof answer, s->zm_upload_files);
+            have_pending = answer[0] != 0;
+        }
+        s->zm_upload_files[0] = 0;
+        s->zm_upload_ts = 0;
+        LeaveCriticalSection(&s->cs);
+        if (have_pending) {
+            ok = true;
+        } else {
+            if (s->cfg) config_effective_zmodem_upload_dir(s->cfg, updef, sizeof updef);
+            ok = prompt_request(s, PROMPT_ZMODEM_FILES, "ZMODEM 上传",
+                                "远端正在等待接收文件，请选择要上传的本地文件（可多选）：", updef, false, answer,
+                                sizeof answer, NULL);
+        }
     }
     if (is_cancelled(s)) return;
     if (!ok) {
@@ -1755,6 +1820,7 @@ static void zm_start_transfer(Session *s, int kind, const unsigned char *frame, 
         post_zmodem_event(s, PLEX_ZMODEM_EV_DONE, 0, "无法启动 ZMODEM 传输", NULL, 0, 0, 0);
         return;
     }
+    InterlockedExchange(&s->zm_busy, 1);
     zmodem_feed(s->zm, frame, frame_len);
     zm_settle_finished(s);
 }
@@ -2299,6 +2365,7 @@ connected:
             zm_settle_finished(s);
             progress = true;
         }
+        zm_poll_upload_req(s, &out);
         while (out.off < out.len) {
             ssize_t wn = 0;
             int wr = 0; /* 0 = EAGAIN/would block, 1 = wrote data, 2 = fatal */
@@ -2401,6 +2468,7 @@ cleanup:
         if (!zmodem_finished(s->zm)) zmodem_abort(s->zm, "连接已关闭，ZMODEM 传输已中止");
         Zmodem *z = s->zm;
         s->zm = NULL;
+        InterlockedExchange(&s->zm_busy, 0);
         if (!s->zm_done_posted) {
             post_zmodem_event(s, PLEX_ZMODEM_EV_DONE, zmodem_succeeded(z) ? 1 : 0, zmodem_message(z), NULL, 0, 0, 0);
         }

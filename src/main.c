@@ -866,6 +866,12 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (fc.pane) App_LocalExit(fc.pane);
             return 0;
         }
+        case WM_DROPFILES: {
+            Pane *ap = App_ActivePane();
+            if (ap) pane_handle_drop_files(ap, (HDROP)wp);
+            else DragFinish((HDROP)wp);
+            return 0;
+        }
         case WM_NOTIFY:
             return 0;
         case WM_COPYDATA: {
@@ -1025,6 +1031,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
         MessageBoxW(NULL, L"无法创建主窗口。", L"PlexShell", MB_OK | MB_ICONERROR);
         return 1;
     }
+    DragAcceptFiles(hwnd, TRUE);
     int nshow = show == SW_HIDE ? SW_SHOW : show;
     if (g_app.cfg && nshow != SW_SHOWMINIMIZED) {
         nshow = g_app.cfg->window_maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;

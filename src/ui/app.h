@@ -5,6 +5,7 @@
 #include "core/style.h"
 #include "ssh/session.h"
 #include "ui/resource.h"
+#include <shellapi.h>
 
 #define PLEX_MAX_TABS 32
 #define PLEX_MAX_GROUPS 16
@@ -305,6 +306,7 @@ void pane_set_active_visual(Pane *p, bool active);
 void pane_resize_now(Pane *p);
 void pane_scroll_by(Pane *p, int delta);
 void pane_handle_wheel(Pane *p, WPARAM wp, LPARAM lp);
+void pane_handle_drop_files(Pane *p, HDROP drop);
 void pane_copy(Pane *p);
 void pane_paste(Pane *p);
 void pane_select_all(Pane *p);

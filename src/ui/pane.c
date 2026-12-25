@@ -5,6 +5,7 @@
 #include "term/term.h"
 
 #include <imm.h>
+#include <shellapi.h>
 #include <windowsx.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2430,6 +2431,73 @@ void pane_handle_wheel(Pane *p, WPARAM wp, LPARAM lp) {
     if (p && p->hwnd) pane_on_wheel(p, wp, lp);
 }
 
+/* ---------------- drag-and-drop ZMODEM upload ---------------- */
+
+void pane_handle_drop_files(Pane *p, HDROP drop) {
+    if (!drop) return;
+    UINT total = DragQueryFileW(drop, 0xFFFFFFFFu, NULL, 0);
+    if (total == 0 || !p) {
+        DragFinish(drop);
+        return;
+    }
+    HWND owner = p->hwnd ? p->hwnd : g_app.main;
+    if (!p->session || !session_connected(p->session) || p->state != SS_CONNECTED) {
+        MessageBoxW(owner, L"请先连接到远端会话，再把文件拖到终端窗口进行上传。", L"ZMODEM 上传",
+                    MB_OK | MB_ICONINFORMATION);
+        DragFinish(drop);
+        return;
+    }
+    if (g_app.cfg && !g_app.cfg->zmodem_enabled) {
+        MessageBoxW(owner, L"ZMODEM 文件传输已禁用，请先在“工具 → 选项 → 常规”中启用。", L"ZMODEM 上传",
+                    MB_OK | MB_ICONINFORMATION);
+        DragFinish(drop);
+        return;
+    }
+    if (session_zmodem_busy(p->session)) {
+        MessageBoxW(owner, L"当前会话正在传输文件，请等待完成后再拖入。", L"ZMODEM 上传",
+                    MB_OK | MB_ICONINFORMATION);
+        DragFinish(drop);
+        return;
+    }
+    StrBuf sb;
+    sb_init(&sb);
+    int skipped_dirs = 0;
+    for (UINT i = 0; i < total; i++) {
+        UINT len = DragQueryFileW(drop, i, NULL, 0);
+        if (len == 0) continue;
+        wchar_t *wpath = xcalloc((size_t)len + 1, sizeof(wchar_t));
+        if (!wpath) continue;
+        DragQueryFileW(drop, i, wpath, len + 1);
+        DWORD attr = GetFileAttributesW(wpath);
+        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+            skipped_dirs++;
+            free(wpath);
+            continue;
+        }
+        char *u = wide_to_utf8(wpath);
+        free(wpath);
+        if (u && u[0]) {
+            if (sb.len > 0) sb_append_c(&sb, '\n');
+            sb_append_str(&sb, u);
+        }
+        free(u);
+    }
+    DragFinish(drop);
+    if (sb.len == 0) {
+        sb_free(&sb);
+        if (skipped_dirs > 0) {
+            MessageBoxW(owner, L"不支持直接上传文件夹，请拖入文件。", L"ZMODEM 上传", MB_OK | MB_ICONINFORMATION);
+        }
+        return;
+    }
+    bool ok = session_zmodem_upload_files(p->session, sb.data ? sb.data : "");
+    sb_free(&sb);
+    if (!ok) {
+        MessageBoxW(owner, L"无法开始 ZMODEM 上传（会话可能已断开或正在传输）。", L"ZMODEM 上传",
+                    MB_OK | MB_ICONWARNING);
+    }
+}
+
 /* ---------------- window procedure ---------------- */
 
 static LRESULT CALLBACK pane_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -2494,6 +2562,10 @@ static LRESULT CALLBACK pane_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_CHAR:
             if (p) pane_on_char(p, (wchar_t)wp, lp);
+            return 0;
+        case WM_DROPFILES:
+            if (p) pane_handle_drop_files(p, (HDROP)wp);
+            else DragFinish((HDROP)wp);
             return 0;
         case WM_IME_SETCONTEXT:
             lp &= ~(LPARAM)ISC_SHOWUICOMPOSITIONWINDOW;
@@ -2622,6 +2694,7 @@ Pane *pane_create(Tab *tab, HWND parent, int pane_id) {
         free(p);
         return NULL;
     }
+    DragAcceptFiles(p->hwnd, TRUE);
     int font_pt = g_app.cfg ? g_app.cfg->font_size : 9;
     const char *font_family = g_app.cfg ? g_app.cfg->font_family : "Consolas";
     p->renderer = renderer_create(p->hwnd, font_family, font_pt, p->dpi);
