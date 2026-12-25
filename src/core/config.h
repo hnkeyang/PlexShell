@@ -94,7 +94,6 @@ typedef struct {
     Profile profiles[PLEX_MAX_PROFILES];
     int profile_count;
     int scrollback_lines;
-    bool confirm_multiline_paste;
     bool copy_on_select;
     int font_size;
     char font_family[64];

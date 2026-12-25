@@ -46,7 +46,7 @@
 - **命令行启动（Xshell 5 兼容）**：支持 `-url telnet://host:port` / `-url ssh://[user@]host:port` 与 `-newtab <标题>`，可直接作为 **GNS3** 设备 Console 命令使用（如 `"D:\apps\PlexShell\PlexShell.exe" -url telnet://%h:%p -newtab %d`）；若已有 PlexShell 窗口在运行，会在该窗口中新开一个标签页连接并激活窗口，而不是再开一个新窗口
 - **外观配置**：配色方案（默认深色、Campbell、Solarized Dark/Light、One Dark、Dracula、亮色）、终端字体、字体大小与光标形状按**每个会话**独立配置，保存在各 `.xsh` 会话文件中（会话属性对话框 → `外观` 页；纯 Xshell 文件未写外观时继承全局默认）；同一窗口内的不同会话/分屏窗格可各自使用不同配色、字体与字号。新建会话的默认字号固定为 9；`settings.ini` 的 `[General]` 中配色/字体/光标作为新建会话的初始值、`FontSize` 供本地 Shell 使用（不再提供“工具 → 外观”菜单）
 - **分屏分组**：工具栏/菜单的左右/上下分屏把工作区拆分为多个分组（最多 16 个分组，分组间由可拖动的分隔条分隔，双击居中）；每个分组拥有自己的标签栏，一个分组内可以有多个终端标签页（每个标签一个终端窗格，`+` 在当前分组新建标签）；每个标签有自己的编号、连接状态圆点和未读提醒；标签可拖动：在同一标签栏内拖动调整顺序，拖到另一分组的标签栏或终端区域则移入该分组，拖到工作区左/右/上/下边缘则新建一个只包含该终端的分组；快捷命令栏全局共用一个，始终发送到当前活动终端；关闭/退出一个终端只影响该终端，分组内最后一个终端关闭时移除该分组
-- **复制粘贴**：鼠标选区（单击清除、拖动、双击选词、三击选行、边缘自动滚动）、`Ctrl+Insert` / `Ctrl+Shift+C` 复制、`Shift+Insert` / `Ctrl+V` 粘贴、`Ctrl+C` 发送中断、`Ctrl+Shift+A` 全选、多行粘贴确认、bracketed paste、右键菜单
+- **复制粘贴**：鼠标选区（单击清除、拖动、双击选词、三击选行、边缘自动滚动）、`Ctrl+Insert` / `Ctrl+Shift+C` 复制、`Shift+Insert` / `Ctrl+V` 粘贴、`Ctrl+C` 发送中断、`Ctrl+Shift+A` 全选、bracketed paste、右键菜单
 - **终端查找**：`编辑 → 查找...`、工具栏 **查找** 按钮或 `Ctrl+F` 打开仿 Xshell 5 的紧凑非模态“查找”窗口（打开后可继续点击、输入操作后面的终端，窗口保持置顶可用；再次按 `Ctrl+F` 回到输入框并全选）：可编辑下拉框保留最近 16 条查询历史，方向单选“向上 / 向下”，选项“区分大小写 / 正则表达式”（正则支持 `.` `*` `+` `?` `[]` `[^]` `^` `$` `\d` `\w` `\s` 与 `|`），“查找下一个”在输入为空时禁用、回车即查找；搜索范围覆盖回滚缓冲与跨软换行文本；所有匹配以黄色高亮、当前匹配以橙色高亮并自动滚动到可见位置；`F3` / `Shift+F3` 使用上次查询继续向下 / 向上查找（窗口内 `F3` 同样生效）；菜单 **清除查找标记** 清除当前窗格高亮
 - **日志记录**：TXT 与 HTML（带 SGR 颜色、时间戳）两种格式；点击工具栏/菜单 **日志** 按钮弹出保存对话框（默认路径为程序目录下的 `logs`，默认文件名按会话中配置的模板展开，如 `%n_%Y-%m-%d_%t.log`），可直接确定或改选目录/文件名；会话属性中可设置自动记录、文件模板、覆盖、时间戳、终端代码与启动时选择路径；日志按钮在记录中会高亮为绿色并带红色记录点
 - **ZMODEM 文件传输（rz / sz）**：SSH/Telnet/串口会话自动识别远端 `sz <文件>`（下载到本地）与 `rz`（从本地上传）发起的 ZMODEM 传输；下载时弹出目录选择框（默认目录可在 **工具 → 选项 → 常规** 设置，默认为 `文档\PlexShell\Downloads`），上传时弹出文件多选对话框，也可以把文件从资源管理器直接拖到终端窗口（主窗口任意位置均可），PlexShell 会自动向远端 shell 发送 `rz` 并用拖入的文件开始上传，不再弹出文件选择对话框（拖入的文件夹会被忽略；未连接、正在传输或禁用 ZMODEM 时给出提示）；传输期间不污染终端与日志，状态栏第四段实时显示文件名、百分比与进度，完成后显示“ZMODEM 接收完成：N 个文件 / ZMODEM 上传完成：N 个文件”（绿色），取消/失败显示橙色提示；按 `Ctrl+C` 或在选择对话框点击取消会发送 ZMODEM 取消序列并中止传输，传输期间普通键盘输入被抑制
@@ -247,14 +247,13 @@ cmake --build build
 - `[PlexShell]` 节只保存 Xshell 没有对应项的少量字段：`Id`（GUID，供 `-profile`、启动会话、恢复会话等引用；从纯 Xshell 文件加载且缺失时自动生成并回写）、`KeyPath`、`ColorScheme`、`CursorStyle`、`LogFormat=html`、`LogDir`、`LogRaw`、`LogPromptPath`。
 - 读取纯 Xshell 文件时保留所有未知节/键/注释与行顺序；写回时只更新受管字段与 `[SessionInfo]`，并尽量少写 `[PlexShell]` 字段。支持 `Protocol` 为 `SSH` / `TELNET` / `SERIAL` 的 `.xsh`，其它协议（如 `RLOGIN`）的 `.xsh` 会被跳过，不显示也不修改。
 
-`settings.ini` 说明（值中的 `\` 写成 `\\`、换行写成 `\n`、回车写成 `\r`；布尔值为 `1`/`0`；`ColorScheme` / `FontFamily` / `CursorStyle` 作为新会话初始外观，`FontSize` 供无会话的本地 Shell 使用，新建会话字号固定默认 9；`SessionDir` 为空表示默认数据目录；`ScrollbackLines`、`ConfirmMultilinePaste` 等字段含义见下方示例）：
+`settings.ini` 说明（值中的 `\` 写成 `\\`、换行写成 `\n`、回车写成 `\r`；布尔值为 `1`/`0`；`ColorScheme` / `FontFamily` / `CursorStyle` 作为新会话初始外观，`FontSize` 供无会话的本地 Shell 使用，新建会话字号固定默认 9；`SessionDir` 为空表示默认数据目录；`ScrollbackLines`、`CopyOnSelect` 等字段含义见下方示例）：
 
 ```ini
 [General]
 Version=2
 LastProfile=
 ScrollbackLines=2000
-ConfirmMultilinePaste=1
 CopyOnSelect=0
 FontSize=9
 FontFamily=Consolas

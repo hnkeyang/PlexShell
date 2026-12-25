@@ -36,7 +36,7 @@ PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH / Tel
 | --- | --- |
 | 连接管理 | 会话管理器（文件夹分组、新建/编辑/复制/删除）、快速连接、主机密钥校验、密码/公钥/键盘交互认证 |
 | 多标签与分组 | 分组独立标签栏（每组可含多个终端标签）、标签切换/关闭/新建/溢出滚动、标签拖动排序/跨组移动/拖到边缘新建分组 |
-| 复制粘贴 | 鼠标选区（单击/拖动/双击选词/三击选行）、复制/粘贴、全选、多行粘贴确认、bracketed paste |
+| 复制粘贴 | 鼠标选区（单击/拖动/双击选词/三击选行）、复制/粘贴、全选、bracketed paste |
 | 日志记录 | TXT / HTML 两种格式，自动或手动启停，可选时间戳 |
 
 不在第一阶段范围内（详见 §12）：SSH 端口转发 / SFTP / 代理 / 密钥管理 UI / 多语言 / 主题系统等。
@@ -167,7 +167,6 @@ Config
  ├─ session_folders[128][128]   会话目录中已知文件夹相对路径（PLEX_MAX_SESSION_FOLDERS，供“移动到文件夹”/文件夹菜单使用）
  ├─ session_folder_count
  ├─ scrollback_lines        默认 2000（加载后限制 100..50000）
- ├─ confirm_multiline_paste 默认 true
  ├─ copy_on_select          默认 false
  ├─ font_size               默认 9（加载后限制 8..28；运行期缩放在 6..32 之间）——无 profile 的本地 Shell 默认字号（新建会话字号固定默认 9，不从该字段复制）
  ├─ font_family             默认 "Consolas"（同上，全局默认）
@@ -557,7 +556,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 ### 9.5 复制 / 粘贴细节
 
 - 复制：`term_copy_range` 生成 UTF-8（CRLF 换行）→ `utf8_to_wide` → 写 `CF_UNICODETEXT`。
-- 粘贴：读取 `CF_UNICODETEXT`（无则 `CF_TEXT`）；如含 `\n`/`\r` 且 `confirm_multiline_paste` 为真，先用确认框显示大约行数；发送前统一换行为 `\r`，代理对字符按 Unicode 码点编码；若开启了 bracketed paste，则用 200~/201~ 包裹。
+- 粘贴：读取 `CF_UNICODETEXT`（无则 `CF_TEXT`），不再弹出多行粘贴确认框；发送前统一换行为 `\r`，代理对字符按 Unicode 码点编码；若开启了 bracketed paste，则用 200~/201~ 包裹。
 
 ### 9.6 IME（中文输入法）
 
@@ -681,7 +680,7 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 | `<folder>\<name>.xsh` | 会话目录（默认 `%APPDATA%\PlexShell\`，可用 `PLEXSHELL_DATA_DIR` 覆盖；可在 工具 → 选项 的“会话文件夹路径”指定，即 `settings.ini` 的 `[General] SessionDir`） | 每个会话一个 Xshell 兼容 INI 文件（CP936/ANSI，含无法表示的字符时写 UTF-8）；受管键沿用 Xshell 名称：`[CONNECTION]` Host/Port/Protocol/Description、`[CONNECTION:AUTHENTICATION]` UserName/Method/Password/Passphrase、`[TERMINAL]` Cols/Rows、`[TERMINAL:WINDOW]` FontFace/FontSize、`[LOGGING]` AutoStart/FilePath/Overwrite/Timestamp；`[SessionInfo] Version=0.1.0`、`Description=PlexShell session file`；`[PlexShell]` 只放 Xshell 无对应项的字段（Id、KeyPath、ColorScheme、CursorStyle、LogFormat、LogDir、LogRaw、LogPromptPath）。读写保留未知节/键/注释/原顺序；`Protocol` 非 SSH/TELNET（如 SERIAL）的文件跳过不加载也不修改 |
 | `<folder>\folder.ini` | 会话目录下各文件夹 | 标记文件夹（`[State]` 中 `Expanded=1`）；不作为会话加载；删除文件夹时一并删除 |
 | `Links\*.xsh` | 会话目录下 `Links\` | 链接栏会话（即 `folder` 为 `Links` 的 `.xsh` 文件） |
-| `settings.ini` | 当前生效的会话目录（默认 `%APPDATA%\PlexShell\`；设置 `SessionDir` 指向其他目录后保存到该目录） | UTF-8 CRLF INI：`[General]`（Version、LastProfile、ScrollbackLines、ConfirmMultilinePaste、CopyOnSelect、FontSize、FontFamily、ColorScheme、CursorStyle、LogDir、SessionDir、MouseMiddle、MouseRight、ShowStatusBar、ShowQuickCmd、ShowSessionsDialog、WindowMaximized、WordDelimiters）、`[Zmodem]`（Enabled、CloseOnDone、Dir、UploadDir）、`[KeyBinding.N]`（Combo、Type、Action、Param）、`[QuickCommand.N]`（Name、Text、Enter）、`[StartupSession.N]`（Id）、`[RestoreSession.N]`（Id、Name、Host、Port、Protocol、Username）；值中 `\` 与换行以 `\\`/`\n`/`\r` 转义，布尔用 1/0 |
+| `settings.ini` | 当前生效的会话目录（默认 `%APPDATA%\PlexShell\`；设置 `SessionDir` 指向其他目录后保存到该目录） | UTF-8 CRLF INI：`[General]`（Version、LastProfile、ScrollbackLines、CopyOnSelect、FontSize、FontFamily、ColorScheme、CursorStyle、LogDir、SessionDir、MouseMiddle、MouseRight、ShowStatusBar、ShowQuickCmd、ShowSessionsDialog、WindowMaximized、WordDelimiters）、`[Zmodem]`（Enabled、CloseOnDone、Dir、UploadDir）、`[KeyBinding.N]`（Combo、Type、Action、Param）、`[QuickCommand.N]`（Name、Text、Enter）、`[StartupSession.N]`（Id）、`[RestoreSession.N]`（Id、Name、Host、Port、Protocol、Username）；值中 `\` 与换行以 `\\`/`\n`/`\r` 转义，布尔用 1/0 |
 | `session_dir.txt` | 默认数据目录（`%APPDATA%\PlexShell\` 或 `PLEXSHELL_DATA_DIR`） | UTF-8 单行文本，记录生效会话目录绝对路径的指针；`config_save` 在会话目录≠默认目录时写入并删除默认目录旧的 `settings.ini`，使用默认目录时删除该指针。`config_load` 优先按指针读取该目录下的 `settings.ini`（`Config.session_dir` 同步设为该路径） |
 | `known_hosts` | `%LOCALAPPDATA%\PlexShell\known_hosts`（可用 `PLEXSHELL_KNOWN_HOSTS` 覆盖） | 每行 `host algo base64key`，非 22 端口 `[host]:port` |
 | 日志文件 | 默认 `[程序目录]\logs\` | 文件名默认模板 `%n_%Y-%m-%d_%t.log`（`%n` 会话名称、`%Y` 年、`%m` 月、`%d` 日、`%t` 时间 `HHMMSS`）；模板含路径分隔符/盘符时视为完整路径；扩展名 `.html`/`.htm` 决定 HTML 格式，否则 TXT；`log_overwrite` 为真时覆盖，否则同名自动追加 `_1`、`_2`… |
@@ -779,7 +778,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 
 - 分组数上限 16（`PLEX_MAX_GROUPS`），每个分组标签数上限 32（`PLEX_MAX_TABS`），每个标签仅含一个终端窗格；会话档案上限 1024（`PLEX_MAX_PROFILES`）；会话目录内文件夹路径上限 128 个（`PLEX_MAX_SESSION_FOLDERS`）。
 - 不支持把终端拖出主窗口成为独立窗口；分组分割树仅支持二叉树嵌套（无交叉网格布局）。
-- 外观（配色/字体/字号/光标形状）按会话保存（会话属性 → 外观页）；`settings.ini` 中 `[General]` 的全局默认外观用于新建会话的配色/字体/光标与本地 Shell 外观，新建会话字号固定默认 9，不再提供全局外观菜单；`ScrollbackLines`、`ConfirmMultilinePaste`、`CopyOnSelect` 仍通过 `settings.ini` 修改；字号也可用缩放快捷键调整。
+- 外观（配色/字体/字号/光标形状）按会话保存（会话属性 → 外观页）；`settings.ini` 中 `[General]` 的全局默认外观用于新建会话的配色/字体/光标与本地 Shell 外观，新建会话字号固定默认 9，不再提供全局外观菜单；`ScrollbackLines`、`CopyOnSelect` 仍通过 `settings.ini` 修改；字号也可用缩放快捷键调整。
 - 仅支持 `password` / `publickey`（libssh2 内存私钥，支持 `.pub` 可选） / `keyboard-interactive` 三种认证；不支持 PuTTY `.ppk` 专用格式转换、智能卡、Kerberos/GSSAPI。
 - 终端画布未做光标闪烁、未支持用户自定义配色（内置预设之外）与选中文本后按键自动清除选区等细节。
 - 键盘映射为内置固定规则，尚不支持自定义键映射或 Xshell 的 `.key` 映射文件。

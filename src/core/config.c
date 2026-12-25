@@ -262,7 +262,6 @@ void profile_copy(Profile *dst, const Profile *src) {
 void config_defaults(Config *cfg) {
     memset(cfg, 0, sizeof *cfg);
     cfg->scrollback_lines = 2000;
-    cfg->confirm_multiline_paste = true;
     cfg->copy_on_select = false;
     cfg->font_size = 9;
     str_copy(cfg->font_family, sizeof cfg->font_family, "Consolas");
@@ -405,7 +404,6 @@ static bool write_settings_ini(const Config *cfg, const wchar_t *path) {
     ini_set_int(d, "General", "Version", 2);
     ini_set(d, "General", "LastProfile", cfg->last_profile);
     ini_set_int(d, "General", "ScrollbackLines", cfg->scrollback_lines);
-    ini_set_bool(d, "General", "ConfirmMultilinePaste", cfg->confirm_multiline_paste);
     ini_set_bool(d, "General", "CopyOnSelect", cfg->copy_on_select);
     ini_set_int(d, "General", "FontSize", cfg->font_size);
     ini_set(d, "General", "FontFamily", cfg->font_family);
@@ -477,7 +475,6 @@ static void load_settings_ini(Config *cfg, const IniDoc *d) {
     cfg->scrollback_lines = ini_int(d, "General", "ScrollbackLines", cfg->scrollback_lines);
     if (cfg->scrollback_lines < 100) cfg->scrollback_lines = 100;
     if (cfg->scrollback_lines > 50000) cfg->scrollback_lines = 50000;
-    cfg->confirm_multiline_paste = ini_bool(d, "General", "ConfirmMultilinePaste", cfg->confirm_multiline_paste);
     cfg->copy_on_select = ini_bool(d, "General", "CopyOnSelect", cfg->copy_on_select);
     cfg->font_size = ini_int(d, "General", "FontSize", cfg->font_size);
     if (cfg->font_size < 8) cfg->font_size = 8;

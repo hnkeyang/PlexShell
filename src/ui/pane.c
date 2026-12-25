@@ -975,20 +975,6 @@ void pane_paste(Pane *p) {
     if (!pane_showing_local(p) && (!p->session || !session_connected(p->session))) return;
     wchar_t *w = clipboard_get_text(p->hwnd ? p->hwnd : g_app.main);
     if (!w) return;
-    bool multiline = wcschr(w, L'\n') != NULL || wcschr(w, L'\r') != NULL;
-    if (multiline && g_app.cfg && g_app.cfg->confirm_multiline_paste) {
-        int lines = 1;
-        for (const wchar_t *q = w; *q; q++) {
-            if (*q == L'\n') lines++;
-        }
-        wchar_t msg[256];
-        _snwprintf(msg, 256, L"剪贴板内容包含多行文本（约 %d 行），确定要粘贴到终端吗？", lines);
-        msg[255] = 0;
-        if (MessageBoxW(p->hwnd ? p->hwnd : g_app.main, msg, L"确认粘贴", MB_OKCANCEL | MB_ICONWARNING) != IDOK) {
-            free(w);
-            return;
-        }
-    }
     if (pane_showing_local(p)) {
         for (size_t i = 0; w[i]; i++) {
             wchar_t ch = w[i];
