@@ -112,7 +112,7 @@ cmake --build build
 
 ```bash
 ./build/plex_tests.exe
-# 期望输出：plex_tests: 641 checks, 0 failures
+# 期望输出：plex_tests: 642 checks, 0 failures
 ```
 
 ## 发布版本
@@ -175,7 +175,7 @@ cmake --build build
 | `Ctrl+Shift+A` | 全选当前屏幕 |
 | `Ctrl+F` | 打开查找窗口（非模态，可继续操作终端；已打开时聚焦输入框） |
 | `F3` / `Shift+F3` | 查找下一个 / 向上查找（使用上次查找内容与选项） |
-| `Ctrl+T` / `Ctrl+W` | 新建 / 关闭标签页 |
+| `Ctrl+T` / `Ctrl+Shift+F4` | 新建 / 关闭标签页 |
 | `Ctrl+Shift+R` | 重新连接当前终端 |
 | `Ctrl+F1`…`Ctrl+F12` | 触发快速命令栏第 1…12 条命令 |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 下一个 / 上一个标签页 |
@@ -324,7 +324,7 @@ src/
     plexshell.ico   应用图标（资源内嵌副本，16–256 px 多尺寸 ICO）
 assets/icons/       图标资源集：plexshell.ico（多尺寸）、plexshell.svg（矢量源）、
                     plexshell-{16,24,32,48,64,128,256,512,1024}.png
-tests/test_main.c   单元测试（641 项检查）
+tests/test_main.c   单元测试（642 项检查）
 docs/design.md      详细设计文档
 ```
 

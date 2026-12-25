@@ -512,7 +512,7 @@ static void test_keymap(void) {
     CHECK(count == 57);
     bool found_copy = false, found_goto = false, found_tab = false;
     bool found_altn = false, found_f1 = false, found_altw = false;
-    bool found_find = false, found_f3 = false;
+    bool found_find = false, found_f3 = false, found_close = false;
     for (int i = 0; i < count; i++) {
         CHECK(keymap_parse_combo(kb[i].combo, NULL, NULL, NULL, NULL));
         if (keymap_match(kb[i].combo, 'C', true, true, false) && kb[i].action == IDM_EDIT_COPY) found_copy = true;
@@ -525,6 +525,7 @@ static void test_keymap(void) {
         if (keymap_match(kb[i].combo, 'W', false, false, true) && kb[i].action == IDM_VIEW_CLOSE_PANE) found_altw = true;
         if (keymap_match(kb[i].combo, 'F', true, false, false) && kb[i].action == IDM_EDIT_FIND) found_find = true;
         if (keymap_match(kb[i].combo, VK_F3, false, true, false) && kb[i].action == IDM_EDIT_FIND_PREV) found_f3 = true;
+        if (keymap_match(kb[i].combo, VK_F4, true, true, false) && kb[i].action == IDM_TAB_CLOSE) found_close = true;
     }
     CHECK(found_copy);
     CHECK(found_goto);
@@ -534,6 +535,7 @@ static void test_keymap(void) {
     CHECK(found_altw);
     CHECK(found_find);
     CHECK(found_f3);
+    CHECK(found_close);
 
     int action_count = 0;
     const KeymapAction *actions = keymap_actions(&action_count);

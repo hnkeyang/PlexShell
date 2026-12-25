@@ -263,7 +263,7 @@ void keymap_set_defaults(KeyBinding *list, int *count) {
     add_default(list, count, "Shift+Insert", IDM_EDIT_PASTE, "");
     add_default(list, count, "Ctrl+V", IDM_EDIT_PASTE, "");
     add_default(list, count, "Ctrl+T", IDM_TAB_NEW, "");
-    add_default(list, count, "Ctrl+W", IDM_TAB_CLOSE, "");
+    add_default(list, count, "Ctrl+Shift+F4", IDM_TAB_CLOSE, "");
     add_default(list, count, "Ctrl+Tab", IDM_TAB_NEXT, "");
     add_default(list, count, "Ctrl+Shift+Tab", IDM_TAB_PREV, "");
     add_default(list, count, "Ctrl+Shift+R", IDM_TOOLS_RECONNECT, "");

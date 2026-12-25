@@ -1682,20 +1682,18 @@ static void km_refresh_list(KeymapDlg *d, HWND list) {
         memset(&it, 0, sizeof it);
         it.mask = LVIF_TEXT;
         it.iItem = i;
+        it.iSubItem = 0;
         it.pszText = w0;
         SendMessageW(list, LVM_INSERTITEMW, 0, (LPARAM)&it);
-        LVITEMW sub;
-        memset(&sub, 0, sizeof sub);
-        sub.mask = LVIF_TEXT;
-        sub.iSubItem = 1;
-        sub.pszText = w1;
-        SendMessageW(list, LVM_SETITEMW, (WPARAM)i, (LPARAM)&sub);
-        sub.iSubItem = 2;
-        sub.pszText = w2;
-        SendMessageW(list, LVM_SETITEMW, (WPARAM)i, (LPARAM)&sub);
-        sub.iSubItem = 3;
-        sub.pszText = w3;
-        SendMessageW(list, LVM_SETITEMW, (WPARAM)i, (LPARAM)&sub);
+        const wchar_t *subs[3] = {w1, w2, w3};
+        for (int c = 0; c < 3; c++) {
+            LVITEMW sub;
+            memset(&sub, 0, sizeof sub);
+            sub.iItem = i;
+            sub.iSubItem = c + 1;
+            sub.pszText = (LPWSTR)subs[c];
+            SendMessageW(list, LVM_SETITEMTEXTW, (WPARAM)i, (LPARAM)&sub);
+        }
     }
 }
 

@@ -32,7 +32,7 @@ cmake --build build
 ./build/plex_tests.exe
 ```
 
-- 期望测试输出：`plex_tests: 641 checks, 0 failures`。
+- 期望测试输出：`plex_tests: 642 checks, 0 failures`。
 - 构建产物：`build/PlexShell.exe`（主程序）、`build/plex_tests.exe`（单元测试）。
 - **每次编译完成后都要安装到 `D:\apps\PlexShell\PlexShell.exe`**：先结束正在运行的 `PlexShell` 进程，再复制 `build\PlexShell.exe` 覆盖该文件（单测通过后执行）。
 - 首次配置前需安装 MSYS2 包：`mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,libssh2,openssl,libvterm}`。
@@ -68,7 +68,7 @@ src/
     render.c         Direct2D / DirectWrite 终端渲染（Consolas + 微软雅黑 CJK 回退）
     dialogs.c        会话属性/快速连接/选项(常规/键盘和鼠标/ZMODEM)/按键对应编辑/启动会话选择/密码提示/主机密钥确认/文件选择(含多选)/目录选择
     resource.h、resources.rc、resources.manifest
-tests/test_main.c    单元测试（当前 641 项检查）
+tests/test_main.c    单元测试（当前 642 项检查）
 docs/design.md       第一阶段详细设计文档（13 章）
 README.md            使用说明、快捷键、配置路径与路线图
 ```
@@ -99,7 +99,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 
 ## 当前进度与验证状态
 
-- 第一阶段功能已实现并提交；单元测试 **641/641 通过**。
+- 第一阶段功能已实现并提交；单元测试 **642/642 通过**。
 - 会话目录改为 `.xsh` 单文件布局；用真实 Xshell 会话目录副本验证过 84 个会话加载、密码全部解密成功、回写仅新增/更新预期字段并保留未知键与 CP936/UTF-8 编码。GUI 中会话文件夹右键（新建会话/子文件夹/重命名/删除）、会话右键（添加到链接栏/移动到文件夹）及 `settings.ini` 迁移的实机界面操作待补测。
 - 已做 GUI 冒烟（窗口/菜单/工具栏/标签栏/会话管理器/状态栏、会话属性与快速连接对话框、左右与上下分屏、关闭窗格、多标签、面板显隐、状态栏列行变化、连接失败错误提示、干净退出）。
 - ZMODEM 已验证：`test_zmodem` 单元测试（CRC 向量/HEX 头/取消序列/内存回环双文件/失败后残留流排空/ZCAN 结束排空/对端丢失 `OO` 时由提示符或超时完成）、与真实 `lrzsz` 0.12.21 双向互操作、模拟 SSH 会话 GUI 端到端（`sz` 下载双文件、`rz` 上传、取消对话框发送 CAN 序列、进度窗口含百分比/速度/进度条、下载“打开所在文件夹”、上传/下载分别记住上次目录、传输窗口内“传输完成后自动关闭此窗口”复选框即时保存并生效，SHA-256 一致）；并在真实 SSH 服务器（Ubuntu 18.04，lrzsz 0.12.21rc）下载 100 MB 文件多次验证成功/自动关闭/取消排空/完成后 shell 可用。

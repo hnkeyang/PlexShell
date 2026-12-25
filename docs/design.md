@@ -117,7 +117,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/core/logger.c` | 日志记录器 | `logger_start`、`logger_feed`、`logger_stop` |
 | `src/core/zmodem.c` / `zmodem.h` | ZMODEM 协议（XMODEM-CRC16 / CRC32 校验、HEX/ZBIN/ZBIN32 帧、ZDLE 转义、子包、接收端 ZRINIT/ZRPOS/ZACK/ZEOF/ZFIN 流程、发送端 ZSINIT/ZFILE/ZDATA/ZEOF/ZFIN 流程、文件重名与取消、失败后残留流排空） | `zmodem_receiver_create`、`zmodem_sender_create`、`zmodem_feed`、`zmodem_pump`、`zmodem_abort/cancel`、`zmodem_draining`、`zmodem_stop_drain`、`zmodem_waiting_fin_oo`、`zmodem_finish_fin_oo`、`zmodem_crc16/32`、`zmodem_build_hex_header` |
 | `src/core/style.h` | 主题与调色板 | `PLEX_THEME_*`、`PLEX_PALETTE`、`plex_xterm256` |
-| `tests/test_main.c` | 单元测试（641 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem` |
+| `tests/test_main.c` | 单元测试（642 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem` |
 
 ---
 
@@ -478,7 +478,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 查看 | 左右分屏/上下分屏/关闭窗格 | 1024–1026 | `App_SplitActive(0/1)` / `App_ClosePane`，`Alt+H` / `Alt+V` / `Alt+W` |
 | 快速命令 | 触发第 1…12 条命令 | 1100–1111 (`IDM_QUICKCMD_BASE + index`) | 由 `Ctrl+F1`…`Ctrl+F12` 或快捷命令栏按钮触发，调用 `App_TriggerQuickCommand(index)` |
 | 工具 | 日志记录/断开连接/重新连接/选项 | 1030–1033 | `App_ToggleLog` / `App_DisconnectPane` / `App_ReconnectPane`（`Ctrl+Shift+R` 触发重新连接）；`IDM_TOOLS_OPTIONS` 调用 `dialogs_show_options` 打开“选项”对话框；`Alt+L` / `Alt+D` / `Alt+R` |
-| 标签页 | 新建/关闭/下一个/上一个/转到标签页/复制/复制 SSH Channel | 1040–1047 | `Ctrl+T` / `Ctrl+W` / `Ctrl+Tab` / `Ctrl+Shift+Tab` 对应；`IDM_TAB_GOTO` 的 `param` 为 1 起始标签号（默认绑定 `Alt+1`…`Alt+9`、`Alt+0`→第 10 个）；`IDM_TAB_DUPLICATE` (1046) / `IDM_TAB_DUPLICATE_CHANNEL` (1047) 由标签栏右键菜单与标签页菜单触发 |
+| 标签页 | 新建/关闭/下一个/上一个/转到标签页/复制/复制 SSH Channel | 1040–1047 | `Ctrl+T` / `Ctrl+Shift+F4` / `Ctrl+Tab` / `Ctrl+Shift+Tab` 对应；`IDM_TAB_GOTO` 的 `param` 为 1 起始标签号（默认绑定 `Alt+1`…`Alt+9`、`Alt+0`→第 10 个）；`IDM_TAB_DUPLICATE` (1046) / `IDM_TAB_DUPLICATE_CHANNEL` (1047) 由标签栏右键菜单与标签页菜单触发 |
 | 帮助 | 关于 PlexShell | 1050 | 版本与功能简介，`Alt+A` |
 | 内部 | 面板复制/删除会话 | 2000/2001（`IDC_PANEL_*_INTERNAL`） | 面板右键菜单 `PostMessage(WM_COMMAND)` 内部端口 |
 
@@ -521,7 +521,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | `Ctrl+Shift+A` | 全选当前屏幕 |
 | `Ctrl+F` | 打开查找窗口（`IDM_EDIT_FIND`，非模态；窗口已打开时聚焦输入框） |
 | `F3` / `Shift+F3` | 查找下一个 / 向上查找（`IDM_EDIT_FIND_NEXT` / `IDM_EDIT_FIND_PREV`，无上次查询时打开查找窗口） |
-| `Ctrl+T` / `Ctrl+W` | 在当前分组新建标签页 / 关闭当前标签页 |
+| `Ctrl+T` / `Ctrl+Shift+F4` | 在当前分组新建标签页 / 关闭当前标签页 |
 | `Ctrl+Shift+R` | 重新连接当前终端（通过 `IDM_TOOLS_RECONNECT` 调用 `App_ReconnectPane`，无关联会话时忽略） |
 | `Ctrl+F1`…`Ctrl+F12` | 触发快速命令栏第 1…12 条命令（`PostMessage(WM_COMMAND, IDM_QUICKCMD_BASE + index)` → `App_TriggerQuickCommand`） |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 当前分组内下一个 / 上一个标签页 |
@@ -538,7 +538,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 其他 `Ctrl+字母` | 生成对应控制字符（`^A`…`^Z`）发送；未处理的字符交由 `WM_CHAR` |
 | `F1`–`F12`、方向键、Home/End/Ins/Del/PgUp/PgDn、Enter/Tab/Backspace/Esc | 经 libvterm `term_encode_key` 编码，遵循远端应用光标/键盘模式 |
 
-实现说明：快捷键不再硬编码，而是由 `g_app.cfg->keybinds` 驱动（`keymap_set_defaults` 写入上表对应默认值）：`pane_on_keydown` 在排除 AltGr 后先调用 `pane_try_keybindings`（`WM_SYSKEYDOWN` 的 `pane_on_syskeydown` 同样优先尝试），按 `keymap_match(combo, vk, ctrl, shift, alt)` 命中后执行：字符串类型调用 `pane_send_quick_cmd` 发送文本；菜单类型对 `IDM_TAB_GOTO`（解析 `param` 为标签号）、缩放、复制/粘贴/全选直接调用对应函数，其余 `PostMessageW(g_app.main, WM_COMMAND, action, 0)`。菜单中的 `Alt` 字母快捷键也由 `main.c` 消息循环按配置的 `keybindings` 分派（`dispatch_alt_binding`），焦点在菜单栏、会话管理器或工具栏时同样生效；未命中绑定时保留默认行为：`Ctrl+C` 送 `^C`（不再因存在选区而改为复制）、`Ctrl+A` 送 `^A`、`Shift+PageUp/PageDown` 翻页。`Ctrl+F1`…`Ctrl+F12` 已列为默认绑定（快速命令动作），删改绑定即改变对应快捷键。`pane_on_keydown` 仅对会被 `TranslateMessage` 再生成 `WM_CHAR` 的按键设置 `swallow_char`（由 `key_produces_char` 判断），避免方向键/Insert 等无字符按键误吞下一次正常输入。菜单 `Alt` 快捷键在 `main.c` 的消息循环中先于 `TranslateMessage`/`DispatchMessage` 拦截，因此不会进入 `pane_on_keydown`/`pane_on_syskeydown`。
+实现说明：快捷键不再硬编码，而是由 `g_app.cfg->keybinds` 驱动（`keymap_set_defaults` 写入上表对应默认值，“关闭标签页”默认 `Ctrl+Shift+F4`，旧配置中仍使用 `Ctrl+W` 或 `Ctrl+Shift+F` 的“关闭标签页”绑定会在 `config_load` 时迁移为 `Ctrl+Shift+F4`，若该组合键已被占用则保持原样）：`pane_on_keydown` 在排除 AltGr 后先调用 `pane_try_keybindings`（`WM_SYSKEYDOWN` 的 `pane_on_syskeydown` 同样优先尝试），按 `keymap_match(combo, vk, ctrl, shift, alt)` 命中后执行：字符串类型调用 `pane_send_quick_cmd` 发送文本；菜单类型对 `IDM_TAB_GOTO`（解析 `param` 为标签号）、缩放、复制/粘贴/全选直接调用对应函数，其余 `PostMessageW(g_app.main, WM_COMMAND, action, 0)`。菜单中的 `Alt` 字母快捷键也由 `main.c` 消息循环按配置的 `keybindings` 分派（`dispatch_alt_binding`），焦点在菜单栏、会话管理器或工具栏时同样生效；未命中绑定时保留默认行为：`Ctrl+C` 送 `^C`（不再因存在选区而改为复制）、`Ctrl+A` 送 `^A`、`Shift+PageUp/PageDown` 翻页。`Ctrl+F1`…`Ctrl+F12` 已列为默认绑定（快速命令动作），删改绑定即改变对应快捷键。`pane_on_keydown` 仅对会被 `TranslateMessage` 再生成 `WM_CHAR` 的按键设置 `swallow_char`（由 `key_produces_char` 判断），避免方向键/Insert 等无字符按键误吞下一次正常输入。菜单 `Alt` 快捷键在 `main.c` 的消息循环中先于 `TranslateMessage`/`DispatchMessage` 拦截，因此不会进入 `pane_on_keydown`/`pane_on_syskeydown`。
 
 ### 9.4 鼠标与选区
 
@@ -587,7 +587,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 - 标题来源：连接时默认取 `profile.name`；远端通过 OSC 0/2 设置标题后由 `App_SetPaneTitle` 记录在窗格的 `remote_title`，但标签页始终优先使用会话名（仅在窗格没有关联档案时才使用远端标题）；每个标签只承载一个终端窗格，标题跟随该窗格。标签栏绘制时统一格式化为 `"%d %ls"`（分组内序号 + 标题）。
 - 状态圆点：标签栏在每个标签编号左侧绘制一个直径 9px（按 DPI 缩放）的圆点，颜色取自该标签活动窗格（`tab->active`）的会话状态（`tab_status_color`）：已连接 `SS_CONNECTED` 为绿色、`SS_CONNECTING`/`SS_HANDSHAKING` 为橙色、`SS_HOSTKEY`/`SS_AUTHENTICATING`/`SS_OPENING` 为蓝色、无会话/`SS_DISCONNECTED`/`SS_FAILED` 等其他状态为红色。标签宽度计算会为圆点额外预留约 14px（最小/最大宽度同步加宽），并用活动标签的粗体字测量文字宽度（避免未选中时显示完整、切换为活动标签后因加粗变宽而被省略），宽度公式为 `文字宽度 + 27 + 圆点预留`（最小 `54 + 圆点预留`，最大 `280 + 圆点预留`），文字右侧留白约 2px，关闭按钮宽 16px、距右边缘和文字各 2px。`SEV_STATE` 触发的 `App_RefreshChrome` 会重绘标签栏，圆点随连接状态实时更新。
 - 未读输出提示：`Tab.unread_output` 记录非当前标签是否收到过远端输出。`pane_handle_event` 处理 `SEV_TERM` 时若所属标签不是 `App_ActiveTab()` 或所属分组不是 `App_ActiveGroup()` 则置位并刷新标签栏；标签栏对非活动且 `unread_output` 为真的标签绘制略大的蓝底白色叹号徽标（`draw_tab_notify_badge`，直径 11px 按 DPI 缩放）替代状态圆点。切换到该标签（`App_SetActiveTabInGroup` / `App_SetActiveTab` / `App_OnPaneFocused`）时清除标记，徽标恢复为连接状态圆点。
-- 关闭：标签栏 `X` 或 `Ctrl+W`/菜单/右键；若含活动连接弹确认框。关闭分组最后一个标签时移除该分组（若仍有其他分组）；唯一的空分组保留标签栏以便继续新建标签。
+- 关闭：标签栏 `X` 或 `Ctrl+Shift+F4`/菜单/右键；若含活动连接弹确认框。关闭分组最后一个标签时移除该分组（若仍有其他分组）；唯一的空分组保留标签栏以便继续新建标签。
 - 拖动：标签栏支持拖动标签（`WM_LBUTTONDOWN` 记录起点并 `SetCapture`，超过阈值进入拖动）：同一分组标签栏内按中点调整顺序；拖到其他分组标签栏或终端区域移入该分组（源分组变空时移除）；拖到工作区左/右/上/下边缘约 48px 内则新建分组并通过分裂根节点放到对应一侧。拖动期间在目标标签栏绘制插入竖线，在边缘拖动时于光标所在分组标签栏绘制主题色边缘提示，并通过 `PlexDragPreview` 半透明蓝色预览块（穿透鼠标的置顶分层窗口）显示新分组将占据的工作区一半区域（按左/右/上/下边缘取左半/右半/上半/下半，间隔 6px 按 DPI 缩放）；离开边缘或松开后预览块隐藏；`WM_CAPTURECHANGED` 取消拖动。
 - 右键与双击：标签栏 `WM_RBUTTONUP` 命中的标签先设为活动标签，再弹出包含“复制”和“复制 SSH Channel”的菜单（SSH 未连接或非 SSH 时后者置灰）；双击标签页（`WM_LBUTTONDBLCLK`，不包含关闭按钮区域）复制当前终端，SSH 已连接时优先通过共享连接打开新通道，否则复用当前窗格的 `profile` 建立新的连接（详见 6.8）；复制出的新标签插入在原标签右侧（`tab_create_in_group_at`，索引为原标签索引 + 1），不追加到标签栏末尾。
 - 新建空标签为“新会话”，终端区直接进入本地 Shell（见 9.9）；新建标签始终加入当前活动分组。
@@ -746,7 +746,7 @@ cmake --build build
 
 ### 11.4 测试
 
-`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **641 项检查全部通过**：
+`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **642 项检查全部通过**：
 
 | 测试函数 | 覆盖内容 |
 | --- | --- |
@@ -813,7 +813,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 - 粘贴：`Shift+Insert`、`Ctrl+V`、`Ctrl+Shift+V`
 - 全选：`Ctrl+Shift+A`（`Ctrl+A` 发送 `^A` 到远端/本地 Shell）
 - 发送中断：`Ctrl+C`（始终发送；可在按键对应中自定义）
-- 标签页：`Ctrl+T` 新建、`Ctrl+W` 关闭、`Ctrl+Tab` / `Ctrl+Shift+Tab` 切换、`Alt+1`…`Alt+9` 按编号切换
+- 标签页：`Ctrl+T` 新建、`Ctrl+Shift+F4` 关闭、`Ctrl+Tab` / `Ctrl+Shift+Tab` 切换、`Alt+1`…`Alt+9` 按编号切换
 - 菜单快捷键：`Alt+N` 新建、`Alt+Q` 快速连接、`Alt+P` 当前会话属性、`Alt+O` 会话管理器、`Alt+T/B/U/K` 工具栏/标签栏/状态栏/快速命令栏、`Alt+H/V/W` 分屏/关闭窗格、`Alt+L/D/R` 日志/断开/重连、`Alt+X` 退出、`Alt+A` 关于
 - 重新连接：`Ctrl+Shift+R`
 - 快速命令：`Ctrl+F1`…`Ctrl+F12` 触发快速命令栏第 1…12 条命令（双击快速命令栏空白处添加）

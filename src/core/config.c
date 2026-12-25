@@ -684,6 +684,29 @@ bool config_load(Config *cfg) {
         }
     }
 
+    /* Default "close tab" shortcut changed from Ctrl+W to Ctrl+Shift+F4; migrate
+       saved bindings that still use the old default (or the interim
+       Ctrl+Shift+F) unless Ctrl+Shift+F4 is already taken by another binding. */
+    {
+        bool new_used = false;
+        for (int j = 0; j < cfg->keybind_count; j++) {
+            if (str_ieq(cfg->keybinds[j].combo, "Ctrl+Shift+F4")) {
+                new_used = true;
+                break;
+            }
+        }
+        if (!new_used) {
+            for (int j = 0; j < cfg->keybind_count; j++) {
+                KeyBinding *kb = &cfg->keybinds[j];
+                if (kb->type == PLEX_KB_TYPE_MENU && kb->action == IDM_TAB_CLOSE &&
+                    (str_ieq(kb->combo, "Ctrl+W") || str_ieq(kb->combo, "Ctrl+Shift+F"))) {
+                    str_copy(kb->combo, sizeof kb->combo, "Ctrl+Shift+F4");
+                    break;
+                }
+            }
+        }
+    }
+
     config_load_sessions_from_dir(cfg, NULL);
     return true;
 }

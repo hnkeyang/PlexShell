@@ -406,7 +406,7 @@ static HMENU build_menu(void) {
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)tools, L"工具(&T)");
 
     AppendMenuW(tabs, MF_STRING, IDM_TAB_NEW, L"新建标签页(&N)\tCtrl+T");
-    AppendMenuW(tabs, MF_STRING, IDM_TAB_CLOSE, L"关闭标签页(&C)\tCtrl+W");
+    AppendMenuW(tabs, MF_STRING, IDM_TAB_CLOSE, L"关闭标签页(&C)\tCtrl+Shift+F4");
     AppendMenuW(tabs, MF_STRING, IDM_TAB_DUPLICATE, L"复制当前终端(&D)");
     AppendMenuW(tabs, MF_STRING, IDM_TAB_DUPLICATE_CHANNEL, L"复制 SSH Channel(&H)");
     AppendMenuW(tabs, MF_SEPARATOR, 0, NULL);
