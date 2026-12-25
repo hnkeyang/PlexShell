@@ -2112,6 +2112,13 @@ static void pane_scroll_metrics(Pane *p, int client_h, int *thumb_h_out, float *
     if (ty_out) *ty_out = (int)(travel * (1.0f - pos) + 0.5f);
 }
 
+static uint64_t pane_dblclick_ms(void) {
+    UINT t = GetDoubleClickTime();
+    if (t < 100) t = 100;
+    if (t > 1200) t = 1200;
+    return (uint64_t)t;
+}
+
 static void pane_on_lbutton_down(Pane *p, WPARAM wp, LPARAM lp) {
     int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
     if (!pane_display_term(p)) {
@@ -2149,13 +2156,31 @@ static void pane_on_lbutton_down(Pane *p, WPARAM wp, LPARAM lp) {
     }
     if (!p->frame.cells || p->frame.rows <= 0) return;
     int abs = p->frame.view_top + row;
+    uint64_t now = now_ms();
+    /* Windows only sends WM_LBUTTONDBLCLK on even clicks; the third press of a
+       rapid click series arrives here as WM_LBUTTONDOWN. Extend the count and
+       select the whole line. */
+    if (p->click_count >= 2 && abs == p->last_click_line && now - p->last_click_ms < pane_dblclick_ms()) {
+        p->click_count = 0;
+        p->last_click_ms = now;
+        p->last_click_line = abs;
+        p->last_click_col = col;
+        p->dragging = false;
+        p->drag_moved = false;
+        p->sel_anchor_set = false;
+        select_line_at(p, abs);
+        pane_invalidate(p);
+        if (g_app.cfg && g_app.cfg->copy_on_select) pane_copy(p);
+        App_RefreshChrome();
+        return;
+    }
     p->sel_anchor_set = true;
     p->anchor_line = abs;
     p->anchor_col = col;
     p->dragging = true;
     p->drag_moved = false;
     p->sel_active = false;
-    p->last_click_ms = now_ms();
+    p->last_click_ms = now;
     p->last_click_line = abs;
     p->last_click_col = col;
     p->click_count = 1;
@@ -2181,7 +2206,7 @@ static void pane_on_lbutton_dblclk(Pane *p, WPARAM wp, LPARAM lp) {
         return;
     }
     uint64_t now = now_ms();
-    if (abs == p->last_click_line && col == p->last_click_col && now - p->last_click_ms < 600) {
+    if (abs == p->last_click_line && col == p->last_click_col && now - p->last_click_ms < pane_dblclick_ms()) {
         p->click_count++;
     } else {
         p->click_count = 1;
