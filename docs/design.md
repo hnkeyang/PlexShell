@@ -590,7 +590,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 - 未读输出提示：`Tab.unread_output` 记录非当前标签是否收到过远端输出。`pane_handle_event` 处理 `SEV_TERM` 时若所属标签不是 `App_ActiveTab()` 或所属分组不是 `App_ActiveGroup()` 则置位并刷新标签栏；标签栏对非活动且 `unread_output` 为真的标签绘制略大的蓝底白色叹号徽标（`draw_tab_notify_badge`，直径 11px 按 DPI 缩放）替代状态圆点。切换到该标签（`App_SetActiveTabInGroup` / `App_SetActiveTab` / `App_OnPaneFocused`）时清除标记，徽标恢复为连接状态圆点。
 - 关闭：标签栏 `X` 或 `Ctrl+W`/菜单/右键；若含活动连接弹确认框。关闭分组最后一个标签时移除该分组（若仍有其他分组）；唯一的空分组保留标签栏以便继续新建标签。
 - 拖动：标签栏支持拖动标签（`WM_LBUTTONDOWN` 记录起点并 `SetCapture`，超过阈值进入拖动）：同一分组标签栏内按中点调整顺序；拖到其他分组标签栏或终端区域移入该分组（源分组变空时移除）；拖到工作区左/右/上/下边缘约 48px 内则新建分组并通过分裂根节点放到对应一侧。拖动期间在目标标签栏绘制插入竖线，在边缘拖动时于光标所在分组标签栏绘制主题色边缘提示，并通过 `PlexDragPreview` 半透明蓝色预览块（穿透鼠标的置顶分层窗口）显示新分组将占据的工作区一半区域（按左/右/上/下边缘取左半/右半/上半/下半，间隔 6px 按 DPI 缩放）；离开边缘或松开后预览块隐藏；`WM_CAPTURECHANGED` 取消拖动。
-- 右键与双击：标签栏 `WM_RBUTTONUP` 命中的标签先设为活动标签，再弹出包含“复制”和“复制 SSH Channel”的菜单（SSH 未连接或非 SSH 时后者置灰）；双击标签页（`WM_LBUTTONDBLCLK`，不包含关闭按钮区域）复制当前终端，SSH 已连接时优先通过共享连接打开新通道，否则复用当前窗格的 `profile` 建立新的连接（详见 6.8）。
+- 右键与双击：标签栏 `WM_RBUTTONUP` 命中的标签先设为活动标签，再弹出包含“复制”和“复制 SSH Channel”的菜单（SSH 未连接或非 SSH 时后者置灰）；双击标签页（`WM_LBUTTONDBLCLK`，不包含关闭按钮区域）复制当前终端，SSH 已连接时优先通过共享连接打开新通道，否则复用当前窗格的 `profile` 建立新的连接（详见 6.8）；复制出的新标签插入在原标签右侧（`tab_create_in_group_at`，索引为原标签索引 + 1），不追加到标签栏末尾。
 - 新建空标签为“新会话”，终端区直接进入本地 Shell（见 9.9）；新建标签始终加入当前活动分组。
 
 ### 9.9 本地 Shell

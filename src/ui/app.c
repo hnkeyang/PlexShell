@@ -804,7 +804,7 @@ void App_SetActiveTab(int index) {
     App_SetActiveTabInGroup(App_ActiveGroup(), index);
 }
 
-static Tab *tab_create_in_group(Group *g) {
+static Tab *tab_create_in_group_at(Group *g, int insert_index) {
     if (!g || g->tab_count >= PLEX_MAX_TABS) return NULL;
     Tab *tab = xcalloc(1, sizeof *tab);
     if (!tab) return NULL;
@@ -825,19 +825,31 @@ static Tab *tab_create_in_group(Group *g) {
     tab->active = p;
     wcsncpy(tab->title, L"新会话", 255);
     tab->title[255] = 0;
-    int idx = g->tab_count;
-    g->tabs[g->tab_count++] = tab;
+    int idx = insert_index;
+    if (idx < 0 || idx > g->tab_count) idx = g->tab_count;
+    for (int i = g->tab_count; i > idx; i--) g->tabs[i] = g->tabs[i - 1];
+    g->tabs[idx] = tab;
+    g->tab_count++;
     g->active_tab = idx;
+    return tab;
+}
+
+static Tab *tab_create_in_group(Group *g) {
+    return g ? tab_create_in_group_at(g, g->tab_count) : NULL;
+}
+
+static Tab *new_empty_tab_in_group_at(Group *g, int insert_index) {
+    if (!g) return NULL;
+    Tab *tab = tab_create_in_group_at(g, insert_index);
+    if (!tab) return NULL;
+    int ti = tab_index_in_group(g, tab);
+    App_SetActiveTabInGroup(g, ti);
     return tab;
 }
 
 Tab *App_NewEmptyTabInGroup(Group *g) {
     if (!g) return NULL;
-    Tab *tab = tab_create_in_group(g);
-    if (!tab) return NULL;
-    int ti = tab_index_in_group(g, tab);
-    App_SetActiveTabInGroup(g, ti);
-    return tab;
+    return new_empty_tab_in_group_at(g, g->tab_count);
 }
 
 Tab *App_NewEmptyTab(void) {
@@ -890,20 +902,23 @@ void App_ConnectPane(Pane *p, const Profile *profile) {
     if (p->hwnd) SetFocus(p->hwnd);
 }
 
-/* Duplicate the active terminal in a new tab. share_channel reuses the
-   current SSH connection for a new channel; otherwise a fresh connection is
-   made. Falls back to a fresh connection when sharing is unavailable. */
+/* Duplicate the active terminal in a new tab placed immediately to the right
+   of the source tab. share_channel reuses the current SSH connection for a new
+   channel; otherwise a fresh connection is made. Falls back to a fresh
+   connection when sharing is unavailable. */
 void App_DuplicateActiveTab(bool share_channel) {
     Tab *tab = App_ActiveTab();
+    Group *g = tab ? tab->group : NULL;
     Pane *src = tab ? tab->active : NULL;
-    if (!src || !src->has_profile) {
+    if (!g || !src || !src->has_profile) {
         MessageBeep(MB_ICONWARNING);
         return;
     }
+    int insert = tab_index_in_group(g, tab) + 1;
     Profile prof = src->profile;
     Session *source_session = src->session;
     if (share_channel && source_session && session_can_share(source_session)) {
-        Tab *nt = App_NewEmptyTab();
+        Tab *nt = new_empty_tab_in_group_at(g, insert);
         if (!nt) return;
         if (nt->active && pane_connect_shared(nt->active, &prof, source_session)) {
             App_SetPaneTitle(nt->active, "");
@@ -916,7 +931,9 @@ void App_DuplicateActiveTab(bool share_channel) {
         if (nt->active) App_ConnectPane(nt->active, &prof);
         return;
     }
-    App_NewTabWithProfile(&prof, true);
+    Tab *nt = new_empty_tab_in_group_at(g, insert);
+    if (!nt) return;
+    if (nt->active) App_ConnectPane(nt->active, &prof);
 }
 
 static bool pane_is_local_shell(Pane *p) {
