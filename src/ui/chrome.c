@@ -765,7 +765,9 @@ static void tabbar_calc(Group *g, HWND hwnd) {
     int ch = crc.bottom - crc.top;
     HDC dc = GetDC(hwnd);
     HFONT old;
-    select_ui_font(dc, false, &old);
+    /* Measure with the bold font used by the active tab; measuring with the
+       regular font makes the title ellipsize as soon as the tab is selected. */
+    select_ui_font(dc, true, &old);
     int widths[PLEX_MAX_TABS];
     int total = 0;
     int dot_extra = MulDiv(14, g_app.dpi, 96);
@@ -776,7 +778,7 @@ static void tabbar_calc(Group *g, HWND hwnd) {
         GetTextExtentPoint32W(dc, disp, (int)wcslen(disp), &sz);
         int w = sz.cx + 27 + dot_extra;
         if (w < MulDiv(54, g_app.dpi, 96) + dot_extra) w = MulDiv(54, g_app.dpi, 96) + dot_extra;
-        if (w > 210 + dot_extra) w = 210 + dot_extra;
+        if (w > MulDiv(280, g_app.dpi, 96) + dot_extra) w = MulDiv(280, g_app.dpi, 96) + dot_extra;
         widths[i] = w;
         total += w;
     }
