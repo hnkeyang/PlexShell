@@ -128,8 +128,8 @@ typedef struct {
 } ToolbarItem;
 
 static const ToolbarItem g_tb_items[] = {
-    {IDM_FILE_NEW_SESSION, L"新建", L"新建会话 (Alt+N)", false},
-    {IDM_VIEW_PANEL, L"会话", L"会话 (Alt+O)", true},
+    {IDM_FILE_NEW_SESSION, NULL, L"新建会话 (Alt+N)", false},
+    {IDM_VIEW_PANEL, NULL, L"会话 (Alt+O)", true},
     {IDM_VIEW_SPLIT_H, L"左右分屏", L"左右分屏 (Alt+H)", true},
     {IDM_VIEW_SPLIT_V, L"上下分屏", L"上下分屏 (Alt+V)", false},
     {IDM_EDIT_COPY, L"复制", L"复制选区 (Ctrl+Insert / Ctrl+Shift+C)", true},
@@ -150,12 +150,12 @@ static HWND g_tb_tip = NULL;
 static int g_tb_tip_count = 0;
 
 int chrome_toolbar_height(void) {
-    return g_app.show_toolbar ? MulDiv(20, g_app.dpi, 96) : 0;
+    return g_app.show_toolbar ? MulDiv(23, g_app.dpi, 96) : 0;
 }
 
 static int toolbar_icon_size(void) {
-    int s = MulDiv(16, g_app.dpi, 96);
-    return s < 12 ? 12 : s;
+    int s = MulDiv(17, g_app.dpi, 96);
+    return s < 14 ? 14 : s;
 }
 
 static bool toolbar_enabled(int id) {
@@ -179,13 +179,19 @@ static void toolbar_calc(HWND hwnd) {
     select_ui_font(dc, false, &old);
     int x = 3;
     int isz = toolbar_icon_size();
-    int arrow_w = MulDiv(12, g_app.dpi, 96);
+    int pad = MulDiv(4, g_app.dpi, 96);
+    int arrow_w = MulDiv(13, g_app.dpi, 96);
     SetRectEmpty(&g_tb_arrow_rc);
     for (int i = 0; i < TB_COUNT; i++) {
         if (g_tb_items[i].sep_before) x += 6;
-        SIZE sz;
-        GetTextExtentPoint32W(dc, g_tb_items[i].label, (int)wcslen(g_tb_items[i].label), &sz);
-        int w = 4 + isz + 3 + sz.cx + 5;
+        int w;
+        if (g_tb_items[i].label && g_tb_items[i].label[0]) {
+            SIZE sz;
+            GetTextExtentPoint32W(dc, g_tb_items[i].label, (int)wcslen(g_tb_items[i].label), &sz);
+            w = 4 + isz + 3 + sz.cx + 5;
+        } else {
+            w = isz + pad * 2;
+        }
         g_tb_rc[i].left = x;
         g_tb_rc[i].top = 1;
         g_tb_rc[i].right = x + w;
@@ -244,7 +250,7 @@ static void tb_fill(HDC dc, int x, int y, int w, int h, COLORREF c) {
     fill_col(dc, x, y, w, h, c);
 }
 
-/* Pixel-aligned 16px toolbar icons: crisp at 100% scaling, like classic Xshell bitmaps. */
+/* Pixel-aligned toolbar icons drawn on a 16-unit grid, rasterized at the target pixel size. */
 static void draw_tool_icon16(HDC dc, int id, int x, int y, bool disabled, bool active) {
     COLORREF blue = disabled ? RGB(170, 170, 170) : RGB(58, 110, 165);
     COLORREF lblue = disabled ? RGB(205, 205, 205) : RGB(176, 205, 235);
@@ -591,6 +597,10 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             fill_col(dc, 0, h - 1, w, 1, CLR_BORDER);
             int isz = toolbar_icon_size();
             int sy = MulDiv(4, g_app.dpi, 96);
+            int panel_idx = -1;
+            for (int i = 0; i < TB_COUNT; i++) {
+                if (g_tb_items[i].id == IDM_VIEW_PANEL) panel_idx = i;
+            }
             for (int i = 0; i < TB_COUNT; i++) {
                 if (g_tb_items[i].sep_before) {
                     int sx = g_tb_rc[i].left - 4;
@@ -600,40 +610,43 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 RECT r = g_tb_rc[i];
                 bool en = toolbar_enabled(g_tb_items[i].id);
                 bool checked = false;
-                if (g_tb_items[i].id == IDM_VIEW_PANEL) checked = g_app.show_panel;
+                bool is_panel = g_tb_items[i].id == IDM_VIEW_PANEL;
+                if (is_panel) checked = g_app.show_panel;
                 Pane *ap = App_ActivePane();
                 bool log_active = g_tb_items[i].id == IDM_TOOLS_LOG && ap && ap->logging && session_log_active(ap->session);
                 if (log_active) checked = true;
                 COLORREF icon_bg = CLR_TOOLBAR_BG;
-                if (g_tb_hover == i && en) {
-                    icon_bg = en ? CLR_HOVER_BG : CLR_TOOLBAR_BG;
-                    fill_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, icon_bg);
-                    frame_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                bool hover = g_tb_hover == i && en;
+                bool active_hover = is_panel ? (hover || g_tb_arrow_hover) : hover;
+                RECT br = r;
+                if (is_panel && !IsRectEmpty(&g_tb_arrow_rc)) br.right = g_tb_arrow_rc.right;
+                if (active_hover) {
+                    icon_bg = CLR_HOVER_BG;
+                    fill_col(dc, br.left, br.top, br.right - br.left, br.bottom - br.top, icon_bg);
+                    frame_col(dc, br.left, br.top, br.right - br.left, br.bottom - br.top,
                               log_active ? RGB(90, 170, 110) : CLR_HOVER_BORDER, 1);
                 } else if (checked) {
                     icon_bg = log_active ? RGB(223, 242, 228) : RGB(226, 236, 248);
-                    fill_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, icon_bg);
-                    frame_col(dc, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                    fill_col(dc, br.left, br.top, br.right - br.left, br.bottom - br.top, icon_bg);
+                    frame_col(dc, br.left, br.top, br.right - br.left, br.bottom - br.top,
                               log_active ? RGB(110, 185, 130) : RGB(180, 200, 225), 1);
                 }
-                draw_tool_icon_scaled(dc, g_tb_items[i].id, r.left + 4, r.top + (r.bottom - r.top - isz) / 2, isz,
-                                      !en, log_active, icon_bg);
-                RECT tr = {r.left + 4 + isz + 3, r.top, r.right - 4, r.bottom};
-                draw_text_rect(dc, g_tb_items[i].label, tr,
-                               !en ? CLR_TEXT_DIS : (log_active ? RGB(25, 110, 55) : CLR_TEXT),
-                               DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS, false);
+                bool has_label = g_tb_items[i].label && g_tb_items[i].label[0];
+                int ix = has_label ? r.left + 4 : r.left + (r.right - r.left - isz) / 2;
+                draw_tool_icon_scaled(dc, g_tb_items[i].id, ix,
+                                      r.top + (r.bottom - r.top - isz) / 2, isz, !en, log_active, icon_bg);
+                if (has_label) {
+                    RECT tr = {r.left + 4 + isz + 3, r.top, r.right - 4, r.bottom};
+                    draw_text_rect(dc, g_tb_items[i].label, tr,
+                                   !en ? CLR_TEXT_DIS : (log_active ? RGB(25, 110, 55) : CLR_TEXT),
+                                   DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS, false);
+                }
             }
             if (!IsRectEmpty(&g_tb_arrow_rc)) {
                 RECT ar = g_tb_arrow_rc;
-                int aw = ar.right - ar.left;
-                int ah = ar.bottom - ar.top;
-                if (g_tb_arrow_hover) {
-                    fill_col(dc, ar.left, ar.top, aw, ah, CLR_HOVER_BG);
-                    frame_col(dc, ar.left, ar.top, aw, ah, CLR_HOVER_BORDER, 1);
-                } else if (g_app.show_panel) {
-                    fill_col(dc, ar.left, ar.top, aw, ah, RGB(226, 236, 248));
-                    frame_col(dc, ar.left, ar.top, aw, ah, RGB(180, 200, 225), 1);
-                }
+                bool panel_hi = g_tb_arrow_hover || (panel_idx >= 0 && g_tb_hover == panel_idx);
+                COLORREF sep = panel_hi ? RGB(170, 170, 170) : RGB(205, 205, 205);
+                line_col(dc, ar.left, ar.top + 2, ar.left, ar.bottom - 2, sep, 1);
                 int cx = (ar.left + ar.right) / 2;
                 int cy = (ar.top + ar.bottom) / 2;
                 int hw = MulDiv(4, g_app.dpi, 96);
