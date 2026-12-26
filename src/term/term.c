@@ -466,10 +466,6 @@ void term_encode_paste_marker(Term *t, bool start, StrBuf *out) {
 
 void term_encode_paste_text(Term *t, const wchar_t *text, StrBuf *out) {
     if (!t || !text || !out) return;
-    StrBuf body, start, end;
-    sb_init(&body);
-    sb_init(&start);
-    sb_init(&end);
     for (size_t i = 0; text[i]; i++) {
         wchar_t ch = text[i];
         uint32_t cp = ch;
@@ -482,20 +478,8 @@ void term_encode_paste_text(Term *t, const wchar_t *text, StrBuf *out) {
         } else if (ch == L'\n') {
             cp = L'\r';
         }
-        term_encode_unichar(t, cp, VTERM_MOD_NONE, &body);
+        term_encode_unichar(t, cp, VTERM_MOD_NONE, out);
     }
-    term_encode_paste_marker(t, true, &start);
-    term_encode_paste_marker(t, false, &end);
-    size_t tail = body.len;
-    while (tail > 0 && body.data[tail - 1] == '\r') tail--;
-    const char *body_ptr = body.data ? body.data : "";
-    sb_append(out, start.data, start.len);
-    sb_append(out, body_ptr, tail);
-    sb_append(out, end.data, end.len);
-    sb_append(out, body_ptr + tail, body.len - tail);
-    sb_free(&body);
-    sb_free(&start);
-    sb_free(&end);
 }
 
 void term_encode_key(Term *t, int vterm_key, int mods, StrBuf *out) {
