@@ -545,7 +545,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 - 普通模式（远端未开启鼠标上报，或按住 `Shift` 强制本地选择）：
   - 左键按下：清除选区并设置锚点，`SetCapture`；拖动更新选区（越界时上下边缘自动滚动，每次 1 行）；
   - 左键抬起：先处理选区与释放（若未移动视为单击并清除选区；若移动且有选区且 `copy_on_select` 开启则自动复制），最后才 `ReleaseCapture`（因为 `ReleaseCapture` 会同步发送 `WM_CAPTURECHANGED` 并清空 `dragging`）；
-  - 双击：按 `word_delimiters` 选词（`term_select_word_ex`；`word_char` 将 ASCII 分隔符/空白/行尾视为分隔，CJK 等非 ASCII 字符视为词内字符；默认分隔符为 `\:;~`!@#$%^&*()-=+|[]{}'",.<>/?`（下划线等不在表中的字符视为词内字符））；双击/拖动选中后若 `copy_on_select` 开启则自动复制；系统双击间隔内（`GetDoubleClickTime()`，默认 500ms）三击：选中整行（Windows 只在偶数次按下时发送 `WM_LBUTTONDBLCLK`，第三次按下为 `WM_LBUTTONDOWN`，由 `pane_on_lbutton_down` 在 `click_count >= 2`、同一行且与上次按下间隔小于 `GetDoubleClickTime()` 时调用 `select_line_at` 并清零计数）；
+  - 双击：按 `word_delimiters` 选词（`term_select_word_ex`；`word_char` 将 ASCII 分隔符/空白/行尾视为分隔，CJK 等非 ASCII 字符视为词内字符；默认分隔符为 `\:;~`!@#$%^&*()-=+|[]{}'",.<>/?`（下划线等不在表中的字符视为词内字符））；双击/拖动选中后若 `copy_on_select` 开启则自动复制；系统双击间隔内（`GetDoubleClickTime()`，默认 500ms）三击：按逻辑行选中整行（`term_logical_line_bounds` 沿软换行续行向上/向下扩展到完整逻辑行，长行折行显示的多个终端行整体选中；Windows 只在偶数次按下时发送 `WM_LBUTTONDBLCLK`，第三次按下为 `WM_LBUTTONDOWN`，由 `pane_on_lbutton_down` 在 `click_count >= 2`、同一行且与上次按下间隔小于 `GetDoubleClickTime()` 时调用 `select_line_at` 并清零计数）；
   - 右键抬起：按 `mouse_right` 执行（0=不执行任何操作，1=打开上下文菜单（复制/粘贴/全选/新建标签页/左右分屏/上下分屏/关闭窗格/日志记录/断开连接/重新连接/关闭标签页），2=粘贴剪贴板内容，默认 1）；若远端开启鼠标上报则转发右键；
   - 滚轮：普通模式滚动 3 行/格；鼠标上报模式下转发按钮 4/5；备用屏且未开启鼠标上报时按 3 行/格发送上下方向键（类似 xterm alternateScroll，让 less/vim 等全屏程序可用滚轮翻动）；滚轮事件即使焦点不在窗格上（如焦点在主窗口、会话管理器或快速命令栏），`main.c` 的 `route_wheel_to_pane` 也会按光标位置转发给对应 `PlexPane`；
   - 点击右侧滚动条区域：按住滑块拖动可按位置定位回滚偏移；点击轨道上半页向上翻页、下半页向下翻页；

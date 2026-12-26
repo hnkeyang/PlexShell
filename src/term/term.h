@@ -60,6 +60,8 @@ bool term_take_bell(Term *t);
 
 /* Copy a range in unified absolute coordinates. Returns UTF-8 with CRLF between lines. */
 void term_copy_range(Term *t, int abs_start, int start_col, int abs_end, int end_col, StrBuf *out);
+/* Inclusive physical-line range of the logical line containing abs_line (follows soft wraps). */
+void term_logical_line_bounds(Term *t, int abs_line, int *first, int *last);
 bool term_select_word(Term *t, int abs_line, int col, int *sline, int *scol, int *eline, int *ecol);
 unsigned long long term_scroll_seq(Term *t);
 bool term_select_word_ex(Term *t, int abs_line, int col, const char *delims, int *sline, int *scol, int *eline,

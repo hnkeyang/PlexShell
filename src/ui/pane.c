@@ -1452,9 +1452,13 @@ static void selection_update(Pane *p, int anchor_line, int anchor_col, int cur_l
 
 static void select_line_at(Pane *p, int abs_line) {
     if (!p->frame.cells || p->frame.cols <= 0) return;
-    p->sel_line0 = abs_line;
+    int first = abs_line;
+    int last = abs_line;
+    Term *t = pane_display_term(p);
+    if (t) term_logical_line_bounds(t, abs_line, &first, &last);
+    p->sel_line0 = first;
     p->sel_col0 = 0;
-    p->sel_line1 = abs_line;
+    p->sel_line1 = last;
     p->sel_col1 = p->frame.cols - 1;
     p->sel_active = true;
 }

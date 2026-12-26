@@ -319,6 +319,20 @@ static void test_term(void) {
     term_frame_free(&f3);
     term_destroy(t3);
 
+    /* triple-click logical line: soft-wrapped physical lines expand to one line */
+    Term *t4 = term_create(4, 10, 100);
+    FEED(t4, "ABCDEFGHIJKLMNOPQRSTUVWXYZ\r\nshort\r\n");
+    int lb0 = -1, lb1 = -1;
+    term_logical_line_bounds(t4, 0, &lb0, &lb1);
+    CHECK(lb0 == 0 && lb1 == 2);
+    term_logical_line_bounds(t4, 1, &lb0, &lb1);
+    CHECK(lb0 == 0 && lb1 == 2);
+    term_logical_line_bounds(t4, 2, &lb0, &lb1);
+    CHECK(lb0 == 0 && lb1 == 2);
+    term_logical_line_bounds(t4, 3, &lb0, &lb1);
+    CHECK(lb0 == 3 && lb1 == 3);
+    term_destroy(t4);
+
     /* alt screen keeps scrollback */
     FEED(t, "\x1b[?1049h");
     term_snapshot(t, 0, &f);

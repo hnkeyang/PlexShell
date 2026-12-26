@@ -606,6 +606,28 @@ static void rstrip_spaces(StrBuf *sb) {
     while (sb->len > 0 && sb->data[sb->len - 1] == ' ') sb->data[--sb->len] = 0;
 }
 
+void term_logical_line_bounds(Term *t, int abs_line, int *first, int *last) {
+    if (!t) return;
+    EnterCriticalSection(&t->cs);
+    int sb_disp = t->alt_screen ? 0 : t->sb_count;
+    int total = sb_disp + t->rows;
+    if (total <= 0) {
+        LeaveCriticalSection(&t->cs);
+        if (first) *first = 0;
+        if (last) *last = 0;
+        return;
+    }
+    if (abs_line < 0) abs_line = 0;
+    if (abs_line >= total) abs_line = total - 1;
+    int lo = abs_line;
+    while (lo > 0 && line_is_continuation_locked(t, sb_disp, lo)) lo--;
+    int hi = abs_line;
+    while (hi + 1 < total && line_is_continuation_locked(t, sb_disp, hi + 1)) hi++;
+    LeaveCriticalSection(&t->cs);
+    if (first) *first = lo;
+    if (last) *last = hi;
+}
+
 void term_copy_range(Term *t, int abs_start, int start_col, int abs_end, int end_col, StrBuf *out) {
     if (!t || !out) return;
     EnterCriticalSection(&t->cs);
