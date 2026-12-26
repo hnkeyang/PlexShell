@@ -1006,22 +1006,7 @@ void pane_paste(Pane *p) {
     }
     StrBuf out;
     sb_init(&out);
-    term_encode_paste_marker(t, true, &out);
-    for (size_t i = 0; w[i]; i++) {
-        wchar_t ch = w[i];
-        uint32_t cp = ch;
-        if (ch >= 0xD800 && ch <= 0xDBFF && w[i + 1] >= 0xDC00 && w[i + 1] <= 0xDFFF) {
-            cp = 0x10000 + (((uint32_t)ch - 0xD800) << 10) + ((uint32_t)w[i + 1] - 0xDC00);
-            i++;
-        } else if (ch == L'\r') {
-            if (w[i + 1] == L'\n') i++;
-            cp = L'\r';
-        } else if (ch == L'\n') {
-            cp = L'\r';
-        }
-        term_encode_unichar(t, cp, VTERM_MOD_NONE, &out);
-    }
-    term_encode_paste_marker(t, false, &out);
+    term_encode_paste_text(t, w, &out);
     pane_send_strbuf(p, &out);
     sb_free(&out);
     free(w);

@@ -170,7 +170,7 @@ cmake --build build
 | --- | --- |
 | `Ctrl+Insert` / `Ctrl+Shift+C` | 复制选区 |
 | `Ctrl+C` | 向远端发送 `^C`（本地 Shell 中取消当前行；可在按键对应中另行绑定为复制） |
-| `Shift+Insert` / `Ctrl+V` / `Ctrl+Shift+V` | 粘贴（多行时二次确认，支持 bracketed paste） |
+| `Shift+Insert` / `Ctrl+V` / `Ctrl+Shift+V` | 粘贴（支持 bracketed paste；末尾换行仍会触发远端执行，与 Xshell 一致） |
 | `Ctrl+A` | 向远端发送 `^A`（本地 Shell 中移到行首） |
 | `Ctrl+Shift+A` | 全选当前屏幕 |
 | `Ctrl+F` | 打开查找窗口（非模态，可继续操作终端；已打开时聚焦输入框） |

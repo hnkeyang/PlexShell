@@ -338,6 +338,12 @@ static void test_term(void) {
     sb_clear(&sb);
     term_encode_paste_marker(t, false, &sb);
     CHECK_STR_EQ(sb.data, "\x1b[201~");
+    sb_clear(&sb);
+    term_encode_paste_text(t, L"echo 1\necho 2\n", &sb);
+    CHECK_STR_EQ(sb.data, "\x1b[200~echo 1\recho 2\x1b[201~\r");
+    sb_clear(&sb);
+    term_encode_paste_text(t, L"echo 1\r\necho 2", &sb);
+    CHECK_STR_EQ(sb.data, "\x1b[200~echo 1\recho 2\x1b[201~");
     FEED(t, "\x1b[?1000h\x1b[?1006h");
     CHECK(term_mouse_mode(t) != 0);
     sb_clear(&sb);

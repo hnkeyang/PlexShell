@@ -401,7 +401,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 - `term_encode_key(t, VTERM_KEY_*, VTERM_MOD_*)`：方向键/功能键/Enter/Tab/Backspace/Esc 等交 libvterm 编码（遵循 DECCKM 应用光标、modifier 参数等）。
 - `term_encode_unichar(t, cp, mods)`：可打印字符、Ctrl 控制字符与 Alt 前缀编码。
-- 粘贴：`term_encode_paste_marker(start/end)` 在远端开启 bracketed paste 时输出 `ESC[200~` / `ESC[201~`；内容字符逐个 `encode_unichar`，换行统一归一为 `\r`。
+- 粘贴：`term_encode_paste_text(t, text, out)` 把宽字符文本编码为终端输入；内容字符逐个 `encode_unichar`，换行统一归一为 `\r`；远端开启 bracketed paste 时用 `ESC[200~` / `ESC[201~` 包裹，但末尾连续的 `\r` 放到 `ESC[201~` 之后发送，使末尾换行仍触发远端执行（与 Xshell 行为一致）。
 - 鼠标：`term_mouse_move` / `term_mouse_button` 交给 libvterm，由远端启用的模式决定是否输出（支持 SGR 1006 等）。
 
 ### 7.5 选词与复制范围
@@ -516,7 +516,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | --- | --- |
 | `Ctrl+Insert` / `Ctrl+Shift+C` | 复制选区到剪贴板（UTF-16 文本） |
 | `Ctrl+C` | 始终发送 `^C`（0x03）给远端；本地 Shell 中取消当前行（除非在按键对应中显式绑定为复制） |
-| `Shift+Insert` / `Ctrl+V` / `Ctrl+Shift+V` | 粘贴剪贴板文本（多行时按设置确认；bracketed paste；LF/CRLF → CR） |
+| `Shift+Insert` / `Ctrl+V` / `Ctrl+Shift+V` | 粘贴剪贴板文本（bracketed paste；LF/CRLF → CR；末尾换行在 `ESC[201~` 之后发送以触发执行） |
 | `Ctrl+A` | 发送 `^A`（0x01）给远端；本地 Shell 中把光标移到行首 |
 | `Ctrl+Shift+A` | 全选当前屏幕 |
 | `Ctrl+F` | 打开查找窗口（`IDM_EDIT_FIND`，非模态；窗口已打开时聚焦输入框） |
@@ -556,7 +556,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 ### 9.5 复制 / 粘贴细节
 
 - 复制：`term_copy_range` 生成 UTF-8（CRLF 换行）→ `utf8_to_wide` → 写 `CF_UNICODETEXT`。
-- 粘贴：读取 `CF_UNICODETEXT`（无则 `CF_TEXT`），不再弹出多行粘贴确认框；发送前统一换行为 `\r`，代理对字符按 Unicode 码点编码；若开启了 bracketed paste，则用 200~/201~ 包裹。
+- 粘贴：读取 `CF_UNICODETEXT`（无则 `CF_TEXT`），不再弹出多行粘贴确认框；发送前统一换行为 `\r`，代理对字符按 Unicode 码点编码；若开启了 bracketed paste，则用 200~/201~ 包裹，同时把文本末尾连续的 `\r` 移到 `ESC[201~` 之后，避免末尾换行被远端当作粘贴内容而不执行（与 Xshell 一致）。
 
 ### 9.6 IME（中文输入法）
 

@@ -50,6 +50,7 @@ void term_snapshot(Term *t, int scroll_offset, PlexFrame *f);
 /* Appends terminal-generated replies (DA, focus, etc.) to out. */
 void term_drain_output(Term *t, StrBuf *out);
 void term_encode_paste_marker(Term *t, bool start, StrBuf *out);
+void term_encode_paste_text(Term *t, const wchar_t *text, StrBuf *out);
 void term_encode_key(Term *t, int vterm_key, int mods, StrBuf *out);
 void term_encode_unichar(Term *t, uint32_t cp, int mods, StrBuf *out);
 
