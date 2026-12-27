@@ -2697,6 +2697,31 @@ static bool sessions_folder_known(const char *folder) {
     return false;
 }
 
+static const int g_sess_col_widths[6] = {180, 160, 58, 56, 105, 175};
+
+/* Let the last column absorb the remainder so columns exactly fill the
+   list client area: no empty trailing header cell and no horizontal scrollbar. */
+static void sessions_fit_columns(HWND lv) {
+    if (!lv || !IsWindow(lv)) return;
+    RECT rc;
+    GetClientRect(lv, &rc);
+    int avail = rc.right - rc.left;
+    if (avail <= 0) return;
+    int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
+    int widths[6];
+    int used = 0;
+    for (int i = 0; i < 5; i++) {
+        widths[i] = MulDiv(g_sess_col_widths[i], dpi, 96);
+        used += widths[i];
+    }
+    int last = avail - used;
+    if (last < 24) last = 24;
+    widths[5] = last;
+    for (int i = 0; i < 6; i++) {
+        SendMessageW(lv, LVM_SETCOLUMNWIDTH, (WPARAM)i, MAKELPARAM(widths[i], 0));
+    }
+}
+
 static void sessions_list_fill(SessionsDlg *d, HWND dlg) {
     HWND lv = GetDlgItem(dlg, IDC_SESS_LIST);
     int keep = sessions_selected_profile(dlg);
@@ -2779,6 +2804,7 @@ static void sessions_list_fill(SessionsDlg *d, HWND dlg) {
         free(wd);
     }
     if (select_row >= 0) sessions_select_row(dlg, select_row);
+    sessions_fit_columns(lv);
     sessions_update_path(d, dlg);
     sessions_update_ok(dlg);
 }
@@ -2941,6 +2967,11 @@ static LRESULT CALLBACK sess_btn_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM
 }
 
 static LRESULT CALLBACK sess_list_subclass(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR id, DWORD_PTR ref) {
+    if (msg == WM_SIZE) {
+        LRESULT r = DefSubclassProc(hwnd, msg, wp, lp);
+        sessions_fit_columns(hwnd);
+        return r;
+    }
     if (msg == WM_KEYDOWN && wp == VK_DELETE) {
         HWND dlg = GetParent(hwnd);
         int pi = sessions_selected_profile(dlg);
@@ -2963,26 +2994,17 @@ static INT_PTR CALLBACK sessions_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) 
             HWND lv = GetDlgItem(dlg, IDC_SESS_LIST);
             SendMessageW(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LPARAM)LVS_EX_FULLROWSELECT);
             int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
-            struct {
-                const wchar_t *text;
-                int width;
-            } cols[6] = {
-                {L"名称", 180},
-                {L"主机", 160},
-                {L"端口", 58},
-                {L"协议", 56},
-                {L"用户名", 105},
-                {L"说明", 175},
-            };
+            const wchar_t *col_text[6] = {L"名称", L"主机", L"端口", L"协议", L"用户名", L"说明"};
             for (int i = 0; i < 6; i++) {
                 LVCOLUMNW col;
                 memset(&col, 0, sizeof col);
                 col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_FMT;
                 col.fmt = LVCFMT_LEFT;
-                col.pszText = (LPWSTR)cols[i].text;
-                col.cx = MulDiv(cols[i].width, dpi, 96);
+                col.pszText = (LPWSTR)col_text[i];
+                col.cx = MulDiv(g_sess_col_widths[i], dpi, 96);
                 SendMessageW(lv, LVM_INSERTCOLUMNW, (WPARAM)i, (LPARAM)&col);
             }
+            sessions_fit_columns(lv);
             d->iml = sess_make_imagelist(dpi);
             if (d->iml) SendMessageW(lv, LVM_SETIMAGELIST, LVSIL_SMALL, (LPARAM)d->iml);
             d->tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
