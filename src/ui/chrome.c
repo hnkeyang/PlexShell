@@ -768,6 +768,108 @@ static COLORREF tab_status_color(Group *g, int idx) {
     return tab_pane_status_color(tab ? tab->active : NULL);
 }
 
+/* Address text shared by link/tab tooltip callbacks (one tooltip is visible
+   at a time, and TTN_GETDISPINFO is handled synchronously on the UI thread). */
+static wchar_t g_tip_text[704];
+
+/* Build an Xshell-style connection URL for tooltips, e.g.
+   ssh://root@192.168.23.6:61555. Default ports are omitted, matching Xshell. */
+static bool profile_conn_url(const Profile *p, wchar_t *out, size_t cap) {
+    if (!out || cap == 0) return false;
+    out[0] = 0;
+    if (!p) return false;
+    const char *scheme = "ssh";
+    int defport = 22;
+    if (p->protocol == PLEX_PROTO_TELNET) {
+        scheme = "telnet";
+        defport = 23;
+    } else if (p->protocol == PLEX_PROTO_SERIAL) {
+        scheme = "serial";
+        defport = 0;
+    }
+    char hostbuf[320];
+    const char *host = p->host;
+    if (p->protocol == PLEX_PROTO_SERIAL) {
+        host = p->serial_port[0] ? p->serial_port : p->host;
+        snprintf(hostbuf, sizeof hostbuf, "%s", host ? host : "");
+    } else {
+        if (!host || !host[0]) return false;
+        if (strchr(host, ':')) snprintf(hostbuf, sizeof hostbuf, "[%s]", host);
+        else snprintf(hostbuf, sizeof hostbuf, "%s", host);
+    }
+    host = hostbuf;
+    if (!host[0]) return false;
+    char url[700];
+    int port = p->port > 0 ? p->port : defport;
+    bool show_port = p->protocol != PLEX_PROTO_SERIAL && port > 0 && port != defport;
+    if (p->username[0]) {
+        if (show_port) snprintf(url, sizeof url, "%s://%s@%s:%d", scheme, p->username, host, port);
+        else snprintf(url, sizeof url, "%s://%s@%s", scheme, p->username, host);
+    } else {
+        if (show_port) snprintf(url, sizeof url, "%s://%s:%d", scheme, host, port);
+        else snprintf(url, sizeof url, "%s://%s", scheme, host);
+    }
+    wchar_t *w = utf8_to_wide(url);
+    if (!w) return false;
+    wcsncpy(out, w, cap - 1);
+    out[cap - 1] = 0;
+    free(w);
+    return out[0] != 0;
+}
+
+static const Profile *tab_profile(Group *g, int idx) {
+    if (!g || idx < 0 || idx >= g->tab_count) return NULL;
+    Tab *tab = g->tabs[idx];
+    if (!tab || !tab->active) return NULL;
+    Pane *p = tab->active;
+    return p->has_profile ? &p->profile : NULL;
+}
+
+static void tabbar_sync_tips(Group *g, HWND hwnd) {
+    if (!g || !g->tab_tip) return;
+    for (int i = 0; i < PLEX_MAX_TABS; i++) {
+        bool want = false;
+        if (i < g->tab_count && !IsRectEmpty(&g->geom.rc[i])) {
+            wchar_t url[704];
+            const Profile *pr = tab_profile(g, i);
+            if (pr && profile_conn_url(pr, url, sizeof url / sizeof url[0])) want = true;
+        }
+        if (want) {
+            if (!g->tab_tip_added[i]) {
+                TOOLINFOW ti;
+                memset(&ti, 0, sizeof ti);
+                ti.cbSize = sizeof ti;
+                ti.uFlags = TTF_SUBCLASS;
+                ti.hwnd = hwnd;
+                ti.uId = (UINT_PTR)(i + 1);
+                ti.rect = g->geom.rc[i];
+                ti.lpszText = LPSTR_TEXTCALLBACKW;
+                if (SendMessageW(g->tab_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti)) {
+                    g->tab_tip_added[i] = true;
+                    g->tab_tip_rc[i] = g->geom.rc[i];
+                }
+            } else if (!EqualRect(&g->tab_tip_rc[i], &g->geom.rc[i])) {
+                TOOLINFOW ti;
+                memset(&ti, 0, sizeof ti);
+                ti.cbSize = sizeof ti;
+                ti.hwnd = hwnd;
+                ti.uId = (UINT_PTR)(i + 1);
+                ti.rect = g->geom.rc[i];
+                SendMessageW(g->tab_tip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
+                g->tab_tip_rc[i] = g->geom.rc[i];
+            }
+        } else if (g->tab_tip_added[i]) {
+            TOOLINFOW ti;
+            memset(&ti, 0, sizeof ti);
+            ti.cbSize = sizeof ti;
+            ti.hwnd = hwnd;
+            ti.uId = (UINT_PTR)(i + 1);
+            SendMessageW(g->tab_tip, TTM_DELTOOLW, 0, (LPARAM)&ti);
+            g->tab_tip_added[i] = false;
+        }
+    }
+}
+
 static void tabbar_calc(Group *g, HWND hwnd) {
     if (!g) return;
     TabBarGeom *ggeom = &g->geom;
@@ -859,6 +961,7 @@ static void tabbar_calc(Group *g, HWND hwnd) {
         ggeom->right_rc.top = 2;
         ggeom->right_rc.bottom = ch - 1;
     }
+    tabbar_sync_tips(g, hwnd);
 }
 
 static void draw_tab_notify_badge(HDC dc, int cx, int cy, int d, int dpi) {
@@ -1070,11 +1173,39 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     Group *g = (Group *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
     if (msg == WM_CREATE) {
         CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
+        g = (Group *)cs->lpCreateParams;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)g);
+        if (g) {
+            memset(g->tab_tip_added, 0, sizeof g->tab_tip_added);
+            g->tab_tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+                                         WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX, CW_USEDEFAULT, CW_USEDEFAULT,
+                                         CW_USEDEFAULT, CW_USEDEFAULT, hwnd, NULL, g_app.inst, NULL);
+            if (g->tab_tip) SendMessageW(g->tab_tip, TTM_SETDELAYTIME, TTDT_INITIAL, MAKELPARAM(300, 0));
+        }
         return 0;
     }
     if (!g) return DefWindowProcW(hwnd, msg, wp, lp);
     switch (msg) {
+        case WM_DESTROY:
+            if (g->tab_tip) {
+                if (IsWindow(g->tab_tip)) DestroyWindow(g->tab_tip);
+                g->tab_tip = NULL;
+            }
+            memset(g->tab_tip_added, 0, sizeof g->tab_tip_added);
+            return 0;
+        case WM_NOTIFY: {
+            NMHDR *hdr = (NMHDR *)lp;
+            if (hdr && hdr->code == TTN_GETDISPINFOW) {
+                NMTTDISPINFOW *nm = (NMTTDISPINFOW *)lp;
+                int idx = (int)nm->hdr.idFrom - 1;
+                g_tip_text[0] = 0;
+                const Profile *pr = tab_profile(g, idx);
+                if (pr) profile_conn_url(pr, g_tip_text, sizeof g_tip_text / sizeof g_tip_text[0]);
+                nm->lpszText = g_tip_text;
+                return 0;
+            }
+            return 0;
+        }
         case WM_SIZE:
             tabbar_calc(g, hwnd);
             InvalidateRect(hwnd, NULL, FALSE);
@@ -1402,6 +1533,7 @@ static bool g_link_dragging = false;
 static int g_link_drop = -1;
 static int g_link_down_x = 0;
 static HWND g_link_tip = NULL;
+static int g_link_tip_items = 0;
 
 int chrome_linkbar_height(void) {
     return MulDiv(24, g_app.dpi, 96);
@@ -1416,6 +1548,35 @@ static void linkbar_update_tip(HWND hwnd) {
     ti.uId = 1;
     ti.rect = g_linkgeom.add_rc;
     SendMessageW(g_link_tip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
+    int count = g_linkgeom.count;
+    while (g_link_tip_items > count) {
+        memset(&ti, 0, sizeof ti);
+        ti.cbSize = sizeof ti;
+        ti.hwnd = hwnd;
+        ti.uId = (UINT_PTR)(1 + g_link_tip_items);
+        SendMessageW(g_link_tip, TTM_DELTOOLW, 0, (LPARAM)&ti);
+        g_link_tip_items--;
+    }
+    while (g_link_tip_items < count) {
+        int i = g_link_tip_items;
+        memset(&ti, 0, sizeof ti);
+        ti.cbSize = sizeof ti;
+        ti.uFlags = TTF_SUBCLASS;
+        ti.hwnd = hwnd;
+        ti.uId = (UINT_PTR)(i + 2);
+        ti.rect = g_linkgeom.rc[i];
+        ti.lpszText = LPSTR_TEXTCALLBACKW;
+        if (!SendMessageW(g_link_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti)) break;
+        g_link_tip_items++;
+    }
+    for (int i = 0; i < g_link_tip_items; i++) {
+        memset(&ti, 0, sizeof ti);
+        ti.cbSize = sizeof ti;
+        ti.hwnd = hwnd;
+        ti.uId = (UINT_PTR)(i + 2);
+        ti.rect = g_linkgeom.rc[i];
+        SendMessageW(g_link_tip, TTM_NEWTOOLRECTW, 0, (LPARAM)&ti);
+    }
 }
 
 static void linkbar_calc(HWND hwnd) {
@@ -1427,9 +1588,11 @@ static void linkbar_calc(HWND hwnd) {
     int dpi = g_app.dpi;
     int add_w = MulDiv(26, dpi, 96);
     SetRect(&g_linkgeom.add_rc, 0, 0, add_w, ch);
-    linkbar_update_tip(hwnd);
     Config *cfg = g_app.cfg;
-    if (!cfg) return;
+    if (!cfg) {
+        linkbar_update_tip(hwnd);
+        return;
+    }
     int gap = MulDiv(2, dpi, 96);
     int start_x = add_w + MulDiv(4, dpi, 96);
     int more_w = MulDiv(18, dpi, 96);
@@ -1480,6 +1643,7 @@ static void linkbar_calc(HWND hwnd) {
         SetRect(&g_linkgeom.more_rc, cw - more_w, MulDiv(1, dpi, 96), cw - MulDiv(2, dpi, 96),
                 ch - MulDiv(1, dpi, 96));
     }
+    linkbar_update_tip(hwnd);
 }
 
 static int linkbar_hit(int x, int y) {
@@ -1688,7 +1852,34 @@ static LRESULT CALLBACK linkbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 if (IsWindow(g_link_tip)) DestroyWindow(g_link_tip);
                 g_link_tip = NULL;
             }
+            g_link_tip_items = 0;
             return 0;
+        case WM_NOTIFY: {
+            NMHDR *hdr = (NMHDR *)lp;
+            if (hdr && hdr->code == TTN_GETDISPINFOW) {
+                NMTTDISPINFOW *nm = (NMTTDISPINFOW *)lp;
+                g_tip_text[0] = 0;
+                if (nm->hdr.idFrom >= 2 && g_app.cfg &&
+                    nm->hdr.idFrom <= (UINT_PTR)(g_linkgeom.count + 1)) {
+                    int pos = (int)nm->hdr.idFrom - 2;
+                    int pi = g_linkgeom.profile[pos];
+                    if (pi >= 0 && pi < g_app.cfg->profile_count) {
+                        const Profile *pr = &g_app.cfg->profiles[pi];
+                        if (!profile_conn_url(pr, g_tip_text, sizeof g_tip_text / sizeof g_tip_text[0])) {
+                            wchar_t *wn = utf8_to_wide(pr->name);
+                            if (wn) {
+                                wcsncpy(g_tip_text, wn, sizeof g_tip_text / sizeof g_tip_text[0] - 1);
+                                g_tip_text[sizeof g_tip_text / sizeof g_tip_text[0] - 1] = 0;
+                                free(wn);
+                            }
+                        }
+                    }
+                }
+                nm->lpszText = g_tip_text;
+                return 0;
+            }
+            return 0;
+        }
         case WM_SIZE:
             linkbar_calc(hwnd);
             InvalidateRect(hwnd, NULL, FALSE);

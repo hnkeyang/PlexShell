@@ -170,6 +170,9 @@ struct Group {
     bool tab_hover_left;
     bool tab_hover_right;
     bool tab_tracking;
+    HWND tab_tip;
+    bool tab_tip_added[PLEX_MAX_TABS];
+    RECT tab_tip_rc[PLEX_MAX_TABS];
     TabBarGeom geom;
     RECT rect; /* region assigned by layout (main client coordinates) */
 };
