@@ -373,6 +373,7 @@ void dialogs_rename_folder(HWND parent, const char *rel);
 void dialogs_delete_folder(HWND parent, const char *rel);
 void dialogs_move_profile_to_folder(HWND parent, int profile_index);
 bool dialogs_browse_key(HWND parent, wchar_t *path, size_t cap);
+bool dialogs_browse_script(HWND parent, wchar_t *path, size_t cap);
 bool dialogs_browse_logfile(HWND parent, const wchar_t *initial, wchar_t *out, size_t cap);
 bool dialogs_browse_folder(HWND parent, wchar_t *path, size_t cap);
 bool dialogs_browse_folder_titled(HWND parent, const wchar_t *title, wchar_t *path, size_t cap);

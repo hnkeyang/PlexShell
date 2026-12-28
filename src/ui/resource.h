@@ -61,6 +61,8 @@
 #define IDD_PAGE_SSH_TUNNEL       218
 #define IDD_FWD_RULE              219
 #define IDD_PAGE_SSH_PROXY        220
+#define IDD_PAGE_LOGIN_SCRIPT     221
+#define IDD_EXPECT_RULE           222
 #define IDD_QUICKCMD              209
 #define IDD_OPTIONS               210
 #define IDD_PAGE_OPT_GEN          211
@@ -224,6 +226,21 @@
 #define IDC_PROXY_PORT            552
 #define IDC_PROXY_USER            553
 #define IDC_PROXY_PASS            554
+
+/* Logon script page controls */
+#define IDC_ES_ENABLE             555
+#define IDC_ES_LIST               556
+#define IDC_ES_ADD                557
+#define IDC_ES_EDIT               558
+#define IDC_ES_DEL                559
+#define IDC_ES_UP                 560
+#define IDC_ES_DOWN               561
+#define IDC_ES_RUNSCRIPT          562
+#define IDC_ES_SCRIPT             563
+#define IDC_ES_BROWSE             564
+#define IDC_ER_EXPECT             565
+#define IDC_ER_SEND               566
+#define IDC_ER_HINT               567
 
 /* Internal commands posted by the session manager panel */
 #define IDC_PANEL_DUPLICATE_INTERNAL 2000

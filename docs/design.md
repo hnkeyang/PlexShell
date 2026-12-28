@@ -39,6 +39,7 @@ PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH / Tel
 | 复制粘贴 | 鼠标选区（单击/拖动/双击选词/三击选行）、复制/粘贴、全选 |
 | 日志记录 | TXT / HTML 两种格式，自动或手动启停，可选时间戳 |
 | SSH 转发与隧道 | X11 转发（X DISPLAY）、TCP/IP 转移（本地/远程/动态 SOCKS4/4a/5，仿 Xshell 隧道页与转移规则对话框）、通过代理连接（SOCKS5/SOCKS4/4A/HTTP CONNECT，仿 Xshell 代理页） |
+| 登录脚本 | 会话属性 `连接 → 用户身份验证 → 登录脚本`：Expect/Send 等待并发送规则（最多 32 条，自动响应远端提示）与连接时运行脚本文件 |
 
 不在第一阶段范围内（详见 §12）：SFTP / 密钥管理 UI / 多语言 / 主题系统等。
 
@@ -103,11 +104,11 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/ui/pane.c` | 终端窗格窗口类 `PlexPane`、本地 Shell 与行编辑、输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_display_term`、`pane_proc` |
 | `src/ui/chrome.c` | 八个自绘控件窗口类（工具栏、链接栏、标签栏、会话管理器、状态栏、快速命令栏、TabView、分隔条）、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
 | `src/ui/render.c` | Direct2D/DirectWrite 渲染器 | `renderer_create`、`renderer_paint`、`renderer_set_font` |
-| `src/ui/dialogs.c` | 资源对话框逻辑与自绘非模态窗口 | `dialogs_show_session` / `dialogs_show_session_in_folder`（含 SSH 隧道页：TCP/IP 转移列表与转移规则对话框、X11 转发；SSH 代理页：连接代理服务器类型/主机/端口/用户名/密码）、`dialogs_show_quick`、`dialogs_show_options`（常规/键盘和鼠标选项卡、自定义按键对应编辑器、启动会话选择器、ZMODEM 开关与下载目录）、`dialogs_create_folder` / `dialogs_rename_folder` / `dialogs_delete_folder` / `dialogs_move_profile_to_folder`、`dialogs_ask_prompt` / `dialogs_ask_prompt_init`、`dialogs_ask_confirm`（主机密钥确认：隐藏输入框并收缩对话框）、`dialogs_browse_folder_initial`、`dialogs_browse_files_initial`（多选文件，可指定初始目录）、`dialogs_zmodem_start/update/done/close`（ZMODEM 传输进度窗口：`PlexZmodemDlg` + `msctls_progress32` 进度条、文件名/字节数/百分比/速度、取消/关闭、下载“打开所在文件夹”、“传输完成后自动关闭此窗口”复选框，勾选状态写回 `Config.zmodem_close_on_done`） |
+| `src/ui/dialogs.c` | 资源对话框逻辑与自绘非模态窗口 | `dialogs_show_session` / `dialogs_show_session_in_folder`（含 SSH 隧道页：TCP/IP 转移列表与转移规则对话框、X11 转发；SSH 代理页：连接代理服务器类型/主机/端口/用户名/密码；登录脚本页：Expect/Send 规则列表与规则编辑对话框、连接时运行脚本文件）、`dialogs_show_quick`、`dialogs_show_options`（常规/键盘和鼠标选项卡、自定义按键对应编辑器、启动会话选择器、ZMODEM 开关与下载目录）、`dialogs_create_folder` / `dialogs_rename_folder` / `dialogs_delete_folder` / `dialogs_move_profile_to_folder`、`dialogs_ask_prompt` / `dialogs_ask_prompt_init`、`dialogs_ask_confirm`（主机密钥确认：隐藏输入框并收缩对话框）、`dialogs_browse_folder_initial`、`dialogs_browse_files_initial`（多选文件，可指定初始目录）、`dialogs_zmodem_start/update/done/close`（ZMODEM 传输进度窗口：`PlexZmodemDlg` + `msctls_progress32` 进度条、文件名/字节数/百分比/速度、取消/关闭、下载“打开所在文件夹”、“传输完成后自动关闭此窗口”复选框，勾选状态写回 `Config.zmodem_close_on_done`） |
 | `src/ui/resources.rc` / `resource.h` / `resources.manifest` / `plexshell.ico` | 对话框资源、命令与控件 ID、应用图标（`IDI_APPICON`，16–256 px 多尺寸 ICO，窗口使用 `LoadImageW` 加载大/小图标）、清单（Common Controls v6、PerMonitorV2、longPathAware） | `IDD_*`、`IDC_*`、`IDM_*`、`IDI_APPICON` |
 | `assets/icons/` | 对外发布用图标资源集：`plexshell.ico`（16/20/24/32/40/48/64/128/256 px）、`plexshell.svg`（矢量源文件）、`plexshell-{16,24,32,48,64,128,256,512,1024}.png` | — |
 | `src/term/term.c` | libvterm 封装 | `Term`、`term_create`、`term_feed`、`term_snapshot`、`term_encode_*`、`term_mouse_*`、`term_copy_range` |
-| `src/ssh/session.c` | SSH / Telnet / 串口会话 worker 线程与事件上报（含 Telnet 选项协商、串口 I/O、X11 转发与 TCP/IP 端口转发中继） | `Session`、`session_create`、`session_start`、`session_prompt_get/answer`、`run_telnet`、`run_serial`、`x11_open_callback`、`x11_pump_shared`、`fwd_apply_profile_rules`、`fwd_pump_shared` |
+| `src/ssh/session.c` | SSH / Telnet / 串口会话 worker 线程与事件上报（含 Telnet 选项协商、串口 I/O、X11 转发、TCP/IP 端口转发中继与登录脚本执行） | `Session`、`session_create`、`session_start`、`session_prompt_get/answer`、`run_telnet`、`run_serial`、`x11_open_callback`、`x11_pump_shared`、`fwd_apply_profile_rules`、`fwd_pump_shared`、`login_script_begin`、`login_script_feed`、`login_script_tick` |
 | `src/core/util.c` | 基础工具 | `StrBuf`、`xmalloc`、`utf8_*`、`win_atomic_write` |
 | `src/core/config.c` | 配置加载/保存（`settings.ini`）、`.xsh` 会话目录扫描/迁移、文件夹与 Links 文件操作、Profile 管理 | `config_load/save`、`config_load_sessions_from_dir`、`config_effective_session_dir`、`profile_add/update/delete`、`config_profile_path_utf8`、`sessions_create_folder/rename_folder/delete_folder/move_profile/add_to_links`、`secret_protect_b64` |
 | `src/core/ini.c` / `ini.h` | 行级 INI 文档模型：解析/查询/修改/删除/序列化，保留未知节/键/注释/顺序，可选值转义（`\\`/`\n`/`\r`） | `ini_parse`、`ini_get`、`ini_set`、`ini_remove`、`ini_has_section`、`ini_serialize` |
@@ -117,9 +118,10 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/core/known_hosts.c` | known_hosts 校验与写入 | `known_hosts_check`、`known_hosts_add` |
 | `src/core/logger.c` | 日志记录器 | `logger_start`、`logger_feed`、`logger_stop` |
 | `src/core/zmodem.c` / `zmodem.h` | ZMODEM 协议（XMODEM-CRC16 / CRC32 校验、HEX/ZBIN/ZBIN32 帧、ZDLE 转义、子包、接收端 ZRINIT/ZRPOS/ZACK/ZEOF/ZFIN 流程、发送端 ZSINIT/ZFILE/ZDATA/ZEOF/ZFIN 流程、文件重名与取消、失败后残留流排空） | `zmodem_receiver_create`、`zmodem_sender_create`、`zmodem_feed`、`zmodem_pump`、`zmodem_abort/cancel`、`zmodem_draining`、`zmodem_stop_drain`、`zmodem_waiting_fin_oo`、`zmodem_finish_fin_oo`、`zmodem_crc16/32`、`zmodem_build_hex_header` |
+| `src/core/login_script.c` / `login_script.h` | 登录脚本核心：Expect/Send 流式匹配器（带后缀缓冲、大小写不敏感、按顺序各触发一次）、脚本文件读取（UTF-16 LE BOM/UTF-8）与逐行命令切分 | `LoginMatcher`、`login_matcher_reset`、`login_matcher_feed`、`login_script_read_file`、`login_script_next_command` |
 | `src/core/x11.c` / `x11.h` | X DISPLAY 解析（主机、显示号→TCP 端口 6000+N、屏幕号，`localhost`/空主机/`unix` 映射本机，支持 IPv6 方括号） | `x11_parse_display` |
 | `src/core/style.h` | 主题与调色板 | `PLEX_THEME_*`、`PLEX_PALETTE`、`plex_xterm256` |
-| `tests/test_main.c` | 单元测试（786 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_x11_display`、`test_fwd_rules_xsh`、`test_proxy_xsh`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem` |
+| `tests/test_main.c` | 单元测试（844 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_x11_display`、`test_fwd_rules_xsh`、`test_proxy_xsh`、`test_login_script`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem` |
 
 ---
 
@@ -205,6 +207,10 @@ Profile
  ├─ forward_x11             是否启用 SSH X11 转发（`.xsh` `[CONNECTION:SSH] ForwardX11`）
  ├─ x11_display             本机 X 服务器地址，默认 `localhost:0.0`（`.xsh` `Display=`）
  ├─ fwd_rules[32] fwd_count TCP/IP 转移规则 ForwardRule { type, source, port, local_only, host, target_port, description }（`.xsh` `FwdReqCount` / `FwdReq_<n>_*`；type：0=本地(把远程目标映射到本地)、1=远程(把本地目标映射到远程)、2=动态 SOCKS5）
+ ├─ use_expect_send expect_send[32] expect_send_count
+ │                         Expect/Send 等待发送规则 ExpectSendRule { expect[128], send[256] }（`.xsh` `UseExpectSend` / `ExpectSend_Count` / `ExpectSend_Expect_<n>` / `ExpectSend_Send_<n>`）
+ ├─ use_init_script script_path
+ │                         连接会话时运行脚本文件（`.xsh` `UseInitScript` / `ScriptPath`，最大 512 字节）
  ├─ proxy_enabled proxy_type proxy_host proxy_port proxy_user remember_proxy_pass proxy_pass_enc
  │                         连接代理（`.xsh` `[CONNECTION:PROXY] StartUp/Proxy` + `[PlexShell] Proxy*`；类型 0=SOCKS5、1=SOCKS4、2=SOCKS4A、3=HTTP 1.1）
  └─ color_scheme font_family font_size cursor_style   每个会话独立的外观（默认 classic / Consolas / 9 / 0）
@@ -415,6 +421,14 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 - **错误提示**：所有代理握手错误都带 `代理服务器 host:port`，目标阶段错误同时带 `目标 host:port` 并明确阶段：连接代理失败/被拒、代理未响应握手（方法协商/认证）、代理在握手阶段关闭，以及“经由代理服务器连接目标超时/失败（应答关闭、rep 码或 HTTP 状态）”。
 - **验证**：单元测试 `test_proxy_xsh` 覆盖默认值、`.xsh` 读写往返、密码密文无明文、清空代理删除私有键、纯 `StartUp/Proxy` 回退与 DPAPI 辅助；端到端使用临时 SOCKS5（无认证/带认证）/SOCKS4/SOCKS4A/HTTP/HTTP 认证代理连接真实 SSH 服务器（192.168.23.6:61555）完成认证并执行远端命令，同时验证认证缺失/错误、目标拒绝、代理拒绝等失败提示；代理页在隔离数据目录下截图检查。
 
+### 6.12 登录脚本（Expect/Send 规则与连接时运行脚本）
+
+- **数据模型与 `.xsh`**：`Profile` 增加 `use_expect_send`、`expect_send[PLEX_MAX_EXPECT_SEND=32]`（`ExpectSendRule{expect[PLEX_EXPECT_LEN=128], send[PLEX_SEND_LEN=256]}`）、`expect_send_count`、`use_init_script` 与 `script_path[512]`。`.xsh` 在 `[CONNECTION:AUTHENTICATION]` 写入 Xshell 兼容键 `UseExpectSend=1/0`、`UseInitScript=1/0`、`ScriptPath=`（为空时删除该键）、`ExpectSend_Count=<n>`、`ExpectSend_Expect_<i>` 与 `ExpectSend_Send_<i>`；读取时在缺少新命名键时回退 `ExpectSend_<i>_Expect` / `ExpectSend_<i>_Send` 旧写法；写回时删除超出当前条数（以及旧计数）的冗余规则键。
+- **匹配器（`core/login_script.c`）**：`LoginMatcher` 保存下一条规则索引、后缀缓冲区（512 字节）、已缓冲长度、最大 Expect 长度与完成标志。`login_matcher_reset` 在规则未启用或条数为 0 时直接标记完成，否则计算 `max_expect` 并跳过 Expect 为空的规则。`login_matcher_feed` 将远端输出逐字节追加到缓冲区（只保留末尾 `max_expect-1` 字节，避免长 Expect 无限增长），对当前规则做大小写不敏感的完整 Expect 后缀匹配；命中后通过回调发送 Send 文本并确保以 `\r` 结尾（Send 已以 `\r`/`\n` 结尾则不重复追加），再推进到下一规则并继续匹配同一数据块的后续字节；每条规则只触发一次，全部规则完成后不再匹配。
+- **脚本文件**：`login_script_read_file` 使用 `CreateFileW` 读取不超过 256 KB 的脚本，自动识别 UTF-16 LE BOM（`FF FE`，转换宽字符后转 UTF-8）与 UTF-8 BOM，否则按 UTF-8 原样返回；失败返回 NULL。`login_script_next_command` 逐行取出命令，trim 首尾空格/`\t`/`\r`，跳过空行与 `#` 开头注释行。
+- **会话集成（`ssh/session.c`）**：`Session` 新增 `login` 匹配器、`login_script_text/pos`（脚本内容与当前读取位置）、`login_script_active` 与 `login_script_next_ms`（下次发送时间），`session_destroy` 释放脚本内容。`login_script_begin` 在 SSH 主连接、共享 SSH Channel（`shared_pre` 分支）、Telnet 与串口连接成功并启动自动日志后调用：先 `login_matcher_reset`，若启用脚本且路径非空则读文件（失败投递 `SEV_NOTICE` 在状态栏提示），成功后置活动标志并把首条命令延后约 300 ms 发送。`login_script_feed` 在 `ssh_emit_term` 入口（`logger_feed` 之前）调用，使 Expect/Send 对 SSH 与 Telnet/串口的终端输出都生效，ZMODEM 传输帧不喂给匹配器；`login_script_tick` 在 `run_telnet`、`run_serial` 与 SSH 主循环中每轮检查，活动且无 ZMODEM、到达时间时取下一行命令追加到待写队列并追加 `\r`，间隔约 150 ms，命令耗尽后结束；SSH 主循环在脚本活动期间把 `WaitForMultipleObjects` 超时缩短为 20 ms 以保证脚本命令及时发出。
+- **界面**：类别树在 `连接 → 用户身份验证` 下新增子节点“登录脚本”，对应 `SESSION_PAGE_LOGIN_SCRIPT` 与 `IDD_PAGE_LOGIN_SCRIPT`（202×158 DLU）：复选框“执行以下等待并发送规则(X)”（`IDC_ES_ENABLE`）、`SysListView32` 规则列表（`IDC_ES_LIST`，列 `Expect` / `Send`，`LVS_EX_FULLROWSELECT`，双击条目编辑）、按钮 `添加(A)...` / `编辑(E)...` / `删除(R)` / `上移(U)` / `下移(D)`（`IDC_ES_ADD/EDIT/DEL/UP/DOWN`，未选中条目时编辑/删除禁用，首行禁上移，末行禁下移）、复选框“连接会话时运行脚本(S)。”（`IDC_ES_RUNSCRIPT`）、脚本路径输入框 `IDC_ES_SCRIPT` 与浏览按钮 `IDC_ES_BROWSE`（未勾选时禁用输入框与浏览）。添加/编辑打开模态对话框 `IDD_EXPECT_RULE`（标题“等待并发送规则”/“添加等待并发送规则”，字段：等待文本 `IDC_ER_EXPECT`、发送文本 `IDC_ER_SEND` 与说明文字），确定时校验两字段非空且不超长。`SessionDlg` 持有规则工作副本（上限 32 条，超出时提示），点击“确定”写回 `Profile`；启用连接脚本但未填写路径时拒绝保存。脚本文件通过 `dialogs_browse_script`（`GetOpenFileNameW`，过滤器 `*.txt;*.sh;*.cmd;*.bat`，标题“选择登录脚本”）选择。
+
 ---
 
 ## 7. 终端内核（`src/term/term.c`）
@@ -531,10 +545,11 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 `IDD_SESSION` 采用仿 Xshell 5 的紧凑左右双栏布局（约 584×430 px @96dpi，模板 330×188 DLU）：左侧为“类别(C):”标签与 `SysTreeView32` 类别树，右侧页面区为 202×158 DLU，右下角为“确定/取消”按钮。新建会话时标题为“新建会话属性”，编辑既有会话时为“会话属性”。
 
-- **类别树**：`连接`（含子节点 `用户身份验证`、`串口`、`SSH` → `隧道`、`代理`）、`终端`、`外观`、`日志记录`；默认选中 `连接`。切换节点通过 `TVN_SELCHANGEDW` 获取节点 `lParam`（页面索引），调用 `session_show_page` 显示对应子页面。
-- **页面**：8 个 `WS_CHILD | DS_CONTROL` 子对话框模板按索引创建并定位到右侧页面区，切换时用 `ShowWindow` 控制显隐；每页顶部为页面标题，下方为紧凑分组框（行距约 13–14 DLU，控件高 12 DLU）：
+- **类别树**：`连接`（含子节点 `用户身份验证` → `登录脚本`、`串口`、`SSH` → `隧道`、`代理`）、`终端`、`外观`、`日志记录`；默认选中 `连接`。切换节点通过 `TVN_SELCHANGEDW` 获取节点 `lParam`（页面索引），调用 `session_show_page` 显示对应子页面。
+- **页面**：9 个 `WS_CHILD | DS_CONTROL` 子对话框模板按索引创建并定位到右侧页面区，切换时用 `ShowWindow` 控制显隐；每页顶部为页面标题，下方为紧凑分组框（行距约 13–14 DLU，控件高 12 DLU）：
   - `IDD_PAGE_CONN`（连接）：标题“连接”，分组“常规”，包含名称、协议（`IDC_PROTO` 下拉框：`SSH` / `Telnet` / `串口 (Serial)`）、主机、端口号（带 `msctls_updown32` 微调按钮 `IDC_PORT_SPIN`，范围 1–65535，通过 `UDM_SETBUDDY` 绑定 `IDC_PORT`）与说明（多行文本框 `IDC_DESC`）。对话框不再提供文件夹输入框（`IDC_FOLDER` 已从模板移除）。选择 Telnet 时不要求用户名与公钥文件，也不保存密码/口令；选择串口时禁用主机、端口、用户名与认证控件，不要求这些字段，也不保存密码/口令。左侧类别树在“连接”下增加“串口”页（`IDD_PAGE_SERIAL`）：端口（可编辑下拉，读取注册表 `HARDWARE\DEVICEMAP\SERIALCOMM` 只列出当前可用串口，也可输入 `\\.\pipe\...`）、波特率（可编辑下拉，默认 9600）、数据位（5–8）、停止位（1/1.5/2）、校验（None/Odd/Even/Mark/Space）与流控（None/RTS/CTS/XON/XOFF）。
   - `IDD_PAGE_AUTH`（用户身份验证）：标题“用户身份验证”，分组“登录设置”，包含用户名、认证方式、密码/记住密码、用户密钥/浏览、口令/记住与底部说明文字。新建会话时“记住密码”默认勾选，编辑既有会话时按 `remember_password` 回显。
+  - `IDD_PAGE_LOGIN_SCRIPT`（登录脚本）：标题“连接 > 登录脚本”，包含“执行以下等待并发送规则(X)”复选框 `IDC_ES_ENABLE`、Expect/Send 规则列表 `IDC_ES_LIST`（列 `Expect` / `Send`）与 `添加(A)...` / `编辑(E)...` / `删除(R)` / `上移(U)` / `下移(D)` 按钮（`IDC_ES_ADD/EDIT/DEL/UP/DOWN`）、复选框“连接会话时运行脚本(S)。” `IDC_ES_RUNSCRIPT`、脚本路径编辑框 `IDC_ES_SCRIPT` 与 `...` 浏览按钮 `IDC_ES_BROWSE`；对应 `Profile.use_expect_send` / `expect_send` / `expect_send_count` / `use_init_script` / `script_path`。规则编辑使用模态对话框 `IDD_EXPECT_RULE`（等待文本 `IDC_ER_EXPECT`、发送文本 `IDC_ER_SEND`）；添加/编辑/删除/上移/下移均操作 `SessionDlg` 中的规则副本并刷新列表与按钮状态，保存时写回 `Profile`。保存校验：启用连接脚本时路径必填；规则要求 Expect 与 Send 非空且不超过字段长度。
   - `IDD_PAGE_TERM`（终端）：标题“终端”，分组“终端尺寸”，包含初始终端尺寸列/行（`cols` 20–1000、`rows` 5–300，默认 120×32）。
   - `IDD_PAGE_APPEAR`（外观）：标题“外观”，分组“字体和颜色”（配色方案 `IDC_SESS_SCHEME`、字体名 `IDC_SESS_FONT`、字体大小 `IDC_SESS_SIZE`）与“游标”（光标形状 `IDC_SESS_CURSOR`），对应 `Profile` 的 `color_scheme`/`font_family`/`font_size`/`cursor_style`。
   - `IDD_PAGE_LOG`（日志记录）：标题“日志记录”，仿 Xshell 分为“日志文件”分组（文件路径模板 `IDC_LOG_TEMPLATE`、浏览 `IDC_BROWSE_LOG`、文件已存在时覆盖 `IDC_LOG_OVERWRITE`、占位符说明 `%n/%Y/%m/%d/%t`）与“日志选项”分组（连接时开始日志记录 `IDC_LOG_AUTO`、开始记录时选择一个文件路径 `IDC_LOG_PROMPT`（仅勾选自动记录时可用）、添加时间戳 `IDC_LOG_TS`、包括终端代码 `IDC_LOG_RAW`）；对应 Profile 的 `log_template`/`log_overwrite`/`log_auto`/`log_prompt_path`/`log_timestamps`/`log_raw`。
@@ -720,7 +735,7 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 
 | 文件 | 路径 | 内容 |
 | --- | --- | --- |
-| `<folder>\<name>.xsh` | 会话目录（默认 `%APPDATA%\PlexShell\`，可用 `PLEXSHELL_DATA_DIR` 覆盖；可在 工具 → 选项 的“会话文件夹路径”指定，即 `settings.ini` 的 `[General] SessionDir`） | 每个会话一个 Xshell 兼容 INI 文件（CP936/ANSI，含无法表示的字符时写 UTF-8）；受管键沿用 Xshell 名称：`[CONNECTION]` Host/Port/Protocol/Description、`[CONNECTION:AUTHENTICATION]` UserName/Method/Password/Passphrase、`[CONNECTION:SSH]` ForwardX11/Display/ForwardToXmanager/FwdReqCount/FwdReq_<n>_*、`[CONNECTION:PROXY]` StartUp/Proxy、`[TERMINAL]` Cols/Rows、`[TERMINAL:WINDOW]` FontFace/FontSize、`[LOGGING]` AutoStart/FilePath/Overwrite/Timestamp；`[SessionInfo] Version=0.1.0`、`Description=PlexShell session file`；`[PlexShell]` 只放 Xshell 无对应项的字段（Id、KeyPath、ColorScheme、CursorStyle、LogFormat、LogDir、LogRaw、LogPromptPath、ProxyType、ProxyHost、ProxyPort、ProxyUser、ProxyPass）。读写保留未知节/键/注释/原顺序；`Protocol` 非 SSH/TELNET（如 SERIAL）的文件跳过不加载也不修改 |
+| `<folder>\<name>.xsh` | 会话目录（默认 `%APPDATA%\PlexShell\`，可用 `PLEXSHELL_DATA_DIR` 覆盖；可在 工具 → 选项 的“会话文件夹路径”指定，即 `settings.ini` 的 `[General] SessionDir`） | 每个会话一个 Xshell 兼容 INI 文件（CP936/ANSI，含无法表示的字符时写 UTF-8）；受管键沿用 Xshell 名称：`[CONNECTION]` Host/Port/Protocol/Description、`[CONNECTION:AUTHENTICATION]` UserName/Method/Password/Passphrase/UseExpectSend/ExpectSend_Count/ExpectSend_Expect_<n>/ExpectSend_Send_<n>/UseInitScript/ScriptPath、`[CONNECTION:SSH]` ForwardX11/Display/ForwardToXmanager/FwdReqCount/FwdReq_<n>_*、`[CONNECTION:PROXY]` StartUp/Proxy、`[TERMINAL]` Cols/Rows、`[TERMINAL:WINDOW]` FontFace/FontSize、`[LOGGING]` AutoStart/FilePath/Overwrite/Timestamp；`[SessionInfo] Version=0.1.0`、`Description=PlexShell session file`；`[PlexShell]` 只放 Xshell 无对应项的字段（Id、KeyPath、ColorScheme、CursorStyle、LogFormat、LogDir、LogRaw、LogPromptPath、ProxyType、ProxyHost、ProxyPort、ProxyUser、ProxyPass）。读写保留未知节/键/注释/原顺序；`Protocol` 非 SSH/TELNET（如 SERIAL）的文件跳过不加载也不修改 |
 | `<folder>\folder.ini` | 会话目录下各文件夹 | 标记文件夹（`[State]` 中 `Expanded=1`）；不作为会话加载；删除文件夹时一并删除 |
 | `Links\*.xsh` | 会话目录下 `Links\` | 链接栏会话（即 `folder` 为 `Links` 的 `.xsh` 文件） |
 | `settings.ini` | 当前生效的会话目录（默认 `%APPDATA%\PlexShell\`；设置 `SessionDir` 指向其他目录后保存到该目录） | UTF-8 CRLF INI：`[General]`（Version、LastProfile、ScrollbackLines、CopyOnSelect、FontSize、FontFamily、ColorScheme、CursorStyle、LogDir、SessionDir、MouseMiddle、MouseRight、ShowStatusBar、ShowQuickCmd、ShowSessionsDialog、WindowMaximized、WordDelimiters）、`[Zmodem]`（Enabled、CloseOnDone、Dir、UploadDir）、`[KeyBinding.N]`（Combo、Type、Action、Param）、`[QuickCommand.N]`（Name、Text、Enter）、`[StartupSession.N]`（Id）、`[RestoreSession.N]`（Id、Name、Host、Port、Protocol、Username）；值中 `\` 与换行以 `\\`/`\n`/`\r` 转义，布尔用 1/0 |
@@ -789,7 +804,7 @@ cmake --build build
 
 ### 11.4 测试
 
-`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **786 项检查全部通过**：
+`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **844 项检查全部通过**：
 
 | 测试函数 | 覆盖内容 |
 | --- | --- |
@@ -798,6 +813,7 @@ cmake --build build
 | `test_xsh_crypto_validation` | Xshell 兼容加密已知向量（SID 512 向量往返）、含中文密码加密往返、`xsh_name_is_valid`/`xsh_folder_is_valid`/`xsh_normalize_folder` 边界（非法字符、保留设备名、点结尾、`..` 段、长度上限、反斜杠归一化） |
 | `test_xsh_profile_roundtrip` | 读写真实结构 `.xsh` 夹具：未知节 `[Custom]` 保留、`[SessionInfo] Version/Description` 改写成 PlexShell 值、密码/口令往返、光标/日志/HTML/公钥路径、X11 转发字段（`ForwardX11`/`ForwardToXmanager=0`/`Display`）往返、SERIAL 串口字段（波特率/数据位/停止位/校验/流控/COM 编号与 `\\.\pipe\` 命名管道）读写往返、非支持协议（RLOGIN）跳过、新模板写出与重新加载 |
 | `test_x11_display` | `x11_parse_display`：`localhost:0.0`/`127.0.0.1:10.2`/`:1`/`unix:0`/`[::1]:2.1`/`host/unix:4` 解析、端口与屏幕号计算、空值/缺冒号/非法显示号或屏幕号/越界/未加括号 IPv6 拒绝；`profile_init_defaults` 默认 X11 关闭且显示地址为 `localhost:0.0` |
+| `test_login_script` | 默认关闭/空路径；两条规则分块与单块连续命中、大小写不敏感、每条规则仅触发一次、全部完成后停止；Send 末尾 `\r` 不重复追加；禁用时不发送；长 Expect 跨多块且缓冲长度有界；脚本命令行 trim 与 `#` 注释/空行跳过；UTF-8 BOM 脚本读取；`.xsh` 新键读写与重新加载、缩减规则时删除旧键、`UseInitScript=0` 时删除 `ScriptPath`；旧命名 `ExpectSend_<n>_Expect/Send` 兼容读取 |
 | `test_proxy_xsh` | 代理默认值（关闭、SOCKS5、端口 1080）；`.xsh` `[CONNECTION:PROXY] StartUp=1` + `[PlexShell] Proxy*` 加载与 HTTP 类型/加密密码解密；改写 SOCKS4A 回写 `StartUp=1`、`Proxy=host:port`、`ProxyType/ProxyHost/ProxyPort/ProxyUser/ProxyPass` 无明文；禁用清空后私有键删除；只有 `StartUp=1`/`Proxy=host:port` 的兼容回退；DPAPI 代理密码设置/读取/清除 |
 | `test_fwd_rules_xsh` | 默认 `fwd_count=0`；`.xsh` `FwdReqCount=3` + Local/Remote/Dynamic 三条规则加载（`Incoming` 0/1/2、Source/Port/LocalOnly/Host/HostPort/Description 中文）；改写为单条规则后 `FwdReqCount=1`、中文说明写回且旧 `FwdReq_1_*`/`FwdReq_2_*` 被删除；动态规则写回 `Incoming=2`、空 `Host=` 与 `HostPort=0` 并重新加载验证 |
 | `test_config_secret` | 默认配置、Profile 增删改查、`.xsh` 文件落盘（`<folder>/<name>.xsh`，无明文、含 `Password=` 与 `[PlexShell]`）、`settings.ini` 存在、重载后文件夹与端口/密码保持、删除后文件消失 |
@@ -810,7 +826,7 @@ cmake --build build
 | `test_config_options` | 选项默认值（含默认分隔符）、`settings.ini` 跟随会话目录写入（`session_dir.txt`、默认目录不写）、`settings.ini` 字段（`MouseMiddle`/`WordDelimiters`/`KeyBinding.N`/`StartupSession.N` 等）读写往返、`.xsh` 落盘、旧 `settings.json` 被忽略、按会话文件夹重载档案 |
 | `test_zmodem` | CRC16 向量（`01 00 00 00 23`→`0xbe50`、`08 00 00 00 00`→`0x022d`、`01 00 00 00 20`→`0x8e33`）、CRC32 标准向量、ZRQINIT/ZRINIT HEX 头输出、17 字节取消序列、发送/接收内存回环双文件传输（二进制 + UTF-8 文本，逐字节比对与成功消息）、接收端忽略头部垃圾字节、远端 ZCAN 取消发送端 |
 
-GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速连接对话框渲染与保存、会话管理器分组显示、快速连接失败路径（状态栏错误提示与按钮禁用状态）、左右/上下分屏与关闭窗格、新建/关闭标签页、面板显隐切换、Direct2D 渲染目标创建与 `EndDraw` 成功、经 `WM_CLOSE` 正常退出。ZMODEM 端到端验证：模拟 SSH 服务器经 shell 通道运行真实 `lrzsz` 的 `lsz`/`lrz`，PlexShell 界面自动化完成 `sz` 下载（目录选择框默认选中配置目录）、`rz` 上传（文件对话框输入路径）与取消目录选择，校验落盘文件 SHA-256 与取消序列，状态栏显示“ZMODEM 接收完成：2 个文件”“ZMODEM 上传完成：1 个文件”。
+GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速连接对话框渲染与保存、会话管理器分组显示、快速连接失败路径（状态栏错误提示与按钮禁用状态）、左右/上下分屏与关闭窗格、新建/关闭标签页、面板显隐切换、Direct2D 渲染目标创建与 `EndDraw` 成功、经 `WM_CLOSE` 正常退出。ZMODEM 端到端验证：模拟 SSH 服务器经 shell 通道运行真实 `lrzsz` 的 `lsz`/`lrz`，PlexShell 界面自动化完成 `sz` 下载（目录选择框默认选中配置目录）、`rz` 上传（文件对话框输入路径）与取消目录选择，校验落盘文件 SHA-256 与取消序列，状态栏显示“ZMODEM 接收完成：2 个文件”“ZMODEM 上传完成：1 个文件”。登录脚本端到端验证：本地模拟 Telnet 服务器依次输出登录/密码提示，PlexShell 按 Expect/Send 规则自动发送用户名与密码，并在连接后执行脚本文件中的两条命令；会话属性“登录脚本”页面、规则编辑对话框、添加规则后列表刷新与 `.xsh` 写回经 GUI 自动化与截图检查。
 
 真实 Xshell 会话目录验证（`PlexShell_office_thx` 副本）：`config_load_sessions_from_dir` 加载 84 个会话（根 19、Links 25、local 12、office 20、qn 7、qn/other 1）、5 个文件夹，跳过 6 个 SERIAL 会话与 `folder.ini`；84 个密码全部解密成功；回写后与原始文件对比仅 `[SessionInfo]`、`[PlexShell] Id` 与 6 个 5.3–7.0 密文密码发生变化（明文一致），其余节/键/注释/编码/顺序保持不变，重新加载后全部密码仍可解。
 

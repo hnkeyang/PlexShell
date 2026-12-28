@@ -3,6 +3,7 @@
 #include "core/known_hosts.h"
 #include "core/x11.h"
 #include "core/zmodem.h"
+#include "core/login_script.h"
 
 #include <libssh2.h>
 #include <process.h>
@@ -184,6 +185,13 @@ struct Session {
     /* Shared SSH transport (owned ref; NULL until connected for the owner). */
     SshShared *shared;
     bool shared_pre; /* true when created with session_create_shared() */
+
+    /* Logon script state (worker thread only). */
+    LoginMatcher login;
+    char *login_script_text;
+    const char *login_script_pos;
+    bool login_script_active;
+    uint64_t login_script_next_ms;
 };
 
 static INIT_ONCE g_net_once = INIT_ONCE_STATIC_INIT;
@@ -514,6 +522,8 @@ void session_destroy(Session *s) {
         shared_release(sh);
     }
     SecureZeroMemory(s->pw_override, sizeof s->pw_override);
+    free(s->login_script_text);
+    s->login_script_text = NULL;
     term_destroy(s->term);
     logger_destroy(s->logger);
     free(s->input);
@@ -2771,6 +2781,56 @@ static void start_auto_log(Session *s) {
     }
 }
 
+/* ---------------- Logon script (Expect/Send + script on connect) ---------------- */
+
+static void login_send_out(void *ctx, const char *data, size_t len) {
+    OutBuf *o = (OutBuf *)ctx;
+    if (o && data && len) ob_append(o, data, len);
+}
+
+static void login_script_begin(Session *s) {
+    login_matcher_reset(&s->login, &s->profile);
+    free(s->login_script_text);
+    s->login_script_text = NULL;
+    s->login_script_pos = NULL;
+    s->login_script_active = false;
+    if (!s->profile.use_init_script || !s->profile.script_path[0]) return;
+    size_t len = 0;
+    char *txt = login_script_read_file(s->profile.script_path, &len);
+    if (!txt) {
+        char msg[768];
+        snprintf(msg, sizeof msg, "无法读取登录脚本：%s", s->profile.script_path);
+        post_event(s, SEV_NOTICE, 0, 0, msg);
+        return;
+    }
+    s->login_script_text = txt;
+    s->login_script_pos = txt;
+    s->login_script_active = true;
+    s->login_script_next_ms = now_ms() + 300;
+}
+
+static void login_script_feed(Session *s, const char *data, size_t len, OutBuf *out) {
+    if (!s->profile.use_expect_send || s->profile.expect_send_count <= 0) return;
+    login_matcher_feed(&s->login, &s->profile, data, len, login_send_out, out);
+}
+
+static bool login_script_tick(Session *s, OutBuf *out) {
+    if (!s->login_script_active) return false;
+    if (s->zm) return true;
+    uint64_t now = now_ms();
+    if (now < s->login_script_next_ms) return true;
+    char line[1024];
+    if (!login_script_next_command(&s->login_script_pos, line, sizeof line)) {
+        s->login_script_active = false;
+        return false;
+    }
+    size_t n = strlen(line);
+    ob_append(out, line, n);
+    ob_append(out, "\r", 1);
+    s->login_script_next_ms = now + 150;
+    return true;
+}
+
 static void run_telnet(Session *s, SOCKET sock, int *end_state, char *end_text, size_t end_cap) {
     u_long nb = 1;
     ioctlsocket(sock, FIONBIO, &nb);
@@ -2791,6 +2851,7 @@ static void run_telnet(Session *s, SOCKET sock, int *end_state, char *end_text, 
     InterlockedExchange(&s->connected, 1);
     set_state(s, SS_CONNECTED, NULL);
     start_auto_log(s);
+    login_script_begin(s);
     ZmodemIo zio;
     zio.s = s;
     zio.out = &out;
@@ -2944,6 +3005,7 @@ static void run_telnet(Session *s, SOCKET sock, int *end_state, char *end_text, 
             zm_settle_finished(s);
         }
         zm_poll_upload_req(s, &out);
+        login_script_tick(s, &out);
 
         while (out.off < out.len) {
             size_t rem = out.len - out.off;
@@ -3156,6 +3218,7 @@ static void run_serial(Session *s, int *end_state, char *end_text, size_t end_ca
     InterlockedExchange(&s->connected, 1);
     set_state(s, SS_CONNECTED, NULL);
     start_auto_log(s);
+    login_script_begin(s);
 
     ZmodemIo zio;
     zio.s = s;
@@ -3264,6 +3327,7 @@ static void run_serial(Session *s, int *end_state, char *end_text, size_t end_ca
             zm_settle_finished(s);
         }
         zm_poll_upload_req(s, &out);
+        login_script_tick(s, &out);
 
         if (out.len > out.off) {
             DWORD werr = 0;
@@ -3455,6 +3519,7 @@ static void zm_check_fin_timeout(Session *s) {
 
 static void ssh_emit_term(Session *s, const char *data, size_t len, StrBuf *tmp, OutBuf *out) {
     if (!len) return;
+    login_script_feed(s, data, len, out);
     logger_feed(s->logger, data, len);
     term_feed(s->term, data, len);
     char title[512];
@@ -3840,6 +3905,7 @@ static unsigned __stdcall worker_main(void *arg) {
         InterlockedExchange(&s->connected, 1);
         set_state(s, SS_CONNECTED, NULL);
         start_auto_log(s);
+        login_script_begin(s);
         goto connected;
     }
 
@@ -4026,6 +4092,7 @@ static unsigned __stdcall worker_main(void *arg) {
     set_state(s, SS_CONNECTED, NULL);
 
     start_auto_log(s);
+    login_script_begin(s);
 
 connected:
     fwd_apply_profile_rules(s, sh);
@@ -4185,6 +4252,7 @@ connected:
             progress = true;
         }
         zm_poll_upload_req(s, &out);
+        login_script_tick(s, &out);
         while (out.off < out.len) {
             ssize_t wn = 0;
             int wr = 0; /* 0 = EAGAIN/would block, 1 = wrote data, 2 = fatal */
@@ -4282,6 +4350,7 @@ connected:
         DWORD wait_ms;
         if (s->zm) wait_ms = 50;
         else if (pending_out || truncated || shared_refs > 1 || fwd_active) wait_ms = 5;
+        else if (s->login_script_active) wait_ms = 20;
         else wait_ms = 200;
         WaitForMultipleObjects(nw, waits, FALSE, wait_ms);
         shared_clear_net_events(sh);

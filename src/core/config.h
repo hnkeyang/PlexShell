@@ -23,6 +23,14 @@
 #define PLEX_PROXY_SOCKS4 1
 #define PLEX_PROXY_SOCKS4A 2
 #define PLEX_PROXY_HTTP 3 /* HTTP CONNECT */
+#define PLEX_MAX_EXPECT_SEND 32
+#define PLEX_EXPECT_LEN 128
+#define PLEX_SEND_LEN 256
+
+typedef struct {
+    char expect[PLEX_EXPECT_LEN];
+    char send[PLEX_SEND_LEN];
+} ExpectSendRule;
 
 typedef struct {
     int type; /* PLEX_FWD_LOCAL / PLEX_FWD_REMOTE / PLEX_FWD_DYNAMIC */
@@ -87,6 +95,12 @@ typedef struct {
     char proxy_user[128];
     bool remember_proxy_pass;
     char proxy_pass_enc[2048];
+    /* Logon script (CONNECTION:AUTHENTICATION UseExpectSend/ExpectSend_*). */
+    bool use_expect_send;
+    ExpectSendRule expect_send[PLEX_MAX_EXPECT_SEND];
+    int expect_send_count;
+    bool use_init_script;
+    char script_path[512];
     /* Transient: source .xsh file was UTF-8 (not persisted in Profile itself). */
     bool xsh_utf8;
 } Profile;

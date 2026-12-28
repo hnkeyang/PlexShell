@@ -12,6 +12,7 @@
 #include "core/logger.h"
 #include "core/x11.h"
 #include "core/zmodem.h"
+#include "core/login_script.h"
 #include "term/term.h"
 #include <vterm_keycodes.h>
 
@@ -1624,6 +1625,203 @@ static void test_proxy_xsh(void) {
     CHECK(!profile_get_proxy_password(&s, plain, sizeof plain));
 }
 
+
+typedef struct {
+    char buf[2048];
+    size_t len;
+} LoginCapture;
+
+static void login_capture_cb(void *ctx, const char *data, size_t len) {
+    LoginCapture *c = (LoginCapture *)ctx;
+    size_t n = len;
+    if (c->len + n >= sizeof c->buf) n = sizeof c->buf - 1 - c->len;
+    if (n) memcpy(c->buf + c->len, data, n);
+    c->len += n;
+    c->buf[c->len] = 0;
+}
+
+static void test_login_script(void) {
+    Profile defp;
+    profile_init_defaults(&defp);
+    CHECK(!defp.use_expect_send);
+    CHECK(defp.expect_send_count == 0);
+    CHECK(!defp.use_init_script);
+    CHECK_STR_EQ(defp.script_path, "");
+
+    Profile p;
+    profile_init_defaults(&p);
+    p.use_expect_send = true;
+    p.expect_send_count = 2;
+    str_copy(p.expect_send[0].expect, sizeof p.expect_send[0].expect, "ogin:");
+    str_copy(p.expect_send[0].send, sizeof p.expect_send[0].send, "root");
+    str_copy(p.expect_send[1].expect, sizeof p.expect_send[1].expect, "assword:");
+    str_copy(p.expect_send[1].send, sizeof p.expect_send[1].send, "p@ss");
+
+    LoginMatcher m;
+    LoginCapture cap;
+    memset(&cap, 0, sizeof cap);
+    login_matcher_reset(&m, &p);
+    login_matcher_feed(&m, &p, "Welcome\r\nLOGIN: ", 15, login_capture_cb, &cap);
+    CHECK_STR_EQ(cap.buf, "root\r");
+    CHECK(!m.done);
+    login_matcher_feed(&m, &p, "Pass", 4, login_capture_cb, &cap);
+    CHECK_STR_EQ(cap.buf, "root\r");
+    login_matcher_feed(&m, &p, "word: ", 6, login_capture_cb, &cap);
+    CHECK_STR_EQ(cap.buf, "root\rp@ss\r");
+    CHECK(m.done);
+    cap.len = 0;
+    cap.buf[0] = 0;
+    login_matcher_feed(&m, &p, "ogin: assword: ", 15, login_capture_cb, &cap);
+    CHECK_STR_EQ(cap.buf, "");
+
+    /* Multiple rules matched in one chunk; reset restarts matching. */
+    memset(&cap, 0, sizeof cap);
+    login_matcher_reset(&m, &p);
+    login_matcher_feed(&m, &p, "login: Password: ", 17, login_capture_cb, &cap);
+    CHECK_STR_EQ(cap.buf, "root\rp@ss\r");
+    CHECK(m.done);
+    memset(&cap, 0, sizeof cap);
+    login_matcher_reset(&m, &p);
+    login_matcher_feed(&m, &p, "xxlogin:", 8, login_capture_cb, &cap);
+    CHECK_STR_EQ(cap.buf, "root\r");
+
+    /* Send text ending in CR is not sent with a duplicate CR. */
+    Profile q;
+    profile_init_defaults(&q);
+    q.use_expect_send = true;
+    q.expect_send_count = 1;
+    str_copy(q.expect_send[0].expect, sizeof q.expect_send[0].expect, "ready>");
+    str_copy(q.expect_send[0].send, sizeof q.expect_send[0].send, "run\r");
+    memset(&cap, 0, sizeof cap);
+    login_matcher_reset(&m, &q);
+    login_matcher_feed(&m, &q, "ready>", 6, login_capture_cb, &cap);
+    CHECK_STR_EQ(cap.buf, "run\r");
+
+    /* Disabled rules never send. */
+    q.use_expect_send = false;
+    memset(&cap, 0, sizeof cap);
+    login_matcher_reset(&m, &q);
+    login_matcher_feed(&m, &q, "ready>", 6, login_capture_cb, &cap);
+    CHECK_STR_EQ(cap.buf, "");
+
+    /* Long expect split across many chunks: keep suffix buffer bounded. */
+    Profile lr;
+    profile_init_defaults(&lr);
+    lr.use_expect_send = true;
+    lr.expect_send_count = 1;
+    char longexp[100];
+    memset(longexp, 'a', sizeof longexp - 1);
+    longexp[sizeof longexp - 1] = 0;
+    str_copy(lr.expect_send[0].expect, sizeof lr.expect_send[0].expect, longexp);
+    str_copy(lr.expect_send[0].send, sizeof lr.expect_send[0].send, "hit");
+    memset(&cap, 0, sizeof cap);
+    login_matcher_reset(&m, &lr);
+    for (int i = 0; i < 300; i++) login_matcher_feed(&m, &lr, "b", 1, login_capture_cb, &cap);
+    CHECK_STR_EQ(cap.buf, "");
+    login_matcher_feed(&m, &lr, longexp, strlen(longexp), login_capture_cb, &cap);
+    CHECK_STR_EQ(cap.buf, "hit\r");
+
+    /* Command script lines: trim, skip blank and '#' comments. */
+    const char *script = "# comment\r\n\r\n  ls -la  \r\necho hi\n# tail\n";
+    const char *cur = script;
+    char line[128];
+    CHECK(login_script_next_command(&cur, line, sizeof line));
+    CHECK_STR_EQ(line, "ls -la");
+    CHECK(login_script_next_command(&cur, line, sizeof line));
+    CHECK_STR_EQ(line, "echo hi");
+    CHECK(!login_script_next_command(&cur, line, sizeof line));
+
+    /* UTF-8 BOM script file read. */
+    wchar_t dir[MAX_PATH];
+    _snwprintf(dir, MAX_PATH, L"%ls\\logon_round", g_tmp);
+    CreateDirectoryW(dir, NULL);
+    wchar_t script_w[MAX_PATH];
+    _snwprintf(script_w, MAX_PATH, L"%ls\\Login.txt", dir);
+    write_file_utf8(script_w, "\xEF\xBB\xBF# header\r\nwhoami\r\n");
+    char *spath = wide_to_utf8(script_w);
+    size_t slen = 0;
+    char *stext = login_script_read_file(spath, &slen);
+    CHECK(stext != NULL);
+    if (stext) {
+        cur = stext;
+        CHECK(login_script_next_command(&cur, line, sizeof line));
+        CHECK_STR_EQ(line, "whoami");
+        CHECK(!login_script_next_command(&cur, line, sizeof line));
+        free(stext);
+    }
+    free(spath);
+
+    /* .xsh round trip: Xshell-style ExpectSend_Expect_/ExpectSend_Send_ keys. */
+    wchar_t path[MAX_PATH];
+    _snwprintf(path, MAX_PATH, L"%ls\\Logon.xsh", dir);
+    const char *fixture =
+        "[SessionInfo]\r\nVersion=5.2\r\nDescription=Xshell session file\r\n"
+        "[CONNECTION]\r\nHost=192.0.2.30\r\nPort=22\r\nProtocol=SSH\r\nDescription=\xE7\x99\xBB\xE5\xBD\x95\xE8\x84\x9A\xE6\x9C\xAC\r\n"
+        "[CONNECTION:AUTHENTICATION]\r\nUserName=alice\r\nMethod=0\r\n"
+        "UseExpectSend=1\r\nExpectSend_Count=2\r\n"
+        "ExpectSend_Expect_0=ogin:\r\nExpectSend_Send_0=root\r\n"
+        "ExpectSend_Expect_1=assword:\r\nExpectSend_Send_1=p@ss\r\n"
+        "UseInitScript=1\r\nScriptPath=D:\\scripts\\login.txt\r\n"
+        "[PlexShell]\r\nId=22222222-3333-4444-5555-666666666666\r\n";
+    write_file_utf8(path, fixture);
+    Profile xp;
+    CHECK(xsh_profile_load(path, &xp, NULL) == XSH_LOAD_OK);
+    CHECK(xp.use_expect_send);
+    CHECK(xp.expect_send_count == 2);
+    CHECK_STR_EQ(xp.expect_send[0].expect, "ogin:");
+    CHECK_STR_EQ(xp.expect_send[0].send, "root");
+    CHECK_STR_EQ(xp.expect_send[1].expect, "assword:");
+    CHECK_STR_EQ(xp.expect_send[1].send, "p@ss");
+    CHECK(xp.use_init_script);
+    CHECK_STR_EQ(xp.script_path, "D:\\scripts\\login.txt");
+
+    /* Shrink to one rule and rewrite: stale rule keys are removed. */
+    xp.expect_send_count = 1;
+    memset(&xp.expect_send[1], 0, sizeof xp.expect_send[1]);
+    xp.script_path[0] = 0;
+    xp.use_init_script = false;
+    StrBuf err;
+    sb_init(&err);
+    CHECK(xsh_profile_write(path, &xp, true, path, &err));
+    CHECK(err.len == 0);
+    sb_free(&err);
+    char *raw = read_file_utf8(path, NULL);
+    CHECK(raw != NULL);
+    if (raw) {
+        CHECK(strstr(raw, "UseExpectSend=1") != NULL);
+        CHECK(strstr(raw, "ExpectSend_Count=1") != NULL);
+        CHECK(strstr(raw, "ExpectSend_Expect_0=ogin:") != NULL);
+        CHECK(strstr(raw, "ExpectSend_Send_0=root") != NULL);
+        CHECK(strstr(raw, "ExpectSend_Expect_1=") == NULL);
+        CHECK(strstr(raw, "ExpectSend_Send_1=") == NULL);
+        CHECK(strstr(raw, "UseInitScript=0") != NULL);
+        CHECK(strstr(raw, "ScriptPath=D:\\scripts\\login.txt") == NULL);
+        free(raw);
+    }
+    Profile xq;
+    CHECK(xsh_profile_load(path, &xq, NULL) == XSH_LOAD_OK);
+    CHECK(xq.use_expect_send);
+    CHECK(xq.expect_send_count == 1);
+    CHECK_STR_EQ(xq.expect_send[0].expect, "ogin:");
+    CHECK_STR_EQ(xq.expect_send[0].send, "root");
+    CHECK(!xq.use_init_script);
+    CHECK_STR_EQ(xq.script_path, "");
+
+    /* Legacy ExpectSend_<n>_Expect / ExpectSend_<n>_Send variant also loads. */
+    const char *legacy =
+        "[CONNECTION]\r\nHost=192.0.2.31\r\nPort=22\r\nProtocol=SSH\r\n"
+        "[CONNECTION:AUTHENTICATION]\r\nUserName=bob\r\nMethod=0\r\n"
+        "UseExpectSend=1\r\nExpectSend_Count=1\r\n"
+        "ExpectSend_0_Expect=login:\r\nExpectSend_0_Send=admin\r\n";
+    write_file_utf8(path, legacy);
+    Profile lg;
+    CHECK(xsh_profile_load(path, &lg, NULL) == XSH_LOAD_OK);
+    CHECK(lg.use_expect_send);
+    CHECK(lg.expect_send_count == 1);
+    CHECK_STR_EQ(lg.expect_send[0].expect, "login:");
+    CHECK_STR_EQ(lg.expect_send[0].send, "admin");
+}
+
 static bool add_test_profile(Config *cfg, const char *name, const char *folder, const char *host) {
     Profile p;
     profile_init_defaults(&p);
@@ -2035,6 +2233,7 @@ int main(void) {
     test_x11_display();
     test_fwd_rules_xsh();
     test_proxy_xsh();
+    test_login_script();
     test_config_folders_links();
     test_settings_and_migration();
     test_settings_find_binding_merge();

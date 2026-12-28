@@ -140,7 +140,7 @@ static void fill_scheme_combo(HWND combo, const char *scheme_id) {
 
 /* ---------------- session properties dialog ---------------- */
 
-#define SESSION_PAGE_COUNT 8
+#define SESSION_PAGE_COUNT 9
 #define SESSION_PAGE_CONN  0
 #define SESSION_PAGE_AUTH  1
 #define SESSION_PAGE_TERM  2
@@ -149,6 +149,7 @@ static void fill_scheme_combo(HWND combo, const char *scheme_id) {
 #define SESSION_PAGE_SERIAL 5
 #define SESSION_PAGE_SSH_TUNNEL 6
 #define SESSION_PAGE_SSH_PROXY 7
+#define SESSION_PAGE_LOGIN_SCRIPT 8
 
 #define SESSION_RIGHT_X 120
 #define SESSION_RIGHT_Y 8
@@ -166,6 +167,8 @@ typedef struct {
     int cur_page;
     ForwardRule fwd[PLEX_MAX_FWD_RULES];
     int fwd_count;
+    ExpectSendRule expect_send[PLEX_MAX_EXPECT_SEND];
+    int expect_send_count;
 } SessionDlg;
 
 static HWND session_ctl(HWND dlg, int id) {
@@ -462,6 +465,156 @@ static void fwd_update_buttons(HWND dlg) {
     EnableWindow(session_ctl(dlg, IDC_FWD_DEL), sel >= 0);
 }
 
+/* ---------------- logon script rules (Expect/Send) ---------------- */
+
+typedef struct {
+    ExpectSendRule rule;
+    bool is_new;
+} ExpectRuleEditDlg;
+
+static void expect_rule_set_text(HWND dlg, int id, const char *text) {
+    wchar_t w[512];
+    utf8_to_wide_buf(text ? text : "", w, 512);
+    SetDlgItemTextW(dlg, id, w);
+}
+
+static INT_PTR CALLBACK expect_rule_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
+    ExpectRuleEditDlg *d = (ExpectRuleEditDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    switch (msg) {
+        case WM_INITDIALOG:
+            d = (ExpectRuleEditDlg *)lp;
+            SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)d);
+            center_dialog(dlg);
+            SetWindowTextW(dlg, d->is_new ? L"添加等待并发送规则" : L"编辑等待并发送规则");
+            expect_rule_set_text(dlg, IDC_ER_EXPECT, d->rule.expect);
+            expect_rule_set_text(dlg, IDC_ER_SEND, d->rule.send);
+            {
+                HWND e = GetDlgItem(dlg, IDC_ER_EXPECT);
+                SendMessageW(e, EM_SETSEL, 0, -1);
+                SetFocus(e);
+            }
+            return FALSE;
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            int code = HIWORD(wp);
+            if (id == IDOK) {
+                char buf[1024] = "";
+                get_utf8_text(dlg, IDC_ER_EXPECT, buf, sizeof buf);
+                trim_inplace(buf);
+                if (!buf[0]) {
+                    MessageBoxW(dlg, L"等待文本不能为空。", L"等待并发送规则", MB_OK | MB_ICONWARNING);
+                    SetFocus(GetDlgItem(dlg, IDC_ER_EXPECT));
+                    return TRUE;
+                }
+                if (strlen(buf) >= PLEX_EXPECT_LEN) {
+                    MessageBoxW(dlg, L"等待文本过长（最多 127 字节）。", L"等待并发送规则", MB_OK | MB_ICONWARNING);
+                    SetFocus(GetDlgItem(dlg, IDC_ER_EXPECT));
+                    return TRUE;
+                }
+                str_copy(d->rule.expect, sizeof d->rule.expect, buf);
+                get_utf8_text(dlg, IDC_ER_SEND, buf, sizeof buf);
+                trim_inplace(buf);
+                if (!buf[0]) {
+                    MessageBoxW(dlg, L"发送文本不能为空。", L"等待并发送规则", MB_OK | MB_ICONWARNING);
+                    SetFocus(GetDlgItem(dlg, IDC_ER_SEND));
+                    return TRUE;
+                }
+                if (strlen(buf) >= PLEX_SEND_LEN) {
+                    MessageBoxW(dlg, L"发送文本过长（最多 255 字节）。", L"等待并发送规则", MB_OK | MB_ICONWARNING);
+                    SetFocus(GetDlgItem(dlg, IDC_ER_SEND));
+                    return TRUE;
+                }
+                str_copy(d->rule.send, sizeof d->rule.send, buf);
+                EndDialog(dlg, 1);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                EndDialog(dlg, 0);
+                return TRUE;
+            }
+            (void)code;
+            break;
+        }
+        case WM_CLOSE:
+            EndDialog(dlg, 0);
+            return TRUE;
+        default:
+            break;
+    }
+    return FALSE;
+}
+
+static bool expect_rule_dialog(HWND parent, ExpectSendRule *rule, bool is_new) {
+    ExpectRuleEditDlg d;
+    memset(&d, 0, sizeof d);
+    d.rule = *rule;
+    d.is_new = is_new;
+    INT_PTR r = DialogBoxParamW(g_app.inst, MAKEINTRESOURCEW(IDD_EXPECT_RULE), parent, expect_rule_proc, (LPARAM)&d);
+    if (r == 1) {
+        *rule = d.rule;
+        return true;
+    }
+    return false;
+}
+
+static int es_list_selected(HWND list) {
+    return (int)SendMessageW(list, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
+}
+
+static void es_list_select_row(HWND list, int idx) {
+    LVITEMW st;
+    memset(&st, 0, sizeof st);
+    st.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+    st.state = 0;
+    SendMessageW(list, LVM_SETITEMSTATE, (WPARAM)-1, (LPARAM)&st);
+    if (idx >= 0) {
+        st.state = LVIS_SELECTED | LVIS_FOCUSED;
+        SendMessageW(list, LVM_SETITEMSTATE, (WPARAM)idx, (LPARAM)&st);
+        SendMessageW(list, LVM_ENSUREVISIBLE, (WPARAM)idx, FALSE);
+    }
+}
+
+static void es_list_refresh(SessionDlg *d, HWND list) {
+    if (!list) return;
+    SendMessageW(list, LVM_DELETEALLITEMS, 0, 0);
+    for (int i = 0; i < d->expect_send_count; i++) {
+        const ExpectSendRule *r = &d->expect_send[i];
+        wchar_t w1[512], w2[512];
+        utf8_to_wide_buf(r->expect, w1, 512);
+        utf8_to_wide_buf(r->send, w2, 512);
+        LVITEMW it;
+        memset(&it, 0, sizeof it);
+        it.mask = LVIF_TEXT;
+        it.iItem = i;
+        it.iSubItem = 0;
+        it.pszText = (LPWSTR)w1;
+        SendMessageW(list, LVM_INSERTITEMW, 0, (LPARAM)&it);
+        LVITEMW sub;
+        memset(&sub, 0, sizeof sub);
+        sub.iItem = i;
+        sub.iSubItem = 1;
+        sub.pszText = (LPWSTR)w2;
+        SendMessageW(list, LVM_SETITEMTEXTW, (WPARAM)i, (LPARAM)&sub);
+    }
+}
+
+static void es_update_buttons(HWND dlg) {
+    SessionDlg *d = (SessionDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    HWND list = session_ctl(dlg, IDC_ES_LIST);
+    int sel = list ? es_list_selected(list) : -1;
+    int count = d ? d->expect_send_count : 0;
+    EnableWindow(session_ctl(dlg, IDC_ES_EDIT), sel >= 0);
+    EnableWindow(session_ctl(dlg, IDC_ES_DEL), sel >= 0);
+    EnableWindow(session_ctl(dlg, IDC_ES_UP), sel > 0);
+    EnableWindow(session_ctl(dlg, IDC_ES_DOWN), sel >= 0 && sel < count - 1);
+}
+
+static void session_update_script_controls(HWND dlg) {
+    BOOL on = session_is_checked(dlg, IDC_ES_RUNSCRIPT);
+    EnableWindow(session_ctl(dlg, IDC_ES_SCRIPT), on);
+    EnableWindow(session_ctl(dlg, IDC_ES_BROWSE), on);
+}
+
 static int serial_enum_available(wchar_t ports[][32], int max) {
     int n = 0;
     HKEY key;
@@ -592,7 +745,7 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             MapDialogRect(dlg, &pr);
             static const int page_res[SESSION_PAGE_COUNT] = {
                 IDD_PAGE_CONN, IDD_PAGE_AUTH, IDD_PAGE_TERM, IDD_PAGE_APPEAR, IDD_PAGE_LOG, IDD_PAGE_SERIAL,
-                IDD_PAGE_SSH_TUNNEL, IDD_PAGE_SSH_PROXY
+                IDD_PAGE_SSH_TUNNEL, IDD_PAGE_SSH_PROXY, IDD_PAGE_LOGIN_SCRIPT
             };
             for (int i = 0; i < SESSION_PAGE_COUNT; i++) {
                 d->pages[i] = CreateDialogParamW(g_app.inst, MAKEINTRESOURCEW(page_res[i]),
@@ -772,6 +925,40 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             }
             fwd_update_buttons(dlg);
 
+            d->expect_send_count = d->p.expect_send_count;
+            if (d->expect_send_count < 0) d->expect_send_count = 0;
+            if (d->expect_send_count > PLEX_MAX_EXPECT_SEND) d->expect_send_count = PLEX_MAX_EXPECT_SEND;
+            memcpy(d->expect_send, d->p.expect_send, (size_t)d->expect_send_count * sizeof(ExpectSendRule));
+            {
+                HWND eslist = session_ctl(dlg, IDC_ES_LIST);
+                if (eslist) {
+                    SendMessageW(eslist, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LPARAM)LVS_EX_FULLROWSELECT);
+                    RECT lr;
+                    GetClientRect(eslist, &lr);
+                    int w = lr.right - lr.left;
+                    if (w < 80) w = 180;
+                    int cw0 = MulDiv(w, 42, 100);
+                    int cw1 = w - cw0 - 4;
+                    if (cw1 < 40) cw1 = 40;
+                    static const wchar_t *ecols[2] = {L"Expect", L"Send"};
+                    int cws[2] = {cw0, cw1};
+                    for (int i = 0; i < 2; i++) {
+                        LVCOLUMNW col;
+                        memset(&col, 0, sizeof col);
+                        col.mask = LVCF_TEXT | LVCF_WIDTH;
+                        col.pszText = (LPWSTR)ecols[i];
+                        col.cx = cws[i];
+                        SendMessageW(eslist, LVM_INSERTCOLUMNW, (WPARAM)i, (LPARAM)&col);
+                    }
+                    es_list_refresh(d, eslist);
+                }
+            }
+            session_set_checked(dlg, IDC_ES_ENABLE, d->p.use_expect_send);
+            session_set_checked(dlg, IDC_ES_RUNSCRIPT, d->p.use_init_script);
+            session_set_text(dlg, IDC_ES_SCRIPT, d->p.script_path);
+            session_update_script_controls(dlg);
+            es_update_buttons(dlg);
+
             session_update_auth_controls(dlg, am);
             session_update_proto_controls(dlg);
 
@@ -783,7 +970,8 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
 
             HWND tree = GetDlgItem(dlg, IDC_CAT_TREE);
             HTREEITEM hConn = session_tree_add(tree, NULL, L"连接", SESSION_PAGE_CONN);
-            session_tree_add(tree, hConn, L"用户身份验证", SESSION_PAGE_AUTH);
+            HTREEITEM hAuth = session_tree_add(tree, hConn, L"用户身份验证", SESSION_PAGE_AUTH);
+            session_tree_add(tree, hAuth, L"登录脚本", SESSION_PAGE_LOGIN_SCRIPT);
             session_tree_add(tree, hConn, L"串口", SESSION_PAGE_SERIAL);
             HTREEITEM hSsh = session_tree_add(tree, hConn, L"SSH", SESSION_PAGE_SSH_TUNNEL);
             session_tree_add(tree, hSsh, L"隧道", SESSION_PAGE_SSH_TUNNEL);
@@ -812,6 +1000,13 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                     return TRUE;
                 }
                 if (nm->code == LVN_ITEMCHANGED) fwd_update_buttons(dlg);
+            }
+            if (nm->idFrom == IDC_ES_LIST) {
+                if (nm->code == NM_DBLCLK) {
+                    SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(IDC_ES_EDIT, BN_CLICKED), 0);
+                    return TRUE;
+                }
+                if (nm->code == LVN_ITEMCHANGED) es_update_buttons(dlg);
             }
             return FALSE;
         }
@@ -886,6 +1081,89 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 session_get_text(dlg, IDC_PROXY_PORT, pbuf, sizeof pbuf);
                 trim_inplace(pbuf);
                 if (!pbuf[0]) session_set_text(dlg, IDC_PROXY_PORT, sel == PLEX_PROXY_HTTP ? "8080" : "1080");
+                return TRUE;
+            }
+            if (id == IDC_ES_RUNSCRIPT && code == BN_CLICKED) {
+                session_update_script_controls(dlg);
+                return TRUE;
+            }
+            if (id == IDC_ES_BROWSE && code == BN_CLICKED) {
+                wchar_t path[MAX_PATH];
+                HWND h = session_ctl(dlg, IDC_ES_SCRIPT);
+                path[0] = 0;
+                if (h) GetWindowTextW(h, path, MAX_PATH);
+                if (dialogs_browse_script(dlg, path, MAX_PATH) && h) SetWindowTextW(h, path);
+                return TRUE;
+            }
+            if (id == IDC_ES_ADD && code == BN_CLICKED) {
+                if (d->expect_send_count >= PLEX_MAX_EXPECT_SEND) {
+                    MessageBoxW(dlg, L"等待并发送规则数量已达上限 (32)。", L"登录脚本", MB_OK | MB_ICONINFORMATION);
+                    return TRUE;
+                }
+                ExpectSendRule r;
+                memset(&r, 0, sizeof r);
+                if (expect_rule_dialog(dlg, &r, true)) {
+                    d->expect_send[d->expect_send_count++] = r;
+                    HWND list = session_ctl(dlg, IDC_ES_LIST);
+                    es_list_refresh(d, list);
+                    es_list_select_row(list, d->expect_send_count - 1);
+                    es_update_buttons(dlg);
+                    if (list) SetFocus(list);
+                }
+                return TRUE;
+            }
+            if (id == IDC_ES_EDIT && code == BN_CLICKED) {
+                HWND list = session_ctl(dlg, IDC_ES_LIST);
+                int sel = list ? es_list_selected(list) : -1;
+                if (sel < 0 || sel >= d->expect_send_count) return TRUE;
+                ExpectSendRule r = d->expect_send[sel];
+                if (expect_rule_dialog(dlg, &r, false)) {
+                    d->expect_send[sel] = r;
+                    es_list_refresh(d, list);
+                    es_list_select_row(list, sel);
+                    es_update_buttons(dlg);
+                }
+                return TRUE;
+            }
+            if (id == IDC_ES_DEL && code == BN_CLICKED) {
+                HWND list = session_ctl(dlg, IDC_ES_LIST);
+                int sel = list ? es_list_selected(list) : -1;
+                if (sel < 0 || sel >= d->expect_send_count) return TRUE;
+                if (sel < d->expect_send_count - 1) {
+                    memmove(&d->expect_send[sel], &d->expect_send[sel + 1],
+                            (size_t)(d->expect_send_count - sel - 1) * sizeof(ExpectSendRule));
+                }
+                d->expect_send_count--;
+                memset(&d->expect_send[d->expect_send_count], 0, sizeof(ExpectSendRule));
+                es_list_refresh(d, list);
+                if (d->expect_send_count > 0) {
+                    es_list_select_row(list, sel < d->expect_send_count ? sel : d->expect_send_count - 1);
+                }
+                es_update_buttons(dlg);
+                return TRUE;
+            }
+            if (id == IDC_ES_UP && code == BN_CLICKED) {
+                HWND list = session_ctl(dlg, IDC_ES_LIST);
+                int sel = list ? es_list_selected(list) : -1;
+                if (sel <= 0 || sel >= d->expect_send_count) return TRUE;
+                ExpectSendRule tmp = d->expect_send[sel - 1];
+                d->expect_send[sel - 1] = d->expect_send[sel];
+                d->expect_send[sel] = tmp;
+                es_list_refresh(d, list);
+                es_list_select_row(list, sel - 1);
+                es_update_buttons(dlg);
+                return TRUE;
+            }
+            if (id == IDC_ES_DOWN && code == BN_CLICKED) {
+                HWND list = session_ctl(dlg, IDC_ES_LIST);
+                int sel = list ? es_list_selected(list) : -1;
+                if (sel < 0 || sel >= d->expect_send_count - 1) return TRUE;
+                ExpectSendRule tmp = d->expect_send[sel + 1];
+                d->expect_send[sel + 1] = d->expect_send[sel];
+                d->expect_send[sel] = tmp;
+                es_list_refresh(d, list);
+                es_list_select_row(list, sel + 1);
+                es_update_buttons(dlg);
                 return TRUE;
             }
             if (id == IDC_FWD_ADD && code == BN_CLICKED) {
@@ -1011,6 +1289,19 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
 
                 session_read_appearance(dlg, &np);
 
+                np.use_expect_send = session_is_checked(dlg, IDC_ES_ENABLE) != 0;
+                np.expect_send_count = d->expect_send_count;
+                if (np.expect_send_count < 0) np.expect_send_count = 0;
+                if (np.expect_send_count > PLEX_MAX_EXPECT_SEND) np.expect_send_count = PLEX_MAX_EXPECT_SEND;
+                memcpy(np.expect_send, d->expect_send, (size_t)np.expect_send_count * sizeof(ExpectSendRule));
+                if (np.expect_send_count < PLEX_MAX_EXPECT_SEND) {
+                    memset(&np.expect_send[np.expect_send_count], 0,
+                           (size_t)(PLEX_MAX_EXPECT_SEND - np.expect_send_count) * sizeof(ExpectSendRule));
+                }
+                np.use_init_script = session_is_checked(dlg, IDC_ES_RUNSCRIPT) != 0;
+                session_get_text(dlg, IDC_ES_SCRIPT, np.script_path, sizeof np.script_path);
+                trim_inplace(np.script_path);
+
                 np.proxy_enabled = session_is_checked(dlg, IDC_PROXY_ENABLE) != 0;
                 int pti = (int)SendMessageW(session_ctl(dlg, IDC_PROXY_TYPE), CB_GETCURSEL, 0, 0);
                 np.proxy_type = (pti >= PLEX_PROXY_SOCKS5 && pti <= PLEX_PROXY_HTTP) ? pti : PLEX_PROXY_SOCKS5;
@@ -1045,6 +1336,8 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 } else if (np.protocol != PLEX_PROTO_SERIAL && np.proxy_enabled &&
                            (!okp || pport < 1 || pport > 65535)) {
                     sb_append_str(&err, "代理端口必须是 1-65535 之间的数字。");
+                } else if (np.use_init_script && !np.script_path[0]) {
+                    sb_append_str(&err, "运行连接脚本时必须填写脚本文件路径。");
                 }
 
                 if (err.len == 0) {
@@ -2463,6 +2756,29 @@ bool dialogs_browse_key(HWND parent, wchar_t *path, size_t cap) {
     ofn.lpstrTitle = L"选择私钥文件";
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
     ofn.lpstrDefExt = L"pem";
+    if (!GetOpenFileNameW(&ofn)) return false;
+    wcsncpy(path, file, cap - 1);
+    path[cap - 1] = 0;
+    return true;
+}
+
+bool dialogs_browse_script(HWND parent, wchar_t *path, size_t cap) {
+    wchar_t file[MAX_PATH];
+    file[0] = 0;
+    if (path && path[0]) {
+        wcsncpy(file, path, MAX_PATH - 1);
+        file[MAX_PATH - 1] = 0;
+    }
+    OPENFILENAMEW ofn;
+    memset(&ofn, 0, sizeof ofn);
+    ofn.lStructSize = sizeof ofn;
+    ofn.hwndOwner = parent;
+    ofn.lpstrFilter = L"命令脚本 (*.txt;*.sh;*.cmd;*.bat)\0*.txt;*.sh;*.cmd;*.bat\0所有文件 (*.*)\0*.*\0\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrTitle = L"选择登录脚本";
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+    ofn.lpstrDefExt = L"txt";
     if (!GetOpenFileNameW(&ofn)) return false;
     wcsncpy(path, file, cap - 1);
     path[cap - 1] = 0;

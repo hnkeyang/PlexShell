@@ -849,6 +849,38 @@ int xsh_profile_load(const wchar_t *path, Profile *p, bool *id_added_out) {
         SecureZeroMemory(plain, sizeof plain);
     }
 
+    /* Logon scripts: Expect/Send rules + script run on connection. */
+    p->use_expect_send = field_bool(ini_get(doc, "CONNECTION:AUTHENTICATION", "UseExpectSend"), false);
+    p->use_init_script = field_bool(ini_get(doc, "CONNECTION:AUTHENTICATION", "UseInitScript"), false);
+    p->expect_send_count = 0;
+    int es_cnt = parse_int_field(ini_get(doc, "CONNECTION:AUTHENTICATION", "ExpectSend_Count"), 0);
+    if (es_cnt < 0) es_cnt = 0;
+    if (es_cnt > PLEX_MAX_EXPECT_SEND) es_cnt = PLEX_MAX_EXPECT_SEND;
+    for (int i = 0; i < es_cnt; i++) {
+        ExpectSendRule *r = &p->expect_send[i];
+        memset(r, 0, sizeof *r);
+        char key[64];
+        snprintf(key, sizeof key, "ExpectSend_Expect_%d", i);
+        const char *ev = ini_get(doc, "CONNECTION:AUTHENTICATION", key);
+        if (!ev) {
+            snprintf(key, sizeof key, "ExpectSend_%d_Expect", i);
+            ev = ini_get(doc, "CONNECTION:AUTHENTICATION", key);
+        }
+        if (ev) str_copy(r->expect, sizeof r->expect, ev);
+        snprintf(key, sizeof key, "ExpectSend_Send_%d", i);
+        const char *sv = ini_get(doc, "CONNECTION:AUTHENTICATION", key);
+        if (!sv) {
+            snprintf(key, sizeof key, "ExpectSend_%d_Send", i);
+            sv = ini_get(doc, "CONNECTION:AUTHENTICATION", key);
+        }
+        if (sv) str_copy(r->send, sizeof r->send, sv);
+        p->expect_send_count = i + 1;
+    }
+    p->script_path[0] = 0;
+    if ((v = ini_get(doc, "CONNECTION:AUTHENTICATION", "ScriptPath")) != NULL && v[0]) {
+        str_copy(p->script_path, sizeof p->script_path, v);
+    }
+
     if ((v = ini_get(doc, "PlexShell", "KeyPath")) != NULL && v[0]) {
         str_copy(p->key_path, sizeof p->key_path, v);
     } else if ((v = ini_get(doc, "CONNECTION:AUTHENTICATION", "UserKey")) != NULL && v[0]) {
@@ -1077,8 +1109,40 @@ bool xsh_profile_write(const wchar_t *path, const Profile *p, bool prefer_utf8, 
     SecureZeroMemory(pp, sizeof pp);
     SecureZeroMemory(b64, sizeof b64);
 
-    /* Connection proxy: StartUp/Proxy for Xshell compatibility, full settings
-       and the encrypted password in [PlexShell]. */
+    /* Logon scripts: Expect/Send rules + optional script run on connection. */
+    ini_set(doc, "CONNECTION:AUTHENTICATION", "UseExpectSend", p->use_expect_send ? "1" : "0");
+    ini_set(doc, "CONNECTION:AUTHENTICATION", "UseInitScript", p->use_init_script ? "1" : "0");
+    set_or_remove(doc, "CONNECTION:AUTHENTICATION", "ScriptPath", p->script_path);
+    {
+        int es_count = p->expect_send_count;
+        if (es_count < 0) es_count = 0;
+        if (es_count > PLEX_MAX_EXPECT_SEND) es_count = PLEX_MAX_EXPECT_SEND;
+        int old_es = parse_int_field(ini_get(doc, "CONNECTION:AUTHENTICATION", "ExpectSend_Count"), 0);
+        if (old_es < 0) old_es = 0;
+        if (old_es > 256) old_es = 256;
+        if (old_es < es_count) old_es = es_count;
+        for (int i = es_count; i < old_es; i++) {
+            char key[64];
+            snprintf(key, sizeof key, "ExpectSend_Expect_%d", i);
+            ini_remove(doc, "CONNECTION:AUTHENTICATION", key);
+            snprintf(key, sizeof key, "ExpectSend_Send_%d", i);
+            ini_remove(doc, "CONNECTION:AUTHENTICATION", key);
+            snprintf(key, sizeof key, "ExpectSend_%d_Expect", i);
+            ini_remove(doc, "CONNECTION:AUTHENTICATION", key);
+            snprintf(key, sizeof key, "ExpectSend_%d_Send", i);
+            ini_remove(doc, "CONNECTION:AUTHENTICATION", key);
+        }
+        snprintf(num, sizeof num, "%d", es_count);
+        ini_set(doc, "CONNECTION:AUTHENTICATION", "ExpectSend_Count", num);
+        for (int i = 0; i < es_count; i++) {
+            const ExpectSendRule *r = &p->expect_send[i];
+            char key[64];
+            snprintf(key, sizeof key, "ExpectSend_Expect_%d", i);
+            ini_set(doc, "CONNECTION:AUTHENTICATION", key, r->expect);
+            snprintf(key, sizeof key, "ExpectSend_Send_%d", i);
+            ini_set(doc, "CONNECTION:AUTHENTICATION", key, r->send);
+        }
+    }
     int ptype = p->proxy_type;
     if (ptype < PLEX_PROXY_SOCKS5 || ptype > PLEX_PROXY_HTTP) ptype = PLEX_PROXY_SOCKS5;
     bool proxy_has_cfg = p->proxy_host[0] || p->proxy_enabled || p->proxy_user[0];

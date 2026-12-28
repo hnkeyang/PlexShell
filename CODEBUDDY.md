@@ -32,7 +32,7 @@ cmake --build build
 ./build/plex_tests.exe
 ```
 
-- 期望测试输出：`plex_tests: 786 checks, 0 failures`。
+- 期望测试输出：`plex_tests: 844 checks, 0 failures`。
 - 构建产物：`build/PlexShell.exe`（主程序）、`build/plex_tests.exe`（单元测试）。
 - **每次编译完成后都要安装到 `D:\apps\PlexShell\PlexShell.exe`**：先结束正在运行的 `PlexShell` 进程，再复制 `build\PlexShell.exe` 覆盖该文件（单测通过后执行）。
 - 首次配置前需安装 MSYS2 包：`mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,libssh2,openssl,libvterm}`。
@@ -57,6 +57,7 @@ src/
     logger.c/.h      TXT / HTML(ANSI 颜色+时间戳) 日志状态机
     zmodem.c/.h      ZMODEM 协议：ZLIB 无关的 CRC16/CRC32、HEX/ZBIN/ZBIN32、子包、rz/sz 收发与取消
     x11.c/.h         X DISPLAY 解析（主机/显示号/屏幕号 → 本地 TCP 端口）
+    login_script.c/.h 登录脚本：Expect/Send 流式匹配器、脚本文件读取与命令行切分
     style.h          经典浅色主题颜色、尺寸常量
   term/
     term.c/.h        libvterm 封装、滚动缓冲、快照、输入/鼠标编码、复制与选词、粘贴标记
@@ -69,7 +70,7 @@ src/
     render.c         Direct2D / DirectWrite 终端渲染（Consolas + 微软雅黑 CJK 回退）
     dialogs.c        会话属性/快速连接/选项(常规/键盘和鼠标/ZMODEM)/按键对应编辑/启动会话选择/密码提示/主机密钥确认/文件选择(含多选)/目录选择
     resource.h、resources.rc、resources.manifest
-tests/test_main.c    单元测试（当前 786 项检查）
+tests/test_main.c    单元测试（当前 844 项检查）
 docs/design.md       第一阶段详细设计文档（13 章）
 README.md            使用说明、快捷键、配置路径与路线图
 ```
@@ -83,6 +84,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 - **X11 转发（X DISPLAY）**：会话属性 `连接 → SSH → 隧道` 页设置 `Profile.forward_x11` / `Profile.x11_display`（默认 `localhost:0.0`），`.xsh` 对应 `[CONNECTION:SSH] ForwardX11` / `Display`（`ForwardToXmanager=0`）。连接并分配 PTY 后调用 `libssh2_channel_x11_req_ex` 请求转发；`LIBSSH2_CALLBACK_X11` 回调（`SshShared` 作为 abstract，回调与转发均受 `sh->cs` 保护）连接本地 X 服务器（`localhost` 优先解析 `127.0.0.1`，59535 以内的显示号 → 6000+N）并加入 `SshShared.x11_relays`；worker 每轮主循环调用 `x11_pump_shared` 做非阻塞双向中继（`OutBuf` 处理 EAGAIN/窗口满与部分写），本地/远端 EOF 后关闭通道，最后一个共享引用释放前 `x11_free_all_locked` 清理所有 X11 通道与 socket。已在本机 Xming 上验证 `xeyes` 显示。
 - **TCP/IP 转移（SSH 端口转发）**：`Profile.fwd_rules[32]` / `fwd_count`（`ForwardRule{type,source,port,local_only,host,target_port,description}`，`PLEX_FWD_LOCAL=0` 本地拨出、`PLEX_FWD_REMOTE=1` 远程传入、`PLEX_FWD_DYNAMIC=2` 动态 SOCKS4/4a/5），`.xsh` 兼容 `[CONNECTION:SSH]` 的 `FwdReqCount` 与 `FwdReq_<n>_{Incoming,Source,Port,LocalOnly,Host,HostPort,Description}`（动态规则按 Xshell 约定写空 Host 与 HostPort=0，写回时清除多余的旧规则键）。隧道页 `IDD_PAGE_SSH_TUNNEL` 提供 TCP/IP转移 列表（类型/侦听端口/目标/说明）与添加/编辑/删除按钮，`IDD_FWD_RULE` 规则对话框在动态类型时置灰目标主机/端口。`session.c` 在 `connected:` 调用 `fwd_apply_profile_rules` 绑定规则（去重、无效/绑定失败发 `SEV_NOTICE` 事件在状态栏提示）；`SshShared.fwd_rules` 保存本地监听 socket/事件与远端 `LIBSSH2_LISTENER`，`SshShared.fwd_conns` 保存每条转发连接（`FwdConn{rule,state,sock,ev,channel,to_remote,to_local,target_host,target_port,...}`，阶段 `FC_SOCKS/FC_NEED_OPEN/FC_OPENING/FC_LOCAL_CONNECT/FC_RELAY/FC_CLOSING`，最多 128 条）；`fwd_pump_shared` 在 worker 主循环每轮持 `sh->cs` 执行，本地 `accept` → `libssh2_channel_direct_tcpip_ex` 单向串行打开通道（非阻塞 EAGAIN 重试），远程 `libssh2_channel_forward_accept` → 非阻塞连接本机目标，动态模式在本地完成 SOCKS4/4a/5 协商并解析目标后复用同一通道；等待句柄集合包含监听与连接事件，存在 fwd 连接时等待超时 5ms。`shared_release` 在释放会话前调用 `fwd_free_all_locked` 关闭全部连接、监听 socket 与远端 listener。
 - **SSH 通过代理连接**：`Profile` 增加 `proxy_enabled` / `proxy_type`（`PLEX_PROXY_SOCKS5=0`、`SOCKS4=1`、`SOCKS4A=2`、`HTTP=3`）/ `proxy_host` / `proxy_port`（默认 1080）/ `proxy_user` / `remember_proxy_pass` / `proxy_pass_enc`（内存 DPAPI，`.xsh` 用 `xsh_password_encrypt` 加密）；`.xsh` 写 `[CONNECTION:PROXY] StartUp/Proxy=host:port` 兼容标记与 `[PlexShell] ProxyType/ProxyHost/ProxyPort/ProxyUser/ProxyPass`，读取优先私有字段，纯 `StartUp=1` + `Proxy=host:port` 回退为 SOCKS5。会话属性 `连接 → SSH → 代理` 页（`IDD_PAGE_SSH_PROXY`）：`IDC_PROXY_ENABLE` 复选框联动禁用类型/主机/端口/用户名/密码（`session_update_proxy_controls`）。`session.c` 的 `tcp_connect` 在代理启用且非串口协议时先用非阻塞 `tcp_open_host` 连接代理，再经 `proxy_handshake` 完成 SOCKS5（无认证/RFC 1929 用户名密码，IPv4/IPv6/域名目标）、SOCKS4（本地解析 IPv4）/SOCKS4A（远端解析域名）、HTTP CONNECT（Basic 认证，逐字节读取响应头避免吞掉 SSH banner），15 秒握手超时并可取消，失败错误带具体阶段；成功后恢复阻塞超时设置返回隧道 socket 继续 libssh2 握手。
+- **登录脚本**：`Profile` 增加 `use_expect_send` / `expect_send[32]`（`ExpectSendRule{expect[128], send[256]}`）/ `expect_send_count` / `use_init_script` / `script_path[512]`，`.xsh` `[CONNECTION:AUTHENTICATION]` 兼容 `UseExpectSend` / `ExpectSend_Count` / `ExpectSend_Expect_<n>` / `ExpectSend_Send_<n>` / `UseInitScript` / `ScriptPath`（读取回退 `ExpectSend_<n>_Expect` / `ExpectSend_<n>_Send`；写回删除多余旧规则键）。`src/core/login_script.c` 提供 `LoginMatcher`（保留后缀缓冲区、大小写不敏感匹配、规则顺序各触发一次、命中后发送文本并补 `\r`）、`login_script_read_file`（≤256 KB，UTF-16 LE BOM/UTF-8 BOM/UTF-8）与 `login_script_next_command`（逐行去空白、跳过空行与 `#` 注释）。`session.c` 在 `ssh_emit_term` 入口喂终端输出（ZMODEM 帧不喂），连接成功后 4 条路径（SSH 主连接、共享 SSH Channel、Telnet、串口）调用 `login_script_begin` 启动匹配与脚本；worker 主循环调用 `login_script_tick` 以约 150 ms 间隔发送脚本命令（脚本读取失败投递 `SEV_NOTICE`），SSH 等待超时在脚本活动期间缩短为 20 ms。会话属性 `连接 → 用户身份验证 → 登录脚本` 页（`IDD_PAGE_LOGIN_SCRIPT`，`IDC_ES_*`）与规则编辑对话框（`IDD_EXPECT_RULE`，`IDC_ER_EXPECT` / `IDC_ER_SEND`）支持添加/编辑/删除/上移/下移与脚本路径浏览/校验。
 - **安全**：`.xsh` 的 `Password=` / `Passphrase=` 字段使用与 Xshell 5.1/5.2 兼容的加密（RC4 密钥 = `SHA256(当前 Windows 用户 SID)`，密文 = RC4(明文) ‖ SHA256(明文)，Base64）保存，不落明文；读取兼容 Xshell 5.3–7.0（`SHA256(用户名+SID)`）、5.1/5.2、7.1 反转变体及更早固定密钥版本；内存中的 `Profile.password_enc` / `passphrase_enc` 仍为 DPAPI+Base64 瞬态值（仅用于对话框/会话传递，不写入磁盘）。`known_hosts` 使用 BCrypt SHA-256 指纹 `SHA256:<base64无填充>`，未知主机弹窗确认，密钥不匹配直接拒绝。
 - **持久化与会话目录**：默认数据目录 `%APPDATA%\PlexShell`（`PLEXSHELL_DATA_DIR` 可覆盖）；全局设置存 `settings.ini`；会话存 `<会话目录>/<文件夹>/<名称>.xsh`（子目录即文件夹，`Links` 目录即链接栏，`folder.ini` 标记文件夹，最大会话数 `PLEX_MAX_PROFILES=1024`）。`profile_add/update/delete` 直接落盘/移动/删除 `.xsh`；不再读取或迁移旧 `settings.json`、`sessions.json`。`.xsh` 保留未知节/键与顺序，`[SessionInfo]` 写 PlexShell 自己的 `Version=0.1.0` / `Description=PlexShell session file`，`[PlexShell]` 仅存少量专有字段（`Id`、`KeyPath`、`ColorScheme`、`CursorStyle`、`LogFormat`、`LogDir`、`LogRaw`、`LogPromptPath`、`ProxyType`、`ProxyHost`、`ProxyPort`、`ProxyUser`、`ProxyPass`）。写入使用原子写。`known_hosts` 位于 `%LOCALAPPDATA%\PlexShell\known_hosts`。
 - **终端**：libvterm 0.3.3 负责解析与屏幕状态；自研滚动缓冲、选区、软换行复制、宽字符（尾格 `chars[0]==0xFFFFFFFF`）、鼠标上报（SGR 1006）、bracketed paste、IME 内联组合。
@@ -103,9 +105,10 @@ README.md            使用说明、快捷键、配置路径与路线图
 
 ## 当前进度与验证状态
 
-- 第一阶段功能已实现并提交；单元测试 **786/786 通过**。
+- 第一阶段功能已实现并提交；单元测试 **844/844 通过**。
 - SSH X11 转发（X DISPLAY）与 TCP/IP 转移（本地/远程/动态 SOCKS4/4a/5）已验证：本机 Xming 显示 `xeyes`；真实 SSH 服务器（192.168.23.6:61555）端到端测试本地转发取远端 SSH banner、远程转发访问本机 HTTP 服务、动态 SOCKS5（IPv4/域名）、SOCKS4/4a 访问远端 HTTP 服务及失败回码；隧道页与转移规则对话框在隔离数据目录下截图检查（动态类型置灰目标字段）。
 - SSH 通过代理连接已验证：`test_proxy_xsh` 覆盖 `.xsh` 代理字段/密码加密/兼容回退与 DPAPI；端到端使用本地临时测试代理（SOCKS5 无认证与用户名密码认证、SOCKS4、SOCKS4A、HTTP、HTTP Basic 认证）连接真实 SSH 服务器（192.168.23.6:61555）认证成功并执行远端命令，同时验证认证缺失/错误、目标拒绝、代理拒绝的错误提示；代理页在隔离数据目录下截图检查（Xshell 风格布局、树节点“连接 → SSH → 代理”、控件联动）。
+- 登录脚本已验证：`test_login_script` 单元测试（默认值、分块/单块多规则匹配、大小写不敏感、规则仅触发一次、Send 末尾回车处理、禁用状态、长 Expect 有界缓冲、脚本命令行 trim/注释跳过、UTF-8 BOM 读取、`.xsh` 读写与旧键命名兼容、缩减规则删除旧键）；模拟 Telnet 服务器端到端验证 Expect/Send 自动登录与连接后运行脚本命令；会话属性“连接 → 用户身份验证 → 登录脚本”页、规则对话框与添加规则写回 `.xsh` 经 GUI 截图/自动化验证。
 - 会话目录改为 `.xsh` 单文件布局；用真实 Xshell 会话目录副本验证过 84 个会话加载、密码全部解密成功、回写仅新增/更新预期字段并保留未知键与 CP936/UTF-8 编码。GUI 中会话文件夹右键（新建会话/子文件夹/重命名/删除）、会话右键（添加到链接栏/移动到文件夹）及 `settings.ini` 迁移的实机界面操作待补测。
 - 已做 GUI 冒烟（窗口/菜单/工具栏/标签栏/会话管理器/状态栏、会话属性与快速连接对话框、左右与上下分屏、关闭窗格、多标签、面板显隐、状态栏列行变化、连接失败错误提示、干净退出）。
 - ZMODEM 已验证：`test_zmodem` 单元测试（CRC 向量/HEX 头/取消序列/内存回环双文件/失败后残留流排空/ZCAN 结束排空/对端丢失 `OO` 时由提示符或超时完成）、与真实 `lrzsz` 0.12.21 双向互操作、模拟 SSH 会话 GUI 端到端（`sz` 下载双文件、`rz` 上传、取消对话框发送 CAN 序列、进度窗口含百分比/速度/进度条、下载“打开所在文件夹”、上传/下载分别记住上次目录、传输窗口内“传输完成后自动关闭此窗口”复选框即时保存并生效，SHA-256 一致）；并在真实 SSH 服务器（Ubuntu 18.04，lrzsz 0.12.21rc）下载 100 MB 文件多次验证成功/自动关闭/取消排空/完成后 shell 可用。
