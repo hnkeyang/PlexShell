@@ -39,6 +39,55 @@ typedef struct X11Relay {
     struct X11Relay *next;
 } X11Relay;
 
+/* One active TCP/IP forwarding rule bound on this SSH connection. */
+typedef struct FwdRuleAct {
+    int type;
+    char source[128];
+    int port;
+    bool local_only;
+    char host[256];
+    int target_port;
+    char description[128];
+    SOCKET listen_sock; /* local listener (local/dynamic) */
+    WSAEVENT listen_ev;
+    LIBSSH2_LISTENER *remote_listener; /* remote listener (remote) */
+    struct FwdRuleAct *next;
+} FwdRuleAct;
+
+/* One forwarded connection (local/dynamic client socket or remote forwarded
+   channel paired with a local target socket). All fields are protected by
+   SshShared.cs and driven by fwd_pump_shared(). */
+enum {
+    FC_SOCKS = 0,       /* dynamic: reading SOCKS4/5 handshake */
+    FC_NEED_OPEN = 1,   /* local/dynamic: waiting to open direct-tcpip */
+    FC_OPENING = 2,     /* direct-tcpip open request in progress */
+    FC_LOCAL_CONNECT = 3, /* remote forwarding: connecting to local target */
+    FC_RELAY = 4,       /* bidirectional data relay */
+    FC_CLOSING = 5      /* flushing a SOCKS failure reply before close */
+};
+
+typedef struct FwdConn {
+    FwdRuleAct *rule;
+    int state;
+    SOCKET sock;
+    WSAEVENT ev;
+    LIBSSH2_CHANNEL *channel;
+    OutBuf to_remote;
+    OutBuf to_local;
+    char target_host[256];
+    int target_port;
+    bool sock_eof;
+    bool chan_eof;
+    bool eof_sent;
+    bool dead;
+    uint64_t deadline;
+    int socks_ver;
+    int socks_step;
+    char socks_buf[600];
+    size_t socks_len;
+    struct FwdConn *next;
+} FwdConn;
+
 /* Refcounted SSH transport shared by duplicated SSH channels. Every libssh2
    and socket operation on the connection is serialized by `cs`. */
 typedef struct SshShared {
@@ -55,6 +104,10 @@ typedef struct SshShared {
     char x11_display[128];
     X11Relay *x11_relays;
     volatile LONG x11_count;
+    /* TCP/IP forwarding state shared by all channels on this SSH connection. */
+    FwdRuleAct *fwd_rules;
+    FwdConn *fwd_conns;
+    int fwd_conn_count;
     /* Event handles retired from closed relays; kept open until the shared
        connection is released so a worker waiting on a snapshot never touches
        a closed/reused handle. */
@@ -298,6 +351,8 @@ static SshShared *shared_create(LIBSSH2_SESSION *ssh, SOCKET sock) {
 }
 
 static void x11_free_all_locked(SshShared *sh);
+static void fwd_free_all_locked(SshShared *sh);
+static void shared_free_retired_events_locked(SshShared *sh);
 
 static void shared_mark_dead_locked(SshShared *sh, int state, const char *text) {
     if (!sh) return;
@@ -312,6 +367,8 @@ static void shared_release(SshShared *sh) {
     if (InterlockedDecrement(&sh->refs) > 0) return;
     EnterCriticalSection(&sh->cs);
     x11_free_all_locked(sh);
+    fwd_free_all_locked(sh);
+    shared_free_retired_events_locked(sh);
     LIBSSH2_SESSION *ssh = sh->ssh;
     SOCKET sock = sh->sock;
     sh->ssh = NULL;
@@ -1028,7 +1085,7 @@ static void x11_close_channel_locked(SshShared *sh, X11Relay *r) {
     }
 }
 
-static void x11_retire_event_locked(SshShared *sh, WSAEVENT ev) {
+static void shared_retire_event_locked(SshShared *sh, WSAEVENT ev) {
     if (!sh || ev == WSA_INVALID_EVENT) return;
     WSAResetEvent(ev);
     if (sh->retired_count == sh->retired_cap) {
@@ -1046,7 +1103,7 @@ static void x11_relay_destroy_locked(SshShared *sh, X11Relay *r) {
     }
     if (r->channel) x11_close_channel_locked(sh, r);
     if (r->ev != WSA_INVALID_EVENT) {
-        x11_retire_event_locked(sh, r->ev);
+        shared_retire_event_locked(sh, r->ev);
         r->ev = WSA_INVALID_EVENT;
     }
     if (r->sock != INVALID_SOCKET) {
@@ -1059,6 +1116,17 @@ static void x11_relay_destroy_locked(SshShared *sh, X11Relay *r) {
     free(r);
 }
 
+static void shared_free_retired_events_locked(SshShared *sh) {
+    if (!sh) return;
+    for (size_t i = 0; i < sh->retired_count; i++) {
+        if (sh->retired_events[i] != WSA_INVALID_EVENT) WSACloseEvent(sh->retired_events[i]);
+    }
+    free(sh->retired_events);
+    sh->retired_events = NULL;
+    sh->retired_count = 0;
+    sh->retired_cap = 0;
+}
+
 static void x11_free_all_locked(SshShared *sh) {
     if (!sh) return;
     while (sh->x11_relays) {
@@ -1068,13 +1136,6 @@ static void x11_free_all_locked(SshShared *sh) {
         x11_relay_destroy_locked(sh, r);
     }
     InterlockedExchange(&sh->x11_count, 0);
-    for (size_t i = 0; i < sh->retired_count; i++) {
-        if (sh->retired_events[i] != WSA_INVALID_EVENT) WSACloseEvent(sh->retired_events[i]);
-    }
-    free(sh->retired_events);
-    sh->retired_events = NULL;
-    sh->retired_count = 0;
-    sh->retired_cap = 0;
 }
 
 static void x11_flush_to_remote_locked(X11Relay *r) {
@@ -1244,6 +1305,26 @@ static DWORD shared_collect_wait_handles_locked(SshShared *sh, HANDLE *out, DWOR
             break;
         }
     }
+    if (!*truncated) {
+        for (FwdRuleAct *rule = sh->fwd_rules; rule; rule = rule->next) {
+            if (rule->listen_ev == WSA_INVALID_EVENT) continue;
+            if (n < cap) out[n++] = (HANDLE)rule->listen_ev;
+            else {
+                *truncated = true;
+                break;
+            }
+        }
+    }
+    if (!*truncated) {
+        for (FwdConn *c = sh->fwd_conns; c; c = c->next) {
+            if (c->ev == WSA_INVALID_EVENT) continue;
+            if (n < cap) out[n++] = (HANDLE)c->ev;
+            else {
+                *truncated = true;
+                break;
+            }
+        }
+    }
     return n;
 }
 
@@ -1259,6 +1340,789 @@ static void shared_clear_net_events(SshShared *sh) {
             WSANETWORKEVENTS ne;
             WSAEnumNetworkEvents(r->sock, r->ev, &ne);
         }
+    }
+    for (FwdRuleAct *rule = sh->fwd_rules; rule; rule = rule->next) {
+        if (rule->listen_sock != INVALID_SOCKET && rule->listen_ev != WSA_INVALID_EVENT) {
+            WSANETWORKEVENTS ne;
+            WSAEnumNetworkEvents(rule->listen_sock, rule->listen_ev, &ne);
+        }
+    }
+    for (FwdConn *c = sh->fwd_conns; c; c = c->next) {
+        if (c->sock != INVALID_SOCKET && c->ev != WSA_INVALID_EVENT) {
+            WSANETWORKEVENTS ne;
+            WSAEnumNetworkEvents(c->sock, c->ev, &ne);
+        }
+    }
+    LeaveCriticalSection(&sh->cs);
+}
+
+/* ---------------- TCP/IP forwarding (Local / Remote / Dynamic SOCKS4/5) ---------------- */
+
+#define FWD_MAX_CONNS 128
+
+static bool fwd_rule_valid(const ForwardRule *r) {
+    if (!r) return false;
+    if (r->type != PLEX_FWD_LOCAL && r->type != PLEX_FWD_REMOTE && r->type != PLEX_FWD_DYNAMIC) return false;
+    if (r->port < 1 || r->port > 65535) return false;
+    if (r->type != PLEX_FWD_DYNAMIC) {
+        if (!r->host[0]) return false;
+        if (r->target_port < 1 || r->target_port > 65535) return false;
+    }
+    return true;
+}
+
+static const char *fwd_local_bind_host(const ForwardRule *r) {
+    if (r->local_only) return "127.0.0.1";
+    if (!r->source[0] || str_ieq(r->source, "localhost")) return "127.0.0.1";
+    if (str_ieq(r->source, "*") || str_ieq(r->source, "any")) return "0.0.0.0";
+    return r->source;
+}
+
+static const char *fwd_remote_bind_host(const ForwardRule *r) {
+    if (r->local_only) return "127.0.0.1";
+    if (!r->source[0] || str_ieq(r->source, "localhost")) return "localhost";
+    if (str_ieq(r->source, "*") || str_ieq(r->source, "any")) return "*";
+    return r->source;
+}
+
+static SOCKET fwd_listen_local(const ForwardRule *rule, char *err, size_t err_cap) {
+    const char *host = fwd_local_bind_host(rule);
+    char portstr[16];
+    snprintf(portstr, sizeof portstr, "%d", rule->port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    hints.ai_flags = AI_PASSIVE;
+    struct addrinfo *res = NULL;
+    if (getaddrinfo(host, portstr, &hints, &res) != 0 || !res) {
+        snprintf(err, err_cap, "无法解析侦听地址 \"%s\"", host);
+        return INVALID_SOCKET;
+    }
+    SOCKET result = INVALID_SOCKET;
+    int last = 0;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        SOCKET s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (s == INVALID_SOCKET) {
+            last = WSAGetLastError();
+            continue;
+        }
+        if (bind(s, ai->ai_addr, (int)ai->ai_addrlen) == 0 && listen(s, SOMAXCONN) == 0) {
+            result = s;
+            break;
+        }
+        last = WSAGetLastError();
+        closesocket(s);
+    }
+    freeaddrinfo(res);
+    if (result == INVALID_SOCKET) {
+        if (last == WSAEADDRINUSE) snprintf(err, err_cap, "端口 %d 已被占用", rule->port);
+        else if (last == WSAEACCES) snprintf(err, err_cap, "没有权限侦听端口 %d", rule->port);
+        else snprintf(err, err_cap, "无法侦听 %s:%d (Winsock 错误 %d)", host, rule->port, last);
+    }
+    return result;
+}
+
+static void fwd_close_channel_locked(SshShared *sh, LIBSSH2_CHANNEL *channel) {
+    if (!channel) return;
+    if (sh && sh->ssh) {
+        libssh2_session_set_timeout(sh->ssh, 500);
+        libssh2_session_set_blocking(sh->ssh, 1);
+        DWORD short_to = 500;
+        if (sh->sock != INVALID_SOCKET) {
+            setsockopt(sh->sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&short_to, sizeof short_to);
+            setsockopt(sh->sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&short_to, sizeof short_to);
+        }
+        libssh2_channel_send_eof(channel);
+        libssh2_channel_close(channel);
+        libssh2_channel_free(channel);
+        if (!InterlockedCompareExchange(&sh->dead, 0, 0)) {
+            DWORD normal_to = 20000;
+            if (sh->sock != INVALID_SOCKET) {
+                setsockopt(sh->sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&normal_to, sizeof normal_to);
+                setsockopt(sh->sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&normal_to, sizeof normal_to);
+            }
+            libssh2_session_set_timeout(sh->ssh, 0);
+            libssh2_session_set_blocking(sh->ssh, 0);
+        }
+    } else {
+        libssh2_channel_free(channel);
+    }
+}
+
+static void fwd_conn_destroy_locked(SshShared *sh, FwdConn *c) {
+    if (!c) return;
+    if (c->sock != INVALID_SOCKET && c->ev != WSA_INVALID_EVENT) {
+        WSAEventSelect(c->sock, NULL, 0);
+    }
+    if (c->channel) fwd_close_channel_locked(sh, c->channel);
+    if (c->ev != WSA_INVALID_EVENT) {
+        shared_retire_event_locked(sh, c->ev);
+        c->ev = WSA_INVALID_EVENT;
+    }
+    if (c->sock != INVALID_SOCKET) {
+        closesocket(c->sock);
+        c->sock = INVALID_SOCKET;
+    }
+    ob_free(&c->to_remote);
+    ob_free(&c->to_local);
+    if (sh && sh->fwd_conn_count > 0) sh->fwd_conn_count--;
+    free(c);
+}
+
+static void fwd_free_all_locked(SshShared *sh) {
+    if (!sh) return;
+    while (sh->fwd_conns) {
+        FwdConn *c = sh->fwd_conns;
+        sh->fwd_conns = c->next;
+        c->next = NULL;
+        fwd_conn_destroy_locked(sh, c);
+    }
+    while (sh->fwd_rules) {
+        FwdRuleAct *r = sh->fwd_rules;
+        sh->fwd_rules = r->next;
+        if (r->listen_sock != INVALID_SOCKET && r->listen_ev != WSA_INVALID_EVENT) {
+            WSAEventSelect(r->listen_sock, NULL, 0);
+        }
+        if (r->listen_sock != INVALID_SOCKET) closesocket(r->listen_sock);
+        if (r->listen_ev != WSA_INVALID_EVENT) {
+            shared_retire_event_locked(sh, r->listen_ev);
+            r->listen_ev = WSA_INVALID_EVENT;
+        }
+        if (r->remote_listener && sh->ssh && !InterlockedCompareExchange(&sh->dead, 0, 0)) {
+            (void)libssh2_channel_forward_cancel(r->remote_listener);
+            r->remote_listener = NULL;
+        }
+        free(r);
+    }
+    sh->fwd_conn_count = 0;
+}
+
+static FwdConn *fwd_conn_new_locked(SshShared *sh, FwdRuleAct *rule, SOCKET sock, LIBSSH2_CHANNEL *channel,
+                                    int state) {
+    FwdConn *c = xcalloc(1, sizeof *c);
+    c->rule = rule;
+    c->state = state;
+    c->sock = sock;
+    c->ev = WSA_INVALID_EVENT;
+    c->channel = channel;
+    c->socks_ver = 0;
+    c->deadline = now_ms() + 10000;
+    if (sock != INVALID_SOCKET) {
+        u_long nb = 1;
+        ioctlsocket(sock, FIONBIO, &nb);
+        c->ev = WSACreateEvent();
+        if (c->ev == WSA_INVALID_EVENT || WSAEventSelect(sock, c->ev, FD_READ | FD_WRITE | FD_CLOSE) != 0) {
+            if (c->ev != WSA_INVALID_EVENT) {
+                WSACloseEvent(c->ev);
+                c->ev = WSA_INVALID_EVENT;
+            }
+        }
+    }
+    c->next = sh->fwd_conns;
+    sh->fwd_conns = c;
+    sh->fwd_conn_count++;
+    return c;
+}
+
+/* Queue a SOCKS success/failure reply for the current client. */
+static void fwd_queue_socks_reply(FwdConn *c, bool ok, unsigned char v5err) {
+    if (c->socks_ver == 5) {
+        unsigned char rep[10] = {5, ok ? 0 : (unsigned char)(v5err ? v5err : 5), 0, 1, 0, 0, 0, 0, 0, 0};
+        ob_append(&c->to_local, (const char *)rep, sizeof rep);
+    } else if (c->socks_ver == 4) {
+        unsigned char rep[8] = {0, ok ? 0x5a : 0x5b, 0, 0, 0, 0, 0, 0};
+        ob_append(&c->to_local, (const char *)rep, sizeof rep);
+    }
+}
+
+static void fwd_socks_fail(FwdConn *c, unsigned char v5err) {
+    fwd_queue_socks_reply(c, false, v5err);
+    c->state = FC_CLOSING;
+    c->deadline = now_ms() + 5000;
+}
+
+/* Parse buffered SOCKS4/4a/5 handshake bytes.
+   Returns 0 = need more data, 1 = target ready, -1 = failed (reply queued). */
+static int fwd_socks_parse(FwdConn *c) {
+    for (;;) {
+        if (c->socks_len == 0) return 0;
+        unsigned char ver = (unsigned char)c->socks_buf[0];
+        if (ver != 4 && ver != 5) {
+            c->state = FC_CLOSING;
+            c->deadline = now_ms() + 5000;
+            return -1;
+        }
+        c->socks_ver = ver;
+        if (ver == 5) {
+            if (c->socks_step == 0) {
+                if (c->socks_len < 2) return 0;
+                size_t nm = (size_t)(unsigned char)c->socks_buf[1];
+                if (c->socks_len < 2 + nm) return 0;
+                bool noauth = false;
+                for (size_t i = 0; i < nm; i++) {
+                    if ((unsigned char)c->socks_buf[2 + i] == 0) noauth = true;
+                }
+                if (!noauth) {
+                    unsigned char rep[2] = {5, 0xFF};
+                    ob_append(&c->to_local, (const char *)rep, sizeof rep);
+                    c->state = FC_CLOSING;
+                    c->deadline = now_ms() + 5000;
+                    return -1;
+                }
+                unsigned char rep[2] = {5, 0};
+                ob_append(&c->to_local, (const char *)rep, sizeof rep);
+                size_t used = 2 + nm;
+                memmove(c->socks_buf, c->socks_buf + used, c->socks_len - used);
+                c->socks_len -= used;
+                c->socks_step = 1;
+                continue;
+            }
+            if (c->socks_len < 4) return 0;
+            if ((unsigned char)c->socks_buf[0] != 5) {
+                fwd_socks_fail(c, 5);
+                return -1;
+            }
+            if ((unsigned char)c->socks_buf[1] != 1) {
+                fwd_socks_fail(c, 7);
+                return -1;
+            }
+            int atyp = (unsigned char)c->socks_buf[3];
+            char host[256] = "";
+            int port = 0;
+            size_t used = 0;
+            if (atyp == 1) {
+                if (c->socks_len < 10) return 0;
+                snprintf(host, sizeof host, "%u.%u.%u.%u", (unsigned char)c->socks_buf[4],
+                         (unsigned char)c->socks_buf[5], (unsigned char)c->socks_buf[6],
+                         (unsigned char)c->socks_buf[7]);
+                port = ((unsigned char)c->socks_buf[8] << 8) | (unsigned char)c->socks_buf[9];
+                used = 10;
+            } else if (atyp == 4) {
+                if (c->socks_len < 22) return 0;
+                struct sockaddr_in6 sa6;
+                memset(&sa6, 0, sizeof sa6);
+                sa6.sin6_family = AF_INET6;
+                memcpy(&sa6.sin6_addr, c->socks_buf + 4, 16);
+                if (getnameinfo((struct sockaddr *)&sa6, sizeof sa6, host, sizeof host, NULL, 0,
+                                NI_NUMERICHOST) != 0) {
+                    fwd_socks_fail(c, 8);
+                    return -1;
+                }
+                port = ((unsigned char)c->socks_buf[20] << 8) | (unsigned char)c->socks_buf[21];
+                used = 22;
+            } else if (atyp == 3) {
+                if (c->socks_len < 5) return 0;
+                size_t dl = (size_t)(unsigned char)c->socks_buf[4];
+                if (dl == 0 || dl >= sizeof host) {
+                    fwd_socks_fail(c, 8);
+                    return -1;
+                }
+                if (c->socks_len < 5 + dl + 2) return 0;
+                memcpy(host, c->socks_buf + 5, dl);
+                host[dl] = 0;
+                port = ((unsigned char)c->socks_buf[5 + dl] << 8) | (unsigned char)c->socks_buf[6 + dl];
+                used = 5 + dl + 2;
+            } else {
+                fwd_socks_fail(c, 8);
+                return -1;
+            }
+            if (port <= 0 || !host[0]) {
+                fwd_socks_fail(c, 5);
+                return -1;
+            }
+            str_copy(c->target_host, sizeof c->target_host, host);
+            c->target_port = port;
+            if (c->socks_len > used) ob_append(&c->to_remote, c->socks_buf + used, c->socks_len - used);
+            c->socks_len = 0;
+            c->state = FC_NEED_OPEN;
+            c->deadline = now_ms() + 10000;
+            return 1;
+        } else {
+            if (c->socks_len < 8) return 0;
+            if ((unsigned char)c->socks_buf[0] != 4) {
+                fwd_socks_fail(c, 5);
+                return -1;
+            }
+            if ((unsigned char)c->socks_buf[1] != 1) {
+                fwd_socks_fail(c, 5);
+                return -1;
+            }
+            int port = ((unsigned char)c->socks_buf[2] << 8) | (unsigned char)c->socks_buf[3];
+            size_t pos = 8;
+            while (pos < c->socks_len && c->socks_buf[pos] != 0) pos++;
+            if (pos >= c->socks_len) {
+                if (c->socks_len >= sizeof c->socks_buf) {
+                    fwd_socks_fail(c, 5);
+                    return -1;
+                }
+                return 0;
+            }
+            size_t used = pos + 1;
+            char host[256] = "";
+            bool is4a = (unsigned char)c->socks_buf[4] == 0 && (unsigned char)c->socks_buf[5] == 0 &&
+                         (unsigned char)c->socks_buf[6] == 0 && (unsigned char)c->socks_buf[7] != 0;
+            if (is4a) {
+                size_t dstart = used, dend = dstart;
+                while (dend < c->socks_len && c->socks_buf[dend] != 0) dend++;
+                if (dend >= c->socks_len) {
+                    if (c->socks_len >= sizeof c->socks_buf) {
+                        fwd_socks_fail(c, 5);
+                        return -1;
+                    }
+                    return 0;
+                }
+                size_t dl = dend - dstart;
+                if (dl == 0 || dl >= sizeof host) {
+                    fwd_socks_fail(c, 5);
+                    return -1;
+                }
+                memcpy(host, c->socks_buf + dstart, dl);
+                host[dl] = 0;
+                used = dend + 1;
+            } else {
+                snprintf(host, sizeof host, "%u.%u.%u.%u", (unsigned char)c->socks_buf[4],
+                         (unsigned char)c->socks_buf[5], (unsigned char)c->socks_buf[6],
+                         (unsigned char)c->socks_buf[7]);
+            }
+            if (port <= 0 || !host[0]) {
+                fwd_socks_fail(c, 5);
+                return -1;
+            }
+            str_copy(c->target_host, sizeof c->target_host, host);
+            c->target_port = port;
+            if (c->socks_len > used) ob_append(&c->to_remote, c->socks_buf + used, c->socks_len - used);
+            c->socks_len = 0;
+            c->state = FC_NEED_OPEN;
+            c->deadline = now_ms() + 10000;
+            return 1;
+        }
+    }
+}
+
+static void fwd_pump_socks_locked(FwdConn *c) {
+    if (!c || c->dead || c->sock == INVALID_SOCKET) return;
+    for (;;) {
+        if (c->socks_len >= sizeof c->socks_buf) {
+            fwd_socks_fail(c, 5);
+            return;
+        }
+        int n = recv(c->sock, c->socks_buf + c->socks_len, (int)(sizeof c->socks_buf - c->socks_len), 0);
+        if (n > 0) {
+            c->socks_len += (size_t)n;
+        } else if (n == 0) {
+            c->dead = true;
+            return;
+        } else {
+            int e = WSAGetLastError();
+            if (e == WSAEWOULDBLOCK) break;
+            if (e == WSAEINTR) continue;
+            c->dead = true;
+            return;
+        }
+    }
+    if (now_ms() > c->deadline) {
+        fwd_socks_fail(c, 5);
+        return;
+    }
+    fwd_socks_parse(c);
+}
+
+/* Read local socket data into to_remote (bound the backlog to 64 KiB). */
+static void fwd_pump_sock_read_locked(FwdConn *c) {
+    if (!c || c->dead || c->sock_eof || c->sock == INVALID_SOCKET) return;
+    if (!c->channel && c->state != FC_NEED_OPEN && c->state != FC_OPENING) return;
+    if (c->state == FC_SOCKS || c->state == FC_LOCAL_CONNECT || c->state == FC_CLOSING) return;
+    char buf[16384];
+    for (int k = 0; k < 4; k++) {
+        if (c->to_remote.len - c->to_remote.off >= 65536) break;
+        int n = recv(c->sock, buf, sizeof buf, 0);
+        if (n > 0) {
+            ob_append(&c->to_remote, buf, (size_t)n);
+            if (c->to_remote.len - c->to_remote.off >= 65536) break;
+        } else if (n == 0) {
+            c->sock_eof = true;
+            break;
+        } else {
+            int e = WSAGetLastError();
+            if (e == WSAEWOULDBLOCK) break;
+            if (e == WSAEINTR) continue;
+            c->dead = true;
+            break;
+        }
+    }
+}
+
+static void fwd_flush_to_remote_locked(FwdConn *c) {
+    if (!c || !c->channel) return;
+    while (!c->dead && c->to_remote.off < c->to_remote.len) {
+        ssize_t wn = libssh2_channel_write(c->channel, c->to_remote.data + c->to_remote.off,
+                                           c->to_remote.len - c->to_remote.off);
+        if (wn > 0) {
+            c->to_remote.off += (size_t)wn;
+        } else if (wn == LIBSSH2_ERROR_EAGAIN || wn == 0) {
+            break;
+        } else {
+            c->dead = true;
+        }
+    }
+    if (c->to_remote.off >= c->to_remote.len) ob_clear(&c->to_remote);
+}
+
+static void fwd_pump_channel_read_locked(FwdConn *c) {
+    if (!c || c->dead || c->chan_eof || !c->channel) return;
+    if (c->to_local.len - c->to_local.off >= 65536) return;
+    char buf[16384];
+    for (int k = 0; k < 4; k++) {
+        if (c->to_local.len - c->to_local.off >= 65536) break;
+        ssize_t n = libssh2_channel_read(c->channel, buf, sizeof buf);
+        if (n > 0) {
+            ob_append(&c->to_local, buf, (size_t)n);
+        } else if (n == 0) {
+            c->chan_eof = true;
+            break;
+        } else if (n == LIBSSH2_ERROR_EAGAIN) {
+            break;
+        } else {
+            c->dead = true;
+            break;
+        }
+    }
+}
+
+static void fwd_flush_to_local_locked(FwdConn *c) {
+    if (!c || c->sock == INVALID_SOCKET) return;
+    while (c->to_local.off < c->to_local.len) {
+        int wn = send(c->sock, c->to_local.data + c->to_local.off,
+                      (int)(c->to_local.len - c->to_local.off), 0);
+        if (wn > 0) {
+            c->to_local.off += (size_t)wn;
+        } else {
+            int e = WSAGetLastError();
+            if (e == WSAEWOULDBLOCK) break;
+            if (e == WSAEINTR) continue;
+            c->dead = true;
+            break;
+        }
+    }
+    if (c->to_local.off >= c->to_local.len) ob_clear(&c->to_local);
+}
+
+static void fwd_fail_open_locked(FwdConn *c) {
+    if (c->rule && c->rule->type == PLEX_FWD_DYNAMIC) {
+        fwd_socks_fail(c, 5);
+    } else {
+        c->dead = true;
+    }
+}
+
+/* Non-blocking connect to a local target (remote forwarding). Returns 0 on
+   immediate success, 1 when connecting, -1 on immediate failure. */
+static int fwd_start_local_connect(const char *host, int port, SOCKET *out) {
+    *out = INVALID_SOCKET;
+    const char *resolve = (str_ieq(host, "localhost")) ? "127.0.0.1" : host;
+    char portstr[16];
+    snprintf(portstr, sizeof portstr, "%d", port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    struct addrinfo *res = NULL;
+    if (getaddrinfo(resolve, portstr, &hints, &res) != 0 || !res) return -1;
+    int rc = -1;
+    SOCKET pending = INVALID_SOCKET;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        SOCKET s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (s == INVALID_SOCKET) continue;
+        u_long nb = 1;
+        ioctlsocket(s, FIONBIO, &nb);
+        int cr = connect(s, ai->ai_addr, (int)ai->ai_addrlen);
+        if (cr == 0) {
+            *out = s;
+            rc = 0;
+            break;
+        }
+        int e = WSAGetLastError();
+        if (e == WSAEWOULDBLOCK || e == WSAEINPROGRESS || e == WSAEINVAL) {
+            pending = s;
+            rc = 1;
+            break;
+        }
+        closesocket(s);
+    }
+    freeaddrinfo(res);
+    if (rc == 1 && pending != INVALID_SOCKET) *out = pending;
+    return rc;
+}
+
+/* Bind listeners for the profile's rules on the shared connection. Duplicate
+   rules (for example when a duplicated SSH channel shares the transport) are
+   skipped. bind failures produce a SEV_NOTICE event. */
+static void fwd_apply_profile_rules(Session *s, SshShared *sh) {
+    if (!s || !sh || s->profile.fwd_count <= 0) return;
+    char notices[8][512];
+    int nnotice = 0;
+    EnterCriticalSection(&sh->cs);
+    if (!sh->ssh || InterlockedCompareExchange(&sh->dead, 0, 0)) {
+        LeaveCriticalSection(&sh->cs);
+        return;
+    }
+    int count = s->profile.fwd_count;
+    if (count > PLEX_MAX_FWD_RULES) count = PLEX_MAX_FWD_RULES;
+    for (int i = 0; i < count; i++) {
+        const ForwardRule *r = &s->profile.fwd_rules[i];
+        if (!fwd_rule_valid(r)) {
+            if (nnotice < 8) {
+                snprintf(notices[nnotice++], 512, "端口转发规则无效，已跳过: %s（类型/端口/目标主机配置不完整）",
+                         r->description[0] ? r->description : "未命名规则");
+            }
+            continue;
+        }
+        bool dup = false;
+        for (FwdRuleAct *a = sh->fwd_rules; a; a = a->next) {
+            if (a->type != r->type || a->port != r->port || a->local_only != r->local_only) continue;
+            if (!str_ieq(a->source, r->source)) continue;
+            if (r->type != PLEX_FWD_DYNAMIC &&
+                (!str_ieq(a->host, r->host) || a->target_port != r->target_port))
+                continue;
+            dup = true;
+            break;
+        }
+        if (dup) continue;
+        FwdRuleAct *a = xcalloc(1, sizeof *a);
+        a->type = r->type;
+        str_copy(a->source, sizeof a->source, r->source);
+        a->port = r->port;
+        a->local_only = r->local_only;
+        str_copy(a->host, sizeof a->host, r->host);
+        a->target_port = r->target_port;
+        str_copy(a->description, sizeof a->description, r->description);
+        a->listen_sock = INVALID_SOCKET;
+        a->listen_ev = WSA_INVALID_EVENT;
+        a->remote_listener = NULL;
+        if (r->type == PLEX_FWD_LOCAL || r->type == PLEX_FWD_DYNAMIC) {
+            char err[256] = "";
+            a->listen_sock = fwd_listen_local(r, err, sizeof err);
+            if (a->listen_sock != INVALID_SOCKET) {
+                u_long nb = 1;
+                ioctlsocket(a->listen_sock, FIONBIO, &nb);
+                a->listen_ev = WSACreateEvent();
+                if (a->listen_ev == WSA_INVALID_EVENT ||
+                    WSAEventSelect(a->listen_sock, a->listen_ev, FD_ACCEPT | FD_CLOSE) != 0) {
+                    if (a->listen_ev != WSA_INVALID_EVENT) {
+                        WSACloseEvent(a->listen_ev);
+                        a->listen_ev = WSA_INVALID_EVENT;
+                    }
+                }
+            } else if (nnotice < 8) {
+                const char *listen_host = fwd_local_bind_host(r);
+                if (r->type == PLEX_FWD_DYNAMIC) {
+                    snprintf(notices[nnotice++], 512, "无法创建动态端口转发 (SOCKS4/5) %s:%d: %s", listen_host,
+                             r->port, err);
+                } else {
+                    snprintf(notices[nnotice++], 512, "无法创建本地端口转发 %s:%d → %s:%d: %s", listen_host,
+                             r->port, r->host, r->target_port, err);
+                }
+            }
+        } else {
+            const char *bh = fwd_remote_bind_host(r);
+            libssh2_session_set_timeout(sh->ssh, 3000);
+            libssh2_session_set_blocking(sh->ssh, 1);
+            int bound = 0;
+            LIBSSH2_LISTENER *lis = libssh2_channel_forward_listen_ex(sh->ssh, bh, r->port, &bound, 16);
+            char lerr[256] = "";
+            if (!lis) {
+                char *em = ssh_errmsg(sh->ssh);
+                str_copy(lerr, sizeof lerr, em ? em : "未知错误");
+                free(em);
+            }
+            libssh2_session_set_timeout(sh->ssh, 0);
+            libssh2_session_set_blocking(sh->ssh, 0);
+            if (lis) {
+                a->remote_listener = lis;
+            } else if (nnotice < 8) {
+                snprintf(notices[nnotice++], 512, "无法创建远程端口转发 %s:%d → %s:%d: %s", bh, r->port, r->host,
+                         r->target_port, lerr);
+            }
+        }
+        a->next = sh->fwd_rules;
+        sh->fwd_rules = a;
+    }
+    LeaveCriticalSection(&sh->cs);
+    for (int i = 0; i < nnotice; i++) post_event(s, SEV_NOTICE, 0, 0, notices[i]);
+}
+
+static void fwd_pump_shared(SshShared *sh) {
+    if (!sh) return;
+    EnterCriticalSection(&sh->cs);
+    if (!sh->ssh || InterlockedCompareExchange(&sh->dead, 0, 0) || (!sh->fwd_rules && !sh->fwd_conns)) {
+        LeaveCriticalSection(&sh->cs);
+        return;
+    }
+
+    /* Accept new local client connections. Accept until the backlog is empty
+       so a queued connection is never missed after the event is reset. */
+    for (FwdRuleAct *rule = sh->fwd_rules; rule; rule = rule->next) {
+        if (rule->listen_sock == INVALID_SOCKET) continue;
+        for (int k = 0; k < 256; k++) {
+            SOCKET cs = accept(rule->listen_sock, NULL, NULL);
+            if (cs == INVALID_SOCKET) {
+                int e = WSAGetLastError();
+                if (e == WSAEINTR) continue;
+                break;
+            }
+            if (sh->fwd_conn_count >= FWD_MAX_CONNS) {
+                closesocket(cs);
+                break;
+            }
+            BOOL nodelay = TRUE;
+            setsockopt(cs, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof nodelay);
+            FwdConn *c = fwd_conn_new_locked(sh, rule, cs, NULL,
+                                             rule->type == PLEX_FWD_DYNAMIC ? FC_SOCKS : FC_NEED_OPEN);
+            if (rule->type != PLEX_FWD_DYNAMIC) {
+                str_copy(c->target_host, sizeof c->target_host, rule->host);
+                c->target_port = rule->target_port;
+            }
+        }
+    }
+
+    /* Accept incoming connections on remote forwarding listeners. */
+    for (FwdRuleAct *rule = sh->fwd_rules; rule; rule = rule->next) {
+        if (!rule->remote_listener) continue;
+        for (int k = 0; k < 8; k++) {
+            LIBSSH2_CHANNEL *ch = libssh2_channel_forward_accept(rule->remote_listener);
+            if (!ch) break;
+            if (sh->fwd_conn_count >= FWD_MAX_CONNS) {
+                libssh2_channel_free(ch);
+                continue;
+            }
+            libssh2_channel_set_blocking(ch, 0);
+            FwdConn *c = fwd_conn_new_locked(sh, rule, INVALID_SOCKET, ch, FC_LOCAL_CONNECT);
+            str_copy(c->target_host, sizeof c->target_host, rule->host);
+            c->target_port = rule->target_port;
+            SOCKET tsock = INVALID_SOCKET;
+            int cr = fwd_start_local_connect(c->target_host, c->target_port, &tsock);
+            if (cr < 0) {
+                c->dead = true;
+            } else {
+                BOOL nodelay = TRUE;
+                setsockopt(tsock, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof nodelay);
+                u_long nb = 1;
+                ioctlsocket(tsock, FIONBIO, &nb);
+                c->sock = tsock;
+                c->ev = WSACreateEvent();
+                if (c->ev == WSA_INVALID_EVENT ||
+                    WSAEventSelect(tsock, c->ev, FD_READ | FD_WRITE | FD_CLOSE) != 0) {
+                    if (c->ev != WSA_INVALID_EVENT) {
+                        WSACloseEvent(c->ev);
+                        c->ev = WSA_INVALID_EVENT;
+                    }
+                }
+                if (cr == 0) {
+                    c->state = FC_RELAY;
+                } else {
+                    c->state = FC_LOCAL_CONNECT;
+                    c->deadline = now_ms() + 10000;
+                }
+            }
+        }
+    }
+
+    FwdConn *opening = NULL;
+    for (FwdConn *c = sh->fwd_conns; c; c = c->next) {
+        if (c->state == FC_OPENING) {
+            opening = c;
+            break;
+        }
+    }
+
+    FwdConn **pp = &sh->fwd_conns;
+    while (*pp) {
+        FwdConn *c = *pp;
+        if (!c->dead && c->state == FC_SOCKS) {
+            fwd_pump_socks_locked(c);
+            fwd_flush_to_local_locked(c);
+        }
+        if (!c->dead && (c->state == FC_NEED_OPEN || c->state == FC_OPENING)) {
+            fwd_pump_sock_read_locked(c);
+            if (now_ms() > c->deadline) {
+                fwd_fail_open_locked(c);
+            } else if (!c->dead) {
+                if (c->state == FC_NEED_OPEN && !opening) {
+                    c->state = FC_OPENING;
+                    opening = c;
+                }
+                if (c->state == FC_OPENING && c == opening) {
+                    LIBSSH2_CHANNEL *ch = libssh2_channel_direct_tcpip_ex(sh->ssh, c->target_host, c->target_port,
+                                                                          "127.0.0.1",
+                                                                          c->rule ? c->rule->port : 0);
+                    if (ch) {
+                        libssh2_channel_set_blocking(ch, 0);
+                        c->channel = ch;
+                        if (c->rule && c->rule->type == PLEX_FWD_DYNAMIC) fwd_queue_socks_reply(c, true, 0);
+                        c->state = FC_RELAY;
+                        opening = NULL;
+                    } else {
+                        int e = libssh2_session_last_errno(sh->ssh);
+                        if (e != LIBSSH2_ERROR_EAGAIN) {
+                            fwd_fail_open_locked(c);
+                            opening = NULL;
+                        }
+                    }
+                }
+            }
+        }
+        if (!c->dead && c->state == FC_LOCAL_CONNECT) {
+            fd_set wfds, efds;
+            FD_ZERO(&wfds);
+            FD_ZERO(&efds);
+            FD_SET(c->sock, &wfds);
+            FD_SET(c->sock, &efds);
+            struct timeval tv = {0, 0};
+            int sr = select(0, NULL, &wfds, &efds, &tv);
+            if (sr > 0) {
+                int soerr = 0;
+                int slen = sizeof soerr;
+                getsockopt(c->sock, SOL_SOCKET, SO_ERROR, (char *)&soerr, &slen);
+                if (soerr == 0 && FD_ISSET(c->sock, &wfds)) {
+                    c->state = FC_RELAY;
+                } else {
+                    c->dead = true;
+                }
+            } else if (now_ms() > c->deadline) {
+                c->dead = true;
+            }
+        }
+        if (!c->dead && c->state == FC_RELAY && c->channel) {
+            fwd_flush_to_remote_locked(c);
+            fwd_pump_sock_read_locked(c);
+            fwd_flush_to_remote_locked(c);
+            fwd_pump_channel_read_locked(c);
+            fwd_flush_to_local_locked(c);
+            if (!c->dead) {
+                if (c->sock_eof && !c->eof_sent && c->to_remote.off >= c->to_remote.len) {
+                    int er = libssh2_channel_send_eof(c->channel);
+                    if (er == 0) c->eof_sent = true;
+                    else if (er != LIBSSH2_ERROR_EAGAIN) c->dead = true;
+                }
+                if (c->chan_eof && c->to_local.off >= c->to_local.len) c->dead = true;
+            }
+        }
+        if (c->state == FC_CLOSING) {
+            fwd_flush_to_local_locked(c);
+            if (c->to_local.off >= c->to_local.len) c->dead = true;
+            else if (now_ms() > c->deadline) c->dead = true;
+        }
+        if (c->dead) {
+            if (opening == c) opening = NULL;
+            *pp = c->next;
+            c->next = NULL;
+            fwd_conn_destroy_locked(sh, c);
+            continue;
+        }
+        pp = &c->next;
     }
     LeaveCriticalSection(&sh->cs);
 }
@@ -2652,6 +3516,7 @@ static unsigned __stdcall worker_main(void *arg) {
     start_auto_log(s);
 
 connected:
+    fwd_apply_profile_rules(s, sh);
     ZmodemIo zio;
     zio.s = s;
     zio.out = &out;
@@ -2856,6 +3721,7 @@ connected:
         }
 
         /* 4. Keepalive. */
+        fwd_pump_shared(sh);
         x11_pump_shared(sh);
         if (now_ms() - last_keepalive >= 1000) {
             last_keepalive = now_ms();
@@ -2899,10 +3765,11 @@ connected:
         EnterCriticalSection(&sh->cs);
         nw += shared_collect_wait_handles_locked(sh, waits + nw, 64 - nw, &truncated);
         LONG shared_refs = sh->refs;
+        bool fwd_active = sh->fwd_conns != NULL;
         LeaveCriticalSection(&sh->cs);
         DWORD wait_ms;
         if (s->zm) wait_ms = 50;
-        else if (pending_out || truncated || shared_refs > 1) wait_ms = 5;
+        else if (pending_out || truncated || shared_refs > 1 || fwd_active) wait_ms = 5;
         else wait_ms = 200;
         WaitForMultipleObjects(nw, waits, FALSE, wait_ms);
         shared_clear_net_events(sh);

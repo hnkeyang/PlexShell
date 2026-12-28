@@ -256,6 +256,7 @@ void profile_init_defaults(Profile *p) {
     p->cursor_style = 0;
     p->forward_x11 = false;
     str_copy(p->x11_display, sizeof p->x11_display, PLEX_X11_DISPLAY_DEFAULT);
+    p->fwd_count = 0;
 }
 
 void profile_copy(Profile *dst, const Profile *src) {

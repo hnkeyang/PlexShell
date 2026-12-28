@@ -25,6 +25,7 @@ typedef enum {
     SEV_BELL,
     SEV_TERM,
     SEV_LOG,
+    SEV_NOTICE,
     SEV_ZMODEM
 } SessionEventType;
 

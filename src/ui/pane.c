@@ -2048,6 +2048,13 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
         case SEV_LOG:
             App_OnSessionLog(p, ev->state != 0, ev->state != 0 ? ev->text : NULL, ev->state != 0 ? NULL : ev->text);
             break;
+        case SEV_NOTICE:
+            /* Surface session notices (for example tunnel bind failures) in the
+               status bar hint area without interrupting the terminal. */
+            utf8_to_wide_buf(ev->text, p->zmodem_status, sizeof p->zmodem_status / sizeof p->zmodem_status[0]);
+            if (p == App_ActivePane()) App_StatusRefresh();
+            pane_invalidate(p);
+            break;
         default:
             break;
     }

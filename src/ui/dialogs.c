@@ -152,7 +152,7 @@ static void fill_scheme_combo(HWND combo, const char *scheme_id) {
 #define SESSION_RIGHT_X 120
 #define SESSION_RIGHT_Y 8
 #define SESSION_RIGHT_W 202
-#define SESSION_RIGHT_H 130
+#define SESSION_RIGHT_H 158
 
 typedef struct {
     int index;
@@ -162,6 +162,8 @@ typedef struct {
     char prefill_folder[128];
     HWND pages[SESSION_PAGE_COUNT];
     int cur_page;
+    ForwardRule fwd[PLEX_MAX_FWD_RULES];
+    int fwd_count;
 } SessionDlg;
 
 static HWND session_ctl(HWND dlg, int id) {
@@ -234,6 +236,219 @@ static void session_update_x11_controls(HWND dlg) {
     EnableWindow(session_ctl(dlg, IDC_X11_DISPLAY_RADIO), on);
     EnableWindow(session_ctl(dlg, IDC_X11_DISPLAY), on);
     EnableWindow(session_ctl(dlg, IDC_X11_XMANAGER), FALSE);
+}
+
+/* ---------------- TCP/IP forwarding rules (Xshell-style tunnel page) ---------------- */
+
+typedef struct {
+    ForwardRule rule;
+    bool is_new;
+} FwdRuleEditDlg;
+
+static const wchar_t *fwd_type_combo_text(int type) {
+    if (type == PLEX_FWD_REMOTE) return L"远程(把本地目标映射到远程)";
+    if (type == PLEX_FWD_DYNAMIC) return L"动态(SOCKS5)";
+    return L"本地(把远程目标映射到本地)";
+}
+
+static const wchar_t *fwd_type_list_text(int type) {
+    if (type == PLEX_FWD_REMOTE) return L"远程";
+    if (type == PLEX_FWD_DYNAMIC) return L"动态";
+    return L"本地";
+}
+
+static void fwd_edit_update_controls(HWND dlg) {
+    HWND tc = GetDlgItem(dlg, IDC_FR_TYPE);
+    int sel = (int)SendMessageW(tc, CB_GETCURSEL, 0, 0);
+    BOOL dynamic = sel == PLEX_FWD_DYNAMIC;
+    EnableWindow(GetDlgItem(dlg, IDC_FR_HOST), !dynamic);
+    EnableWindow(GetDlgItem(dlg, IDC_FR_HOST_LABEL), !dynamic);
+    EnableWindow(GetDlgItem(dlg, IDC_FR_TARGETPORT), !dynamic);
+    EnableWindow(GetDlgItem(dlg, IDC_FR_TARGETPORT_LABEL), !dynamic);
+}
+
+static void fwd_edit_set_text(HWND dlg, int id, const char *text) {
+    wchar_t w[512];
+    utf8_to_wide_buf(text ? text : "", w, 512);
+    SetDlgItemTextW(dlg, id, w);
+}
+
+static INT_PTR CALLBACK fwd_rule_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
+    FwdRuleEditDlg *d = (FwdRuleEditDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    switch (msg) {
+        case WM_INITDIALOG: {
+            d = (FwdRuleEditDlg *)lp;
+            SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)d);
+            center_dialog(dlg);
+            HWND tc = GetDlgItem(dlg, IDC_FR_TYPE);
+            for (int i = 0; i < 3; i++) {
+                SendMessageW(tc, CB_ADDSTRING, 0, (LPARAM)fwd_type_combo_text(i));
+            }
+            int type = d->rule.type;
+            if (type < 0 || type > 2) type = PLEX_FWD_LOCAL;
+            SendMessageW(tc, CB_SETCURSEL, (WPARAM)type, 0);
+            fwd_edit_set_text(dlg, IDC_FR_SOURCE, d->rule.source);
+            fwd_edit_set_text(dlg, IDC_FR_HOST, d->rule.host);
+            fwd_edit_set_text(dlg, IDC_FR_DESC, d->rule.description);
+            char num[16] = "";
+            if (d->rule.port > 0) snprintf(num, sizeof num, "%d", d->rule.port);
+            fwd_edit_set_text(dlg, IDC_FR_PORT, num);
+            num[0] = 0;
+            if (d->rule.target_port > 0) snprintf(num, sizeof num, "%d", d->rule.target_port);
+            fwd_edit_set_text(dlg, IDC_FR_TARGETPORT, num);
+            CheckDlgButton(dlg, IDC_FR_LOCALONLY, d->rule.local_only ? BST_CHECKED : BST_UNCHECKED);
+            fwd_edit_update_controls(dlg);
+            SetFocus(GetDlgItem(dlg, IDC_FR_TYPE));
+            return FALSE;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            int code = HIWORD(wp);
+            if (id == IDC_FR_TYPE && code == CBN_SELCHANGE) {
+                int sel = (int)SendMessageW(GetDlgItem(dlg, IDC_FR_TYPE), CB_GETCURSEL, 0, 0);
+                if (sel == PLEX_FWD_DYNAMIC) {
+                    char pbuf[32] = "";
+                    get_utf8_text(dlg, IDC_FR_PORT, pbuf, sizeof pbuf);
+                    trim_inplace(pbuf);
+                    if (!pbuf[0]) fwd_edit_set_text(dlg, IDC_FR_PORT, "1080");
+                }
+                fwd_edit_update_controls(dlg);
+                return TRUE;
+            }
+            if (id == IDOK) {
+                ForwardRule r;
+                memset(&r, 0, sizeof r);
+                HWND tc = GetDlgItem(dlg, IDC_FR_TYPE);
+                r.type = (int)SendMessageW(tc, CB_GETCURSEL, 0, 0);
+                if (r.type < 0 || r.type > 2) r.type = PLEX_FWD_LOCAL;
+                char buf[256] = "";
+                get_utf8_text(dlg, IDC_FR_SOURCE, buf, sizeof buf);
+                trim_inplace(buf);
+                str_copy(r.source, sizeof r.source, buf);
+                BOOL ok = FALSE;
+                unsigned port = GetDlgItemInt(dlg, IDC_FR_PORT, &ok, FALSE);
+                if (!ok || port < 1 || port > 65535) {
+                    MessageBoxW(dlg, L"侦听端口必须是 1-65535 之间的数字。", L"转移规则", MB_OK | MB_ICONWARNING);
+                    SetFocus(GetDlgItem(dlg, IDC_FR_PORT));
+                    return TRUE;
+                }
+                r.port = (int)port;
+                r.local_only = IsDlgButtonChecked(dlg, IDC_FR_LOCALONLY) == BST_CHECKED;
+                get_utf8_text(dlg, IDC_FR_HOST, buf, sizeof buf);
+                trim_inplace(buf);
+                str_copy(r.host, sizeof r.host, buf);
+                if (r.type != PLEX_FWD_DYNAMIC) {
+                    if (!r.host[0]) {
+                        MessageBoxW(dlg, L"目标主机不能为空。", L"转移规则", MB_OK | MB_ICONWARNING);
+                        SetFocus(GetDlgItem(dlg, IDC_FR_HOST));
+                        return TRUE;
+                    }
+                    BOOL ok2 = FALSE;
+                    unsigned p2 = GetDlgItemInt(dlg, IDC_FR_TARGETPORT, &ok2, FALSE);
+                    if (!ok2 || p2 < 1 || p2 > 65535) {
+                        MessageBoxW(dlg, L"目标端口必须是 1-65535 之间的数字。", L"转移规则",
+                                    MB_OK | MB_ICONWARNING);
+                        SetFocus(GetDlgItem(dlg, IDC_FR_TARGETPORT));
+                        return TRUE;
+                    }
+                    r.target_port = (int)p2;
+                } else {
+                    r.host[0] = 0;
+                    r.target_port = 0;
+                }
+                get_utf8_text(dlg, IDC_FR_DESC, buf, sizeof buf);
+                trim_inplace(buf);
+                str_copy(r.description, sizeof r.description, buf);
+                d->rule = r;
+                EndDialog(dlg, 1);
+                return TRUE;
+            }
+            if (id == IDCANCEL) {
+                EndDialog(dlg, 0);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            EndDialog(dlg, 0);
+            return TRUE;
+        default:
+            break;
+    }
+    return FALSE;
+}
+
+static bool fwd_edit_dialog(HWND parent, ForwardRule *rule, bool is_new) {
+    FwdRuleEditDlg d;
+    memset(&d, 0, sizeof d);
+    d.rule = *rule;
+    d.is_new = is_new;
+    INT_PTR r = DialogBoxParamW(g_app.inst, MAKEINTRESOURCEW(IDD_FWD_RULE), parent, fwd_rule_proc, (LPARAM)&d);
+    if (r == 1) {
+        *rule = d.rule;
+        return true;
+    }
+    return false;
+}
+
+static int fwd_list_selected(HWND list) {
+    return (int)SendMessageW(list, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
+}
+
+static void fwd_list_select_row(HWND list, int idx) {
+    LVITEMW st;
+    memset(&st, 0, sizeof st);
+    st.stateMask = LVIS_SELECTED | LVIS_FOCUSED;
+    st.state = 0;
+    SendMessageW(list, LVM_SETITEMSTATE, (WPARAM)-1, (LPARAM)&st);
+    if (idx >= 0) {
+        st.state = LVIS_SELECTED | LVIS_FOCUSED;
+        SendMessageW(list, LVM_SETITEMSTATE, (WPARAM)idx, (LPARAM)&st);
+        SendMessageW(list, LVM_ENSUREVISIBLE, (WPARAM)idx, FALSE);
+    }
+}
+
+static void fwd_list_refresh(SessionDlg *d, HWND list) {
+    if (!list) return;
+    SendMessageW(list, LVM_DELETEALLITEMS, 0, 0);
+    for (int i = 0; i < d->fwd_count; i++) {
+        const ForwardRule *r = &d->fwd[i];
+        wchar_t w1[16], w2[320], w3[256];
+        _snwprintf(w1, 16, L"%d", r->port);
+        w1[15] = 0;
+        if (r->type == PLEX_FWD_DYNAMIC) {
+            wcscpy(w2, L"-");
+        } else {
+            char tgt[320];
+            snprintf(tgt, sizeof tgt, "%s:%d", r->host, r->target_port);
+            utf8_to_wide_buf(tgt, w2, 320);
+        }
+        utf8_to_wide_buf(r->description, w3, 256);
+        LVITEMW it;
+        memset(&it, 0, sizeof it);
+        it.mask = LVIF_TEXT;
+        it.iItem = i;
+        it.iSubItem = 0;
+        it.pszText = (LPWSTR)fwd_type_list_text(r->type);
+        SendMessageW(list, LVM_INSERTITEMW, 0, (LPARAM)&it);
+        const wchar_t *subs[3] = {w1, w2, w3};
+        for (int c = 0; c < 3; c++) {
+            LVITEMW sub;
+            memset(&sub, 0, sizeof sub);
+            sub.iItem = i;
+            sub.iSubItem = c + 1;
+            sub.pszText = (LPWSTR)subs[c];
+            SendMessageW(list, LVM_SETITEMTEXTW, (WPARAM)i, (LPARAM)&sub);
+        }
+    }
+}
+
+static void fwd_update_buttons(HWND dlg) {
+    SessionDlg *d = (SessionDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    HWND list = session_ctl(dlg, IDC_FWD_LIST);
+    int sel = list ? fwd_list_selected(list) : -1;
+    EnableWindow(session_ctl(dlg, IDC_FWD_EDIT), sel >= 0);
+    EnableWindow(session_ctl(dlg, IDC_FWD_DEL), sel >= 0);
 }
 
 static int serial_enum_available(wchar_t ports[][32], int max) {
@@ -496,6 +711,38 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             session_set_checked(dlg, IDC_X11_DISPLAY_RADIO, true);
             session_update_x11_controls(dlg);
 
+            d->fwd_count = d->p.fwd_count;
+            if (d->fwd_count < 0) d->fwd_count = 0;
+            if (d->fwd_count > PLEX_MAX_FWD_RULES) d->fwd_count = PLEX_MAX_FWD_RULES;
+            memcpy(d->fwd, d->p.fwd_rules, (size_t)d->fwd_count * sizeof(ForwardRule));
+            {
+                HWND fwdlist = session_ctl(dlg, IDC_FWD_LIST);
+                if (fwdlist) {
+                    SendMessageW(fwdlist, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, (LPARAM)LVS_EX_FULLROWSELECT);
+                    RECT lr;
+                    GetClientRect(fwdlist, &lr);
+                    int w = lr.right - lr.left;
+                    if (w < 100) w = 240;
+                    int cw[4];
+                    cw[0] = MulDiv(w, 17, 100);
+                    cw[1] = MulDiv(w, 21, 100);
+                    cw[2] = MulDiv(w, 35, 100);
+                    cw[3] = w - cw[0] - cw[1] - cw[2] - 4;
+                    if (cw[3] < 20) cw[3] = 20;
+                    static const wchar_t *fcols[4] = {L"类型", L"侦听端口", L"目标", L"说明"};
+                    for (int i = 0; i < 4; i++) {
+                        LVCOLUMNW col;
+                        memset(&col, 0, sizeof col);
+                        col.mask = LVCF_TEXT | LVCF_WIDTH;
+                        col.pszText = (LPWSTR)fcols[i];
+                        col.cx = cw[i];
+                        SendMessageW(fwdlist, LVM_INSERTCOLUMNW, (WPARAM)i, (LPARAM)&col);
+                    }
+                    fwd_list_refresh(d, fwdlist);
+                }
+            }
+            fwd_update_buttons(dlg);
+
             session_update_auth_controls(dlg, am);
             session_update_proto_controls(dlg);
 
@@ -528,6 +775,13 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             if (nm->idFrom == IDC_CAT_TREE && nm->code == TVN_SELCHANGEDW) {
                 NMTREEVIEWW *ntv = (NMTREEVIEWW *)lp;
                 session_show_page(dlg, (int)ntv->itemNew.lParam);
+            }
+            if (nm->idFrom == IDC_FWD_LIST) {
+                if (nm->code == NM_DBLCLK) {
+                    SendMessageW(dlg, WM_COMMAND, MAKEWPARAM(IDC_FWD_EDIT, BN_CLICKED), 0);
+                    return TRUE;
+                }
+                if (nm->code == LVN_ITEMCHANGED) fwd_update_buttons(dlg);
             }
             return FALSE;
         }
@@ -590,6 +844,54 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (id == IDC_X11_DISPLAY_RADIO && code == BN_CLICKED) {
                 session_update_x11_controls(dlg);
+                return TRUE;
+            }
+            if (id == IDC_FWD_ADD && code == BN_CLICKED) {
+                if (d->fwd_count >= PLEX_MAX_FWD_RULES) {
+                    MessageBoxW(dlg, L"转移规则数量已达上限 (32)。", L"TCP/IP转移", MB_OK | MB_ICONINFORMATION);
+                    return TRUE;
+                }
+                ForwardRule r;
+                memset(&r, 0, sizeof r);
+                r.type = PLEX_FWD_LOCAL;
+                r.port = 1080;
+                str_copy(r.source, sizeof r.source, "localhost");
+                str_copy(r.host, sizeof r.host, "localhost");
+                if (fwd_edit_dialog(dlg, &r, true)) {
+                    d->fwd[d->fwd_count++] = r;
+                    HWND list = session_ctl(dlg, IDC_FWD_LIST);
+                    fwd_list_refresh(d, list);
+                    fwd_list_select_row(list, d->fwd_count - 1);
+                    fwd_update_buttons(dlg);
+                    if (list) SetFocus(list);
+                }
+                return TRUE;
+            }
+            if (id == IDC_FWD_EDIT && code == BN_CLICKED) {
+                HWND list = session_ctl(dlg, IDC_FWD_LIST);
+                int sel = list ? fwd_list_selected(list) : -1;
+                if (sel < 0 || sel >= d->fwd_count) return TRUE;
+                ForwardRule r = d->fwd[sel];
+                if (fwd_edit_dialog(dlg, &r, false)) {
+                    d->fwd[sel] = r;
+                    fwd_list_refresh(d, list);
+                    fwd_list_select_row(list, sel);
+                    fwd_update_buttons(dlg);
+                }
+                return TRUE;
+            }
+            if (id == IDC_FWD_DEL && code == BN_CLICKED) {
+                HWND list = session_ctl(dlg, IDC_FWD_LIST);
+                int sel = list ? fwd_list_selected(list) : -1;
+                if (sel < 0 || sel >= d->fwd_count) return TRUE;
+                if (sel < d->fwd_count - 1) {
+                    memmove(&d->fwd[sel], &d->fwd[sel + 1], (size_t)(d->fwd_count - sel - 1) * sizeof(ForwardRule));
+                }
+                d->fwd_count--;
+                memset(&d->fwd[d->fwd_count], 0, sizeof(ForwardRule));
+                fwd_list_refresh(d, list);
+                if (d->fwd_count > 0) fwd_list_select_row(list, sel < d->fwd_count ? sel : d->fwd_count - 1);
+                fwd_update_buttons(dlg);
                 return TRUE;
             }
             if (id == IDOK) {
@@ -655,6 +957,15 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 session_get_text(dlg, IDC_X11_DISPLAY, np.x11_display, sizeof np.x11_display);
                 trim_inplace(np.x11_display);
                 if (!np.x11_display[0]) str_copy(np.x11_display, sizeof np.x11_display, PLEX_X11_DISPLAY_DEFAULT);
+
+                np.fwd_count = d->fwd_count;
+                if (np.fwd_count < 0) np.fwd_count = 0;
+                if (np.fwd_count > PLEX_MAX_FWD_RULES) np.fwd_count = PLEX_MAX_FWD_RULES;
+                memcpy(np.fwd_rules, d->fwd, (size_t)np.fwd_count * sizeof(ForwardRule));
+                if (np.fwd_count < PLEX_MAX_FWD_RULES) {
+                    memset(&np.fwd_rules[np.fwd_count], 0,
+                           (size_t)(PLEX_MAX_FWD_RULES - np.fwd_count) * sizeof(ForwardRule));
+                }
 
                 session_read_appearance(dlg, &np);
 

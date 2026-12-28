@@ -1398,6 +1398,117 @@ static void test_x11_display(void) {
     CHECK_STR_EQ(p.x11_display, "localhost:0.0");
 }
 
+static void test_fwd_rules_xsh(void) {
+    Profile defp;
+    profile_init_defaults(&defp);
+    CHECK(defp.fwd_count == 0);
+
+    wchar_t dir[MAX_PATH];
+    _snwprintf(dir, MAX_PATH, L"%ls\\fwd_round", g_tmp);
+    CreateDirectoryW(dir, NULL);
+    wchar_t path[MAX_PATH];
+    _snwprintf(path, MAX_PATH, L"%ls\\Tunnel.xsh", dir);
+    const char *fixture =
+        "[SessionInfo]\r\nVersion=5.2\r\nDescription=Xshell session file\r\n"
+        "[CONNECTION]\r\nHost=192.0.2.10\r\nPort=22\r\nProtocol=SSH\r\nDescription=隧道测试\r\n"
+        "[CONNECTION:AUTHENTICATION]\r\nUserName=alice\r\nMethod=0\r\n"
+        "[CONNECTION:SSH]\r\nFwdReqCount=3\r\n"
+        "FwdReq_0_Incoming=0\r\nFwdReq_0_Source=localhost\r\nFwdReq_0_Port=8080\r\nFwdReq_0_LocalOnly=0\r\n"
+        "FwdReq_0_Host=127.0.0.1\r\nFwdReq_0_HostPort=80\r\nFwdReq_0_Description=Web\r\n"
+        "FwdReq_1_Incoming=1\r\nFwdReq_1_Source=0.0.0.0\r\nFwdReq_1_Port=9000\r\nFwdReq_1_LocalOnly=1\r\n"
+        "FwdReq_1_Host=localhost\r\nFwdReq_1_HostPort=3000\r\nFwdReq_1_Description=Remote HTTP\r\n"
+        "FwdReq_2_Incoming=2\r\nFwdReq_2_Source=\r\nFwdReq_2_Port=1080\r\nFwdReq_2_LocalOnly=1\r\n"
+        "FwdReq_2_Host=\r\nFwdReq_2_HostPort=0\r\nFwdReq_2_Description=代理\r\n";
+    write_file_utf8(path, fixture);
+    Profile p;
+    CHECK(xsh_profile_load(path, &p, NULL) == XSH_LOAD_OK);
+    CHECK(p.fwd_count == 3);
+    CHECK(p.fwd_rules[0].type == PLEX_FWD_LOCAL);
+    CHECK_STR_EQ(p.fwd_rules[0].source, "localhost");
+    CHECK(p.fwd_rules[0].port == 8080);
+    CHECK(!p.fwd_rules[0].local_only);
+    CHECK_STR_EQ(p.fwd_rules[0].host, "127.0.0.1");
+    CHECK(p.fwd_rules[0].target_port == 80);
+    CHECK_STR_EQ(p.fwd_rules[0].description, "Web");
+    CHECK(p.fwd_rules[1].type == PLEX_FWD_REMOTE);
+    CHECK_STR_EQ(p.fwd_rules[1].source, "0.0.0.0");
+    CHECK(p.fwd_rules[1].port == 9000);
+    CHECK(p.fwd_rules[1].local_only);
+    CHECK_STR_EQ(p.fwd_rules[1].host, "localhost");
+    CHECK(p.fwd_rules[1].target_port == 3000);
+    CHECK_STR_EQ(p.fwd_rules[1].description, "Remote HTTP");
+    CHECK(p.fwd_rules[2].type == PLEX_FWD_DYNAMIC);
+    CHECK_STR_EQ(p.fwd_rules[2].source, "");
+    CHECK(p.fwd_rules[2].port == 1080);
+    CHECK(p.fwd_rules[2].local_only);
+    CHECK_STR_EQ(p.fwd_rules[2].host, "");
+    CHECK(p.fwd_rules[2].target_port == 0);
+    CHECK_STR_EQ(p.fwd_rules[2].description, "代理");
+
+    /* Rewrite with a single edited rule: stale FwdReq_* keys must disappear. */
+    p.fwd_count = 1;
+    str_copy(p.fwd_rules[0].description, sizeof p.fwd_rules[0].description, "网页转发");
+    p.fwd_rules[0].local_only = true;
+    StrBuf err;
+    sb_init(&err);
+    CHECK(xsh_profile_write(path, &p, p.xsh_utf8, path, &err));
+    CHECK(err.len == 0);
+    sb_free(&err);
+    char *raw = read_file_utf8(path, NULL);
+    CHECK(raw != NULL);
+    if (raw) {
+        CHECK(strstr(raw, "FwdReqCount=1") != NULL);
+        CHECK(strstr(raw, "FwdReq_0_Incoming=0") != NULL);
+        CHECK(strstr(raw, "FwdReq_0_Source=localhost") != NULL);
+        CHECK(strstr(raw, "FwdReq_0_Port=8080") != NULL);
+        CHECK(strstr(raw, "FwdReq_0_LocalOnly=1") != NULL);
+        CHECK(strstr(raw, "FwdReq_0_Host=127.0.0.1") != NULL);
+        CHECK(strstr(raw, "FwdReq_0_HostPort=80") != NULL);
+        CHECK(strstr(raw, "FwdReq_0_Description=网页转发") != NULL);
+        CHECK(strstr(raw, "FwdReq_1_") == NULL);
+        CHECK(strstr(raw, "FwdReq_2_") == NULL);
+        free(raw);
+    }
+    Profile q;
+    CHECK(xsh_profile_load(path, &q, NULL) == XSH_LOAD_OK);
+    CHECK(q.fwd_count == 1);
+    CHECK(q.fwd_rules[0].local_only);
+    CHECK_STR_EQ(q.fwd_rules[0].description, "网页转发");
+
+    /* Write back a Dynamic rule and verify Xshell-compatible empty target fields. */
+    q.fwd_count = 2;
+    q.fwd_rules[1].type = PLEX_FWD_DYNAMIC;
+    q.fwd_rules[1].source[0] = 0;
+    q.fwd_rules[1].port = 1080;
+    q.fwd_rules[1].local_only = false;
+    q.fwd_rules[1].host[0] = 0;
+    q.fwd_rules[1].target_port = 0;
+    str_copy(q.fwd_rules[1].description, sizeof q.fwd_rules[1].description, "SOCKS");
+    sb_init(&err);
+    CHECK(xsh_profile_write(path, &q, q.xsh_utf8, path, &err));
+    CHECK(err.len == 0);
+    sb_free(&err);
+    raw = read_file_utf8(path, NULL);
+    CHECK(raw != NULL);
+    if (raw) {
+        CHECK(strstr(raw, "FwdReqCount=2") != NULL);
+        CHECK(strstr(raw, "FwdReq_1_Incoming=2") != NULL);
+        CHECK(strstr(raw, "FwdReq_1_Port=1080") != NULL);
+        CHECK(strstr(raw, "FwdReq_1_LocalOnly=0") != NULL);
+        CHECK(strstr(raw, "FwdReq_1_Host=\r\n") != NULL);
+        CHECK(strstr(raw, "FwdReq_1_HostPort=0") != NULL);
+        CHECK(strstr(raw, "FwdReq_1_Description=SOCKS") != NULL);
+        free(raw);
+    }
+    Profile r;
+    CHECK(xsh_profile_load(path, &r, NULL) == XSH_LOAD_OK);
+    CHECK(r.fwd_count == 2);
+    CHECK(r.fwd_rules[1].type == PLEX_FWD_DYNAMIC);
+    CHECK_STR_EQ(r.fwd_rules[1].host, "");
+    CHECK(r.fwd_rules[1].target_port == 0);
+    CHECK_STR_EQ(r.fwd_rules[1].description, "SOCKS");
+}
+
 static bool add_test_profile(Config *cfg, const char *name, const char *folder, const char *host) {
     Profile p;
     profile_init_defaults(&p);
@@ -1807,6 +1918,7 @@ int main(void) {
     test_xsh_crypto_validation();
     test_xsh_profile_roundtrip();
     test_x11_display();
+    test_fwd_rules_xsh();
     test_config_folders_links();
     test_settings_and_migration();
     test_settings_find_binding_merge();

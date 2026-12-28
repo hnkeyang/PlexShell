@@ -15,6 +15,20 @@
 #define PLEX_LOG_TXT 0
 #define PLEX_LOG_HTML 1
 #define PLEX_LOG_DEFAULT_TEMPLATE "%n_%Y-%m-%d_%t.log"
+#define PLEX_MAX_FWD_RULES 32
+#define PLEX_FWD_LOCAL 0   /* Local (Outgoing): local listen -> remote target */
+#define PLEX_FWD_REMOTE 1  /* Remote (Incoming): remote listen -> local target */
+#define PLEX_FWD_DYNAMIC 2 /* Dynamic (SOCKS4/5): local SOCKS proxy */
+
+typedef struct {
+    int type; /* PLEX_FWD_LOCAL / PLEX_FWD_REMOTE / PLEX_FWD_DYNAMIC */
+    char source[128]; /* bind host: local listener or remote listener address */
+    int port;         /* listening port */
+    bool local_only;  /* only accept local connections */
+    char host[256];   /* target host (unused for dynamic) */
+    int target_port;  /* target port (unused for dynamic) */
+    char description[128];
+} ForwardRule;
 
 typedef struct {
     char id[PLEX_PROFILE_ID_LEN];
@@ -58,6 +72,9 @@ typedef struct {
     /* SSH X11 forwarding (CONNECTION:SSH ForwardX11 / Display, X DISPLAY mode). */
     bool forward_x11;
     char x11_display[128];
+    /* SSH TCP/IP forwarding rules (CONNECTION:SSH FwdReq_*). */
+    ForwardRule fwd_rules[PLEX_MAX_FWD_RULES];
+    int fwd_count;
     /* Transient: source .xsh file was UTF-8 (not persisted in Profile itself). */
     bool xsh_utf8;
 } Profile;

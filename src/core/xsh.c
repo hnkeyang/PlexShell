@@ -902,6 +902,42 @@ int xsh_profile_load(const wchar_t *path, Profile *p, bool *id_added_out) {
     }
     if (!p->x11_display[0]) str_copy(p->x11_display, sizeof p->x11_display, PLEX_X11_DISPLAY_DEFAULT);
 
+    p->fwd_count = 0;
+    int fwd_cnt = parse_int_field(ini_get(doc, "CONNECTION:SSH", "FwdReqCount"), 0);
+    if (fwd_cnt < 0) fwd_cnt = 0;
+    if (fwd_cnt > PLEX_MAX_FWD_RULES) fwd_cnt = PLEX_MAX_FWD_RULES;
+    for (int i = 0; i < fwd_cnt; i++) {
+        ForwardRule *r = &p->fwd_rules[i];
+        memset(r, 0, sizeof *r);
+        char key[64];
+        snprintf(key, sizeof key, "FwdReq_%d_Incoming", i);
+        r->type = parse_int_field(ini_get(doc, "CONNECTION:SSH", key), 0);
+        if (r->type < 0 || r->type > 2) r->type = PLEX_FWD_LOCAL;
+        snprintf(key, sizeof key, "FwdReq_%d_Source", i);
+        if ((v = ini_get(doc, "CONNECTION:SSH", key)) != NULL) {
+            str_copy(r->source, sizeof r->source, v);
+        }
+        snprintf(key, sizeof key, "FwdReq_%d_Port", i);
+        r->port = parse_int_field(ini_get(doc, "CONNECTION:SSH", key), 0);
+        if (r->port < 0) r->port = 0;
+        if (r->port > 65535) r->port = 65535;
+        snprintf(key, sizeof key, "FwdReq_%d_LocalOnly", i);
+        r->local_only = field_bool(ini_get(doc, "CONNECTION:SSH", key), false);
+        snprintf(key, sizeof key, "FwdReq_%d_Host", i);
+        if ((v = ini_get(doc, "CONNECTION:SSH", key)) != NULL) {
+            str_copy(r->host, sizeof r->host, v);
+        }
+        snprintf(key, sizeof key, "FwdReq_%d_HostPort", i);
+        r->target_port = parse_int_field(ini_get(doc, "CONNECTION:SSH", key), 0);
+        if (r->target_port < 0) r->target_port = 0;
+        if (r->target_port > 65535) r->target_port = 65535;
+        snprintf(key, sizeof key, "FwdReq_%d_Description", i);
+        if ((v = ini_get(doc, "CONNECTION:SSH", key)) != NULL) {
+            str_copy(r->description, sizeof r->description, v);
+        }
+        p->fwd_count = i + 1;
+    }
+
     const char *id = ini_get(doc, "PlexShell", "Id");
     if (valid_id(id)) {
         str_copy(p->id, sizeof p->id, id);
@@ -1004,6 +1040,49 @@ bool xsh_profile_write(const wchar_t *path, const Profile *p, bool prefer_utf8, 
     ini_set(doc, "CONNECTION:SSH", "ForwardToXmanager", "0");
     ini_set(doc, "CONNECTION:SSH", "Display",
             p->x11_display[0] ? p->x11_display : PLEX_X11_DISPLAY_DEFAULT);
+
+    /* Xshell TCP/IP forwarding rules: FwdReqCount + FwdReq_<n>_*. */
+    int fwd_count = p->fwd_count;
+    if (fwd_count < 0) fwd_count = 0;
+    if (fwd_count > PLEX_MAX_FWD_RULES) fwd_count = PLEX_MAX_FWD_RULES;
+    int old_fwd = parse_int_field(ini_get(doc, "CONNECTION:SSH", "FwdReqCount"), 0);
+    if (old_fwd < 0) old_fwd = 0;
+    if (old_fwd > 256) old_fwd = 256;
+    if (old_fwd < fwd_count) old_fwd = fwd_count;
+    for (int i = fwd_count; i < old_fwd; i++) {
+        static const char *suffixes[] = {"Incoming", "Source", "Port", "LocalOnly", "Host", "HostPort",
+                                         "Description"};
+        for (int k = 0; k < (int)(sizeof suffixes / sizeof suffixes[0]); k++) {
+            char key[64];
+            snprintf(key, sizeof key, "FwdReq_%d_%s", i, suffixes[k]);
+            ini_remove(doc, "CONNECTION:SSH", key);
+        }
+    }
+    snprintf(num, sizeof num, "%d", fwd_count);
+    ini_set(doc, "CONNECTION:SSH", "FwdReqCount", num);
+    for (int i = 0; i < fwd_count; i++) {
+        const ForwardRule *r = &p->fwd_rules[i];
+        char key[64];
+        int type = r->type;
+        if (type < 0 || type > 2) type = PLEX_FWD_LOCAL;
+        snprintf(key, sizeof key, "FwdReq_%d_Incoming", i);
+        snprintf(num, sizeof num, "%d", type);
+        ini_set(doc, "CONNECTION:SSH", key, num);
+        snprintf(key, sizeof key, "FwdReq_%d_Source", i);
+        ini_set(doc, "CONNECTION:SSH", key, r->source);
+        snprintf(key, sizeof key, "FwdReq_%d_Port", i);
+        snprintf(num, sizeof num, "%d", r->port > 0 ? r->port : 0);
+        ini_set(doc, "CONNECTION:SSH", key, num);
+        snprintf(key, sizeof key, "FwdReq_%d_LocalOnly", i);
+        ini_set(doc, "CONNECTION:SSH", key, r->local_only ? "1" : "0");
+        snprintf(key, sizeof key, "FwdReq_%d_Host", i);
+        ini_set(doc, "CONNECTION:SSH", key, type == PLEX_FWD_DYNAMIC ? "" : r->host);
+        snprintf(key, sizeof key, "FwdReq_%d_HostPort", i);
+        snprintf(num, sizeof num, "%d", type == PLEX_FWD_DYNAMIC ? 0 : (r->target_port > 0 ? r->target_port : 0));
+        ini_set(doc, "CONNECTION:SSH", key, num);
+        snprintf(key, sizeof key, "FwdReq_%d_Description", i);
+        ini_set(doc, "CONNECTION:SSH", key, r->description);
+    }
 
     ini_set(doc, "TERMINAL:WINDOW", "FontFace", p->font_family[0] ? p->font_family : "Consolas");
     snprintf(num, sizeof num, "%d", p->font_size > 0 ? p->font_size : 9);

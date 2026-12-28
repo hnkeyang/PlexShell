@@ -59,6 +59,7 @@
 #define IDD_PAGE_APPEAR           208
 #define IDD_PAGE_SERIAL           207
 #define IDD_PAGE_SSH_TUNNEL       218
+#define IDD_FWD_RULE              219
 #define IDD_QUICKCMD              209
 #define IDD_OPTIONS               210
 #define IDD_PAGE_OPT_GEN          211
@@ -199,6 +200,21 @@
 #define IDC_X11_XMANAGER          531
 #define IDC_X11_DISPLAY_RADIO     532
 #define IDC_X11_DISPLAY           533
+
+/* TCP/IP forwarding (tunnel page list + rule dialog) */
+#define IDC_FWD_LIST              534
+#define IDC_FWD_ADD               535
+#define IDC_FWD_EDIT              536
+#define IDC_FWD_DEL               537
+#define IDC_FR_TYPE               540
+#define IDC_FR_SOURCE             541
+#define IDC_FR_PORT               542
+#define IDC_FR_LOCALONLY          543
+#define IDC_FR_HOST               544
+#define IDC_FR_TARGETPORT         545
+#define IDC_FR_DESC               546
+#define IDC_FR_HOST_LABEL         547
+#define IDC_FR_TARGETPORT_LABEL   548
 
 /* Internal commands posted by the session manager panel */
 #define IDC_PANEL_DUPLICATE_INTERNAL 2000
