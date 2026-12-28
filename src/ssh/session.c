@@ -687,27 +687,494 @@ static bool list_has_method(const char *list, const char *method) {
     return false;
 }
 
-static SOCKET tcp_connect(Session *s, char *err, size_t err_cap) {
+static bool sock_wait_io(Session *s, SOCKET sock, bool want_write, uint64_t deadline, bool *timed_out) {
+    if (timed_out) *timed_out = false;
+    while (!is_cancelled(s)) {
+        if (now_ms() >= deadline) {
+            if (timed_out) *timed_out = true;
+            return false;
+        }
+        fd_set rfds, wfds, efds;
+        FD_ZERO(&rfds);
+        FD_ZERO(&wfds);
+        FD_ZERO(&efds);
+        if (want_write) FD_SET(sock, &wfds);
+        else FD_SET(sock, &rfds);
+        FD_SET(sock, &efds);
+        struct timeval tv = {0, 100 * 1000};
+        int sr = select(0, want_write ? NULL : &rfds, want_write ? &wfds : NULL, &efds, &tv);
+        if (sr > 0) {
+            if (FD_ISSET(sock, &efds)) {
+                int soerr = 0;
+                int slen = sizeof soerr;
+                getsockopt(sock, SOL_SOCKET, SO_ERROR, (char *)&soerr, &slen);
+                WSASetLastError(soerr ? soerr : WSAECONNRESET);
+                return false;
+            }
+            if (want_write ? FD_ISSET(sock, &wfds) : FD_ISSET(sock, &rfds)) return true;
+        } else if (sr < 0) {
+            return false;
+        }
+    }
+    return false;
+}
+
+static bool sock_send_all(Session *s, SOCKET sock, const void *data, size_t len, uint64_t deadline, bool *timed_out) {
+    const char *p = (const char *)data;
+    size_t off = 0;
+    while (off < len) {
+        int n = send(sock, p + off, (int)(len - off), 0);
+        if (n > 0) {
+            off += (size_t)n;
+            continue;
+        }
+        if (n == 0) {
+            WSASetLastError(WSAECONNRESET);
+            return false;
+        }
+        int e = WSAGetLastError();
+        if (e != WSAEWOULDBLOCK && e != WSAEINPROGRESS && e != WSAEINTR) return false;
+        if (!sock_wait_io(s, sock, true, deadline, timed_out)) return false;
+    }
+    return true;
+}
+
+static bool sock_recv_exact(Session *s, SOCKET sock, void *data, size_t len, uint64_t deadline, bool *timed_out) {
+    char *p = (char *)data;
+    size_t off = 0;
+    while (off < len) {
+        int n = recv(sock, p + off, (int)(len - off), 0);
+        if (n > 0) {
+            off += (size_t)n;
+            continue;
+        }
+        if (n == 0) {
+            WSASetLastError(WSAECONNRESET);
+            return false;
+        }
+        int e = WSAGetLastError();
+        if (e != WSAEWOULDBLOCK && e != WSAEINPROGRESS && e != WSAEINTR) return false;
+        if (!sock_wait_io(s, sock, false, deadline, timed_out)) return false;
+    }
+    return true;
+}
+
+static bool parse_ipv4_literal(const char *s, unsigned char out[4]) {
+    int part = 0, val = 0, digits = 0;
+    for (const char *p = s;; p++) {
+        if (*p >= '0' && *p <= '9') {
+            val = val * 10 + (*p - '0');
+            if (++digits > 3 || val > 255) return false;
+        } else if (*p == '.' || *p == 0) {
+            if (digits == 0 || part >= 4) return false;
+            out[part++] = (unsigned char)val;
+            val = 0;
+            digits = 0;
+            if (*p == 0) break;
+        } else {
+            return false;
+        }
+    }
+    return part == 4;
+}
+
+static void base64_encode_str(const char *in, char *out, size_t cap) {
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t len = strlen(in);
+    size_t o = 0;
+    for (size_t i = 0; i < len && o + 4 < cap; i += 3) {
+        unsigned v = ((unsigned char)in[i]) << 16;
+        if (i + 1 < len) v |= ((unsigned char)in[i + 1]) << 8;
+        if (i + 2 < len) v |= (unsigned char)in[i + 2];
+        out[o++] = tbl[(v >> 18) & 63];
+        out[o++] = tbl[(v >> 12) & 63];
+        out[o++] = (i + 1 < len) ? tbl[(v >> 6) & 63] : '=';
+        out[o++] = (i + 2 < len) ? tbl[v & 63] : '=';
+    }
+    out[o] = 0;
+}
+
+static const char *socks5_reply_text(int rep) {
+    switch (rep) {
+        case 1: return "一般性 SOCKS 服务器故障";
+        case 2: return "连接不被规则允许";
+        case 3: return "网络不可达";
+        case 4: return "主机不可达";
+        case 5: return "连接被拒绝";
+        case 6: return "TTL 过期";
+        case 7: return "不支持的命令";
+        case 8: return "不支持的地址类型";
+        default: return "未知错误";
+    }
+}
+
+static bool proxy_socks5_handshake(Session *s, SOCKET sock, const char *user, const char *pass, uint64_t deadline,
+                                   char *err, size_t err_cap) {
+    const Profile *p = &s->profile;
+    unsigned char buf[600];
+    unsigned char rep[8];
+    bool to = false;
+
+    size_t n = 0;
+    buf[n++] = 5;
+    if (user[0]) {
+        buf[n++] = 2;
+        buf[n++] = 0;
+        buf[n++] = 2;
+    } else {
+        buf[n++] = 1;
+        buf[n++] = 0;
+    }
+    if (!sock_send_all(s, sock, buf, n, deadline, &to)) {
+        if (!is_cancelled(s))
+            snprintf(err, err_cap,
+                     to ? "连接代理服务器 %s:%d 后发送 SOCKS5 握手请求超时"
+                        : "向代理服务器 %s:%d 发送 SOCKS5 握手请求失败",
+                     p->proxy_host, p->proxy_port);
+        return false;
+    }
+    if (!sock_recv_exact(s, sock, rep, 2, deadline, &to)) {
+        if (!is_cancelled(s))
+            snprintf(err, err_cap,
+                     to ? "代理服务器 %s:%d 未响应 SOCKS5 握手（等待超时），请确认代理地址和协议类型"
+                        : "代理服务器 %s:%d 在 SOCKS5 握手阶段关闭了连接",
+                     p->proxy_host, p->proxy_port);
+        return false;
+    }
+    if (rep[0] != 5) {
+        snprintf(err, err_cap, "代理服务器 %s:%d 返回了无效的 SOCKS5 握手响应 (版本 %d)", p->proxy_host,
+                 p->proxy_port, rep[0]);
+        return false;
+    }
+    if (rep[1] == 0xFF) {
+        snprintf(err, err_cap, "代理服务器 %s:%d 不接受提供的认证方式，请检查用户名和密码设置", p->proxy_host,
+                 p->proxy_port);
+        return false;
+    }
+    if (rep[1] == 2) {
+        if (!user[0] || !pass[0]) {
+            snprintf(err, err_cap, "代理服务器 %s:%d 要求用户名和密码认证，请在会话属性 → SSH → 代理中填写",
+                     p->proxy_host, p->proxy_port);
+            return false;
+        }
+        size_t ul = strlen(user), pl = strlen(pass);
+        if (ul > 255) ul = 255;
+        if (pl > 255) pl = 255;
+        buf[0] = 1;
+        buf[1] = (unsigned char)ul;
+        memcpy(buf + 2, user, ul);
+        buf[2 + ul] = (unsigned char)pl;
+        memcpy(buf + 3 + ul, pass, pl);
+        if (!sock_send_all(s, sock, buf, 3 + ul + pl, deadline, &to)) {
+            if (!is_cancelled(s))
+                snprintf(err, err_cap,
+                         to ? "向代理服务器 %s:%d 发送 SOCKS5 认证信息超时"
+                            : "向代理服务器 %s:%d 发送 SOCKS5 认证信息失败",
+                         p->proxy_host, p->proxy_port);
+            return false;
+        }
+        if (!sock_recv_exact(s, sock, rep, 2, deadline, &to)) {
+            if (!is_cancelled(s))
+                snprintf(err, err_cap,
+                         to ? "代理服务器 %s:%d 未响应 SOCKS5 认证（等待超时）"
+                            : "代理服务器 %s:%d 在 SOCKS5 认证阶段关闭了连接",
+                         p->proxy_host, p->proxy_port);
+            return false;
+        }
+        if (rep[0] != 1 || rep[1] != 0) {
+            snprintf(err, err_cap, "代理服务器 %s:%d SOCKS5 认证失败（用户名或密码错误）", p->proxy_host,
+                     p->proxy_port);
+            return false;
+        }
+    } else if (rep[1] != 0) {
+        snprintf(err, err_cap, "代理服务器 %s:%d 选择了不支持的 SOCKS5 认证方式 (0x%02X)", p->proxy_host,
+                 p->proxy_port, rep[1]);
+        return false;
+    }
+
+    /* CONNECT request. */
+    size_t pos = 0;
+    buf[pos++] = 5;
+    buf[pos++] = 1;
+    buf[pos++] = 0;
+    unsigned char ip4[4];
+    unsigned char ip6[16];
+    if (parse_ipv4_literal(p->host, ip4)) {
+        buf[pos++] = 1;
+        memcpy(buf + pos, ip4, 4);
+        pos += 4;
+    } else if (strchr(p->host, ':') && InetPtonA(AF_INET6, p->host, ip6) == 1) {
+        buf[pos++] = 4;
+        memcpy(buf + pos, ip6, 16);
+        pos += 16;
+    } else {
+        size_t hl = strlen(p->host);
+        if (hl > 255) hl = 255;
+        buf[pos++] = 3;
+        buf[pos++] = (unsigned char)hl;
+        memcpy(buf + pos, p->host, hl);
+        pos += hl;
+    }
+    buf[pos++] = (unsigned char)(p->port >> 8);
+    buf[pos++] = (unsigned char)(p->port & 0xff);
+    if (!sock_send_all(s, sock, buf, pos, deadline, &to)) {
+        if (!is_cancelled(s))
+            snprintf(err, err_cap,
+                     to ? "向代理服务器 %s:%d 发送 SOCKS5 连接目标 %s:%d 的请求超时"
+                        : "向代理服务器 %s:%d 发送 SOCKS5 连接目标 %s:%d 的请求失败",
+                     p->proxy_host, p->proxy_port, p->host, p->port);
+        return false;
+    }
+    if (!sock_recv_exact(s, sock, rep, 4, deadline, &to)) {
+        if (!is_cancelled(s))
+            snprintf(err, err_cap,
+                     to ? "经由代理服务器 %s:%d 连接目标 %s:%d 超时（代理未返回 CONNECT 应答，可能是代理无法访问目标或目标网络不通）"
+                        : "经由代理服务器 %s:%d 连接目标 %s:%d 时连接被代理关闭",
+                     p->proxy_host, p->proxy_port, p->host, p->port);
+        return false;
+    }
+    if (rep[0] != 5) {
+        snprintf(err, err_cap, "代理服务器 %s:%d 返回了无效的 SOCKS5 应答 (版本 %d)", p->proxy_host,
+                 p->proxy_port, rep[0]);
+        return false;
+    }
+    if (rep[1] != 0) {
+        snprintf(err, err_cap, "经由代理服务器 %s:%d 连接目标 %s:%d 失败: %s (rep=%d)", p->proxy_host,
+                 p->proxy_port, p->host, p->port, socks5_reply_text(rep[1]), rep[1]);
+        return false;
+    }
+    size_t remain = 0;
+    if (rep[3] == 1) remain = 4 + 2;
+    else if (rep[3] == 4) remain = 16 + 2;
+    else if (rep[3] == 3) {
+        unsigned char dlen = 0;
+        if (!sock_recv_exact(s, sock, &dlen, 1, deadline, &to)) {
+            if (!is_cancelled(s))
+                snprintf(err, err_cap,
+                         to ? "经由代理服务器 %s:%d 连接目标 %s:%d 的应答读取超时"
+                            : "经由代理服务器 %s:%d 连接目标 %s:%d 的应答中断",
+                         p->proxy_host, p->proxy_port, p->host, p->port);
+            return false;
+        }
+        remain = (size_t)dlen + 2;
+    } else {
+        snprintf(err, err_cap, "代理服务器 %s:%d 返回了不支持的地址类型 (%d)", p->proxy_host, p->proxy_port,
+                 rep[3]);
+        return false;
+    }
+    while (remain > 0) {
+        size_t chunk = remain < sizeof buf ? remain : sizeof buf;
+        if (!sock_recv_exact(s, sock, buf, chunk, deadline, &to)) {
+            if (!is_cancelled(s))
+                snprintf(err, err_cap,
+                         to ? "经由代理服务器 %s:%d 连接目标 %s:%d 的应答读取超时"
+                            : "经由代理服务器 %s:%d 连接目标 %s:%d 的应答中断",
+                         p->proxy_host, p->proxy_port, p->host, p->port);
+            return false;
+        }
+        remain -= chunk;
+    }
+    return true;
+}
+
+static bool proxy_socks4_handshake(Session *s, SOCKET sock, const char *user, bool is_4a, uint64_t deadline,
+                                   char *err, size_t err_cap) {
+    const Profile *p = &s->profile;
+    unsigned char buf[600];
+    memset(buf, 0, sizeof buf);
+    size_t pos = 0;
+    buf[pos++] = 4;
+    buf[pos++] = 1;
+    buf[pos++] = (unsigned char)(p->port >> 8);
+    buf[pos++] = (unsigned char)(p->port & 0xff);
+    if (is_4a) {
+        buf[pos++] = 0;
+        buf[pos++] = 0;
+        buf[pos++] = 0;
+        buf[pos++] = 1;
+    } else {
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        struct addrinfo *res = NULL;
+        if (getaddrinfo(p->host, NULL, &hints, &res) != 0 || !res) {
+            snprintf(err, err_cap, "SOCKS4 需要本地解析目标主机名，但无法解析 \"%s\"（可改用 SOCKS4A 由代理解析）",
+                     p->host);
+            return false;
+        }
+        struct sockaddr_in *sin = (struct sockaddr_in *)res->ai_addr;
+        memcpy(buf + pos, &sin->sin_addr, 4);
+        pos += 4;
+        freeaddrinfo(res);
+    }
+    size_t ul = strlen(user);
+    if (ul > 255) ul = 255;
+    memcpy(buf + pos, user, ul);
+    pos += ul;
+    buf[pos++] = 0;
+    if (is_4a) {
+        size_t hl = strlen(p->host);
+        if (hl > 255) hl = 255;
+        memcpy(buf + pos, p->host, hl);
+        pos += hl;
+        buf[pos++] = 0;
+    }
+    bool to = false;
+    if (!sock_send_all(s, sock, buf, pos, deadline, &to)) {
+        if (!is_cancelled(s))
+            snprintf(err, err_cap,
+                     to ? "向代理服务器 %s:%d 发送 SOCKS4 连接目标 %s:%d 的请求超时"
+                        : "向代理服务器 %s:%d 发送 SOCKS4 连接目标 %s:%d 的请求失败",
+                     p->proxy_host, p->proxy_port, p->host, p->port);
+        return false;
+    }
+    unsigned char rep[8];
+    if (!sock_recv_exact(s, sock, rep, 8, deadline, &to)) {
+        if (!is_cancelled(s))
+            snprintf(err, err_cap,
+                     to ? "经由代理服务器 %s:%d 连接目标 %s:%d 超时（代理未返回 SOCKS4 应答，可能是代理无法访问目标或目标网络不通）"
+                        : "经由代理服务器 %s:%d 连接目标 %s:%d 时连接被代理关闭",
+                     p->proxy_host, p->proxy_port, p->host, p->port);
+        return false;
+    }
+    if (rep[0] != 0 && rep[0] != 4) {
+        snprintf(err, err_cap, "代理服务器 %s:%d 返回了无效的 SOCKS4 应答 (版本 %d)", p->proxy_host,
+                 p->proxy_port, rep[0]);
+        return false;
+    }
+    if (rep[1] != 0x5A) {
+        const char *why = rep[1] == 0x5B ? "连接请求被拒绝或失败"
+                          : rep[1] == 0x5C ? "无法连接 identd"
+                          : rep[1] == 0x5D ? "identd 用户不匹配"
+                                           : "未知错误";
+        snprintf(err, err_cap, "经由代理服务器 %s:%d 连接目标 %s:%d 失败: %s (0x%02X)", p->proxy_host,
+                 p->proxy_port, p->host, p->port, why, rep[1]);
+        return false;
+    }
+    return true;
+}
+
+static bool proxy_http_handshake(Session *s, SOCKET sock, const char *user, const char *pass, uint64_t deadline,
+                                 char *err, size_t err_cap) {
+    const Profile *p = &s->profile;
+    char hostport[320];
+    if (strchr(p->host, ':')) snprintf(hostport, sizeof hostport, "[%s]:%d", p->host, p->port);
+    else snprintf(hostport, sizeof hostport, "%s:%d", p->host, p->port);
+    char auth[768] = "";
+    if (user[0] || pass[0]) {
+        char creds[768];
+        snprintf(creds, sizeof creds, "%s:%s", user, pass);
+        char b64[1024];
+        base64_encode_str(creds, b64, sizeof b64);
+        SecureZeroMemory(creds, sizeof creds);
+        snprintf(auth, sizeof auth, "Proxy-Authorization: Basic %s\r\n", b64);
+        SecureZeroMemory(b64, sizeof b64);
+    }
+    char req[1536];
+    int rn = snprintf(req, sizeof req,
+                      "CONNECT %s HTTP/1.1\r\nHost: %s\r\nProxy-Connection: Keep-Alive\r\n%s\r\n", hostport, hostport,
+                      auth);
+    if (rn <= 0 || rn >= (int)sizeof req) {
+        snprintf(err, err_cap, "HTTP 代理请求过长");
+        return false;
+    }
+    bool to = false;
+    if (!sock_send_all(s, sock, req, (size_t)rn, deadline, &to)) {
+        if (!is_cancelled(s))
+            snprintf(err, err_cap,
+                     to ? "向代理服务器 %s:%d 发送 HTTP CONNECT 连接目标 %s:%d 的请求超时"
+                        : "向代理服务器 %s:%d 发送 HTTP CONNECT 连接目标 %s:%d 的请求失败",
+                     p->proxy_host, p->proxy_port, p->host, p->port);
+        return false;
+    }
+    /* Read the response header one byte at a time so no tunnelled SSH banner
+       bytes are consumed. */
+    char hdr[2048];
+    size_t hl = 0;
+    while (hl + 1 < sizeof hdr) {
+        char c;
+        if (!sock_recv_exact(s, sock, &c, 1, deadline, &to)) {
+            if (!is_cancelled(s))
+                snprintf(err, err_cap,
+                         to ? "经由代理服务器 %s:%d 通过 HTTP CONNECT 连接目标 %s:%d 超时（代理未返回响应，可能是代理无法访问目标或目标网络不通）"
+                            : "经由代理服务器 %s:%d 通过 HTTP CONNECT 连接目标 %s:%d 时连接被代理关闭",
+                         p->proxy_host, p->proxy_port, p->host, p->port);
+            return false;
+        }
+        hdr[hl++] = c;
+        if (hl >= 4 && memcmp(hdr + hl - 4, "\r\n\r\n", 4) == 0) break;
+    }
+    hdr[hl] = 0;
+    if (hl < 12 || _strnicmp(hdr, "HTTP/", 5) != 0) {
+        snprintf(err, err_cap, "代理服务器 %s:%d 返回了无效的 HTTP 响应", p->proxy_host, p->proxy_port);
+        return false;
+    }
+    const char *sp = strchr(hdr, ' ');
+    int status = sp ? atoi(sp + 1) : 0;
+    if (status < 200 || status > 299) {
+        char line[200];
+        size_t ln = 0;
+        while (ln + 1 < sizeof line && hdr[ln] && hdr[ln] != '\r' && hdr[ln] != '\n') {
+            line[ln] = hdr[ln];
+            ln++;
+        }
+        line[ln] = 0;
+        if (status == 407) {
+            snprintf(err, err_cap, "代理服务器 %s:%d 通过 HTTP CONNECT 连接目标 %s:%d 需要认证 (407)，请检查用户名和密码",
+                     p->proxy_host, p->proxy_port, p->host, p->port);
+        } else {
+            snprintf(err, err_cap, "经由代理服务器 %s:%d 通过 HTTP CONNECT 连接目标 %s:%d 失败: %s", p->proxy_host,
+                     p->proxy_port, p->host, p->port, line[0] ? line : "未知状态");
+        }
+        return false;
+    }
+    return true;
+}
+
+static bool proxy_handshake(Session *s, SOCKET sock, char *err, size_t err_cap) {
+    const Profile *p = &s->profile;
+    uint64_t deadline = now_ms() + 15000;
+    char user[128] = "";
+    char pass[512] = "";
+    str_copy(user, sizeof user, p->proxy_user);
+    if (p->remember_proxy_pass) profile_get_proxy_password(p, pass, sizeof pass);
+    bool ok;
+    switch (p->proxy_type) {
+        case PLEX_PROXY_SOCKS4: ok = proxy_socks4_handshake(s, sock, user, false, deadline, err, err_cap); break;
+        case PLEX_PROXY_SOCKS4A: ok = proxy_socks4_handshake(s, sock, user, true, deadline, err, err_cap); break;
+        case PLEX_PROXY_HTTP: ok = proxy_http_handshake(s, sock, user, pass, deadline, err, err_cap); break;
+        default: ok = proxy_socks5_handshake(s, sock, user, pass, deadline, err, err_cap); break;
+    }
+    SecureZeroMemory(pass, sizeof pass);
+    return ok;
+}
+
+/* Open a non-blocking TCP connection to host:port. On success the socket is
+   published for cancellation and left non-blocking. *last_err receives 0 on
+   success/cancel, -1 when DNS resolution failed, or a Winsock error code. */
+static SOCKET tcp_open_host(Session *s, const char *host, int port, int *last_err) {
+    *last_err = 0;
     char portstr[16];
-    snprintf(portstr, sizeof portstr, "%d", s->profile.port);
+    snprintf(portstr, sizeof portstr, "%d", port);
     struct addrinfo hints;
     memset(&hints, 0, sizeof hints);
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_protocol = IPPROTO_TCP;
     struct addrinfo *res = NULL;
-    int gai = getaddrinfo(s->profile.host, portstr, &hints, &res);
+    int gai = getaddrinfo(host, portstr, &hints, &res);
     if (gai != 0 || !res) {
-        snprintf(err, err_cap, "无法解析主机名 \"%s\"", s->profile.host);
+        *last_err = -1;
         return INVALID_SOCKET;
     }
     SOCKET result = INVALID_SOCKET;
-    int last_err = 0;
+    int last_err_local = 0;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         if (is_cancelled(s)) break;
         SOCKET sock = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (sock == INVALID_SOCKET) {
-            last_err = WSAGetLastError();
+            last_err_local = WSAGetLastError();
             continue;
         }
         publish_sock(s, sock);
@@ -734,23 +1201,16 @@ static SOCKET tcp_connect(Session *s, char *err, size_t err_cap) {
                     if (soerr == 0 && FD_ISSET(sock, &wfds)) {
                         ok = true;
                     } else {
-                        last_err = soerr;
+                        last_err_local = soerr;
                     }
                     break;
                 }
             }
-            if (!ok && !last_err && !is_cancelled(s)) last_err = WSAETIMEDOUT;
+            if (!ok && !last_err_local && !is_cancelled(s)) last_err_local = WSAETIMEDOUT;
         } else {
-            last_err = WSAGetLastError();
+            last_err_local = WSAGetLastError();
         }
         if (ok) {
-            nb = 0;
-            ioctlsocket(sock, FIONBIO, &nb);
-            DWORD timeout = 20000;
-            setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof timeout);
-            setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, sizeof timeout);
-            BOOL nodelay = TRUE;
-            setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof nodelay);
             result = sock;
             break;
         }
@@ -759,12 +1219,64 @@ static SOCKET tcp_connect(Session *s, char *err, size_t err_cap) {
         if (is_cancelled(s)) break;
     }
     freeaddrinfo(res);
-    if (result == INVALID_SOCKET && !is_cancelled(s)) {
-        if (last_err == WSAETIMEDOUT) snprintf(err, err_cap, "连接 %s:%d 超时", s->profile.host, s->profile.port);
-        else if (last_err == WSAECONNREFUSED) snprintf(err, err_cap, "连接被拒绝: %s:%d", s->profile.host, s->profile.port);
-        else snprintf(err, err_cap, "无法连接 %s:%d (Winsock 错误 %d)", s->profile.host, s->profile.port, last_err);
+    if (result != INVALID_SOCKET) return result;
+    if (is_cancelled(s)) *last_err = 0;
+    else *last_err = last_err_local ? last_err_local : WSAETIMEDOUT;
+    return INVALID_SOCKET;
+}
+
+static SOCKET tcp_connect(Session *s, char *err, size_t err_cap) {
+    bool use_proxy = s->profile.proxy_enabled && s->profile.protocol != PLEX_PROTO_SERIAL;
+    if (use_proxy &&
+        (!s->profile.proxy_host[0] || s->profile.proxy_port < 1 || s->profile.proxy_port > 65535)) {
+        snprintf(err, err_cap, "代理服务器配置无效：请填写代理主机和端口");
+        return INVALID_SOCKET;
     }
-    return result;
+    const char *chost = use_proxy ? s->profile.proxy_host : s->profile.host;
+    int cport = use_proxy ? s->profile.proxy_port : s->profile.port;
+    int last_err = 0;
+    SOCKET sock = tcp_open_host(s, chost, cport, &last_err);
+    if (sock == INVALID_SOCKET) {
+        if (!is_cancelled(s)) {
+            if (last_err == -1) {
+                if (use_proxy) snprintf(err, err_cap, "无法解析代理服务器主机名 \"%s\"", chost);
+                else snprintf(err, err_cap, "无法解析主机名 \"%s\"", chost);
+            } else if (last_err == WSAETIMEDOUT) {
+                if (use_proxy) snprintf(err, err_cap, "连接代理服务器 %s:%d 超时", chost, cport);
+                else snprintf(err, err_cap, "连接 %s:%d 超时", chost, cport);
+            } else if (last_err == WSAECONNREFUSED) {
+                if (use_proxy) snprintf(err, err_cap, "代理服务器拒绝连接: %s:%d", chost, cport);
+                else snprintf(err, err_cap, "连接被拒绝: %s:%d", chost, cport);
+            } else {
+                if (use_proxy)
+                    snprintf(err, err_cap, "无法连接代理服务器 %s:%d (Winsock 错误 %d)", chost, cport, last_err);
+                else snprintf(err, err_cap, "无法连接 %s:%d (Winsock 错误 %d)", chost, cport, last_err);
+            }
+        }
+        return INVALID_SOCKET;
+    }
+    if (use_proxy) {
+        char perr[512] = "";
+        if (!proxy_handshake(s, sock, perr, sizeof perr)) {
+            publish_sock(s, INVALID_SOCKET);
+            closesocket(sock);
+            if (!is_cancelled(s)) snprintf(err, err_cap, "%s", perr[0] ? perr : "代理连接失败");
+            return INVALID_SOCKET;
+        }
+    }
+    if (is_cancelled(s)) {
+        publish_sock(s, INVALID_SOCKET);
+        closesocket(sock);
+        return INVALID_SOCKET;
+    }
+    u_long nb = 0;
+    ioctlsocket(sock, FIONBIO, &nb);
+    DWORD timeout = 20000;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&timeout, sizeof timeout);
+    setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&timeout, sizeof timeout);
+    BOOL nodelay = TRUE;
+    setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof nodelay);
+    return sock;
 }
 
 static void kbdint_callback(const char *name, int name_len, const char *instruction, int instruction_len,

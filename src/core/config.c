@@ -167,6 +167,31 @@ bool profile_get_passphrase(const Profile *p, char *out, size_t cap) {
     return true;
 }
 
+void profile_set_proxy_password(Profile *p, const char *pw, bool remember) {
+    memset(p->proxy_pass_enc, 0, sizeof p->proxy_pass_enc);
+    p->remember_proxy_pass = false;
+    if (remember && pw && pw[0]) {
+        char *enc = secret_protect_b64(pw);
+        if (enc) {
+            str_copy(p->proxy_pass_enc, sizeof p->proxy_pass_enc, enc);
+            p->remember_proxy_pass = true;
+            free(enc);
+        }
+    }
+}
+
+bool profile_get_proxy_password(const Profile *p, char *out, size_t cap) {
+    if (!out || cap == 0) return false;
+    out[0] = 0;
+    if (!p->remember_proxy_pass || !p->proxy_pass_enc[0]) return false;
+    char *plain = secret_unprotect_b64(p->proxy_pass_enc);
+    if (!plain) return false;
+    str_copy(out, cap, plain);
+    SecureZeroMemory(plain, strlen(plain));
+    free(plain);
+    return true;
+}
+
 /* ---------------- log / zmodem / session dirs ---------------- */
 
 void config_default_log_dir(char *out, size_t cap) {
@@ -257,6 +282,9 @@ void profile_init_defaults(Profile *p) {
     p->forward_x11 = false;
     str_copy(p->x11_display, sizeof p->x11_display, PLEX_X11_DISPLAY_DEFAULT);
     p->fwd_count = 0;
+    p->proxy_enabled = false;
+    p->proxy_type = PLEX_PROXY_SOCKS5;
+    p->proxy_port = 1080;
 }
 
 void profile_copy(Profile *dst, const Profile *src) {

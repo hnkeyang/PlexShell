@@ -1509,6 +1509,121 @@ static void test_fwd_rules_xsh(void) {
     CHECK_STR_EQ(r.fwd_rules[1].description, "SOCKS");
 }
 
+static void test_proxy_xsh(void) {
+    Profile defp;
+    profile_init_defaults(&defp);
+    CHECK(!defp.proxy_enabled);
+    CHECK(defp.proxy_type == PLEX_PROXY_SOCKS5);
+    CHECK_STR_EQ(defp.proxy_host, "");
+    CHECK(defp.proxy_port == 1080);
+    CHECK(!defp.remember_proxy_pass);
+
+    wchar_t dir[MAX_PATH];
+    _snwprintf(dir, MAX_PATH, L"%ls\\proxy_round", g_tmp);
+    CreateDirectoryW(dir, NULL);
+    wchar_t path[MAX_PATH];
+    _snwprintf(path, MAX_PATH, L"%ls\\Proxy.xsh", dir);
+
+    char enc[1024] = "";
+    CHECK(xsh_password_encrypt("s3cret", enc, sizeof enc));
+
+    char fixture[2048];
+    snprintf(fixture, sizeof fixture,
+             "[SessionInfo]\r\nVersion=5.2\r\nDescription=Xshell session file\r\n"
+             "[CONNECTION]\r\nHost=192.0.2.20\r\nPort=22\r\nProtocol=SSH\r\nDescription=代理测试\r\n"
+             "[CONNECTION:AUTHENTICATION]\r\nUserName=alice\r\nMethod=0\r\n"
+             "[CONNECTION:PROXY]\r\nStartUp=1\r\nProxy=proxy.example.com:1080\r\n"
+             "[PlexShell]\r\nId=11111111-2222-3333-4444-555555555555\r\n"
+             "ProxyType=3\r\nProxyHost=proxy.example.com\r\nProxyPort=8080\r\nProxyUser=bob\r\nProxyPass=%s\r\n",
+             enc);
+    write_file_utf8(path, fixture);
+    Profile p;
+    CHECK(xsh_profile_load(path, &p, NULL) == XSH_LOAD_OK);
+    CHECK(p.proxy_enabled);
+    CHECK(p.proxy_type == PLEX_PROXY_HTTP);
+    CHECK_STR_EQ(p.proxy_host, "proxy.example.com");
+    CHECK(p.proxy_port == 8080);
+    CHECK_STR_EQ(p.proxy_user, "bob");
+    CHECK(p.remember_proxy_pass);
+    char plain[512] = "";
+    CHECK(profile_get_proxy_password(&p, plain, sizeof plain));
+    CHECK_STR_EQ(plain, "s3cret");
+    SecureZeroMemory(plain, sizeof plain);
+
+    /* Write back with SOCKS4A and verify encrypted password (no plaintext). */
+    p.proxy_type = PLEX_PROXY_SOCKS4A;
+    p.proxy_port = 1081;
+    StrBuf err;
+    sb_init(&err);
+    CHECK(xsh_profile_write(path, &p, p.xsh_utf8, path, &err));
+    CHECK(err.len == 0);
+    sb_free(&err);
+    char *raw = read_file_utf8(path, NULL);
+    CHECK(raw != NULL);
+    if (raw) {
+        CHECK(strstr(raw, "StartUp=1") != NULL);
+        CHECK(strstr(raw, "Proxy=proxy.example.com:1081") != NULL);
+        CHECK(strstr(raw, "ProxyType=2") != NULL);
+        CHECK(strstr(raw, "ProxyHost=proxy.example.com") != NULL);
+        CHECK(strstr(raw, "ProxyPort=1081") != NULL);
+        CHECK(strstr(raw, "ProxyUser=bob") != NULL);
+        CHECK(strstr(raw, "ProxyPass=") != NULL);
+        CHECK(strstr(raw, "s3cret") == NULL);
+        free(raw);
+    }
+    Profile q;
+    CHECK(xsh_profile_load(path, &q, NULL) == XSH_LOAD_OK);
+    CHECK(q.proxy_enabled && q.proxy_type == PLEX_PROXY_SOCKS4A && q.proxy_port == 1081);
+    plain[0] = 0;
+    CHECK(profile_get_proxy_password(&q, plain, sizeof plain));
+    CHECK_STR_EQ(plain, "s3cret");
+    SecureZeroMemory(plain, sizeof plain);
+
+    /* Disable and clear proxy: private fields and encrypted password disappear. */
+    Profile c;
+    profile_init_defaults(&c);
+    str_copy(c.id, sizeof c.id, q.id);
+    str_copy(c.name, sizeof c.name, "Proxy");
+    str_copy(c.host, sizeof c.host, "192.0.2.20");
+    StrBuf err2;
+    sb_init(&err2);
+    CHECK(xsh_profile_write(path, &c, true, path, &err2));
+    CHECK(err2.len == 0);
+    sb_free(&err2);
+    raw = read_file_utf8(path, NULL);
+    CHECK(raw != NULL);
+    if (raw) {
+        CHECK(strstr(raw, "StartUp=0") != NULL);
+        CHECK(strstr(raw, "ProxyHost=") == NULL);
+        CHECK(strstr(raw, "ProxyPass=") == NULL);
+        free(raw);
+    }
+
+    /* Legacy-style fallback: only [CONNECTION:PROXY] StartUp=1 Proxy=host:port. */
+    const char *legacy =
+        "[CONNECTION]\r\nHost=192.0.2.21\r\nPort=22\r\nProtocol=SSH\r\n"
+        "[CONNECTION:PROXY]\r\nStartUp=1\r\nProxy=10.0.0.5:1088\r\n";
+    write_file_utf8(path, legacy);
+    Profile l;
+    CHECK(xsh_profile_load(path, &l, NULL) == XSH_LOAD_OK);
+    CHECK(l.proxy_enabled);
+    CHECK_STR_EQ(l.proxy_host, "10.0.0.5");
+    CHECK(l.proxy_port == 1088);
+
+    /* Profile proxy password helpers (DPAPI). */
+    Profile s;
+    profile_init_defaults(&s);
+    profile_set_proxy_password(&s, "pw123", true);
+    CHECK(s.remember_proxy_pass);
+    plain[0] = 0;
+    CHECK(profile_get_proxy_password(&s, plain, sizeof plain));
+    CHECK_STR_EQ(plain, "pw123");
+    SecureZeroMemory(plain, sizeof plain);
+    profile_set_proxy_password(&s, "pw123", false);
+    CHECK(!s.remember_proxy_pass);
+    CHECK(!profile_get_proxy_password(&s, plain, sizeof plain));
+}
+
 static bool add_test_profile(Config *cfg, const char *name, const char *folder, const char *host) {
     Profile p;
     profile_init_defaults(&p);
@@ -1919,6 +2034,7 @@ int main(void) {
     test_xsh_profile_roundtrip();
     test_x11_display();
     test_fwd_rules_xsh();
+    test_proxy_xsh();
     test_config_folders_links();
     test_settings_and_migration();
     test_settings_find_binding_merge();

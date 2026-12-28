@@ -38,9 +38,9 @@ PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH / Tel
 | 多标签与分组 | 分组独立标签栏（每组可含多个终端标签）、标签切换/关闭/新建/溢出滚动、标签拖动排序/跨组移动/拖到边缘新建分组 |
 | 复制粘贴 | 鼠标选区（单击/拖动/双击选词/三击选行）、复制/粘贴、全选 |
 | 日志记录 | TXT / HTML 两种格式，自动或手动启停，可选时间戳 |
-| SSH 转发与隧道 | X11 转发（X DISPLAY）、TCP/IP 转移（本地/远程/动态 SOCKS4/4a/5，仿 Xshell 隧道页与转移规则对话框） |
+| SSH 转发与隧道 | X11 转发（X DISPLAY）、TCP/IP 转移（本地/远程/动态 SOCKS4/4a/5，仿 Xshell 隧道页与转移规则对话框）、通过代理连接（SOCKS5/SOCKS4/4A/HTTP CONNECT，仿 Xshell 代理页） |
 
-不在第一阶段范围内（详见 §12）：SFTP / 代理 / 密钥管理 UI / 多语言 / 主题系统等。
+不在第一阶段范围内（详见 §12）：SFTP / 密钥管理 UI / 多语言 / 主题系统等。
 
 ---
 
@@ -103,7 +103,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/ui/pane.c` | 终端窗格窗口类 `PlexPane`、本地 Shell 与行编辑、输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_display_term`、`pane_proc` |
 | `src/ui/chrome.c` | 八个自绘控件窗口类（工具栏、链接栏、标签栏、会话管理器、状态栏、快速命令栏、TabView、分隔条）、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
 | `src/ui/render.c` | Direct2D/DirectWrite 渲染器 | `renderer_create`、`renderer_paint`、`renderer_set_font` |
-| `src/ui/dialogs.c` | 资源对话框逻辑与自绘非模态窗口 | `dialogs_show_session` / `dialogs_show_session_in_folder`（含 SSH 隧道页：TCP/IP 转移列表与转移规则对话框、X11 转发）、`dialogs_show_quick`、`dialogs_show_options`（常规/键盘和鼠标选项卡、自定义按键对应编辑器、启动会话选择器、ZMODEM 开关与下载目录）、`dialogs_create_folder` / `dialogs_rename_folder` / `dialogs_delete_folder` / `dialogs_move_profile_to_folder`、`dialogs_ask_prompt` / `dialogs_ask_prompt_init`、`dialogs_ask_confirm`（主机密钥确认：隐藏输入框并收缩对话框）、`dialogs_browse_folder_initial`、`dialogs_browse_files_initial`（多选文件，可指定初始目录）、`dialogs_zmodem_start/update/done/close`（ZMODEM 传输进度窗口：`PlexZmodemDlg` + `msctls_progress32` 进度条、文件名/字节数/百分比/速度、取消/关闭、下载“打开所在文件夹”、“传输完成后自动关闭此窗口”复选框，勾选状态写回 `Config.zmodem_close_on_done`） |
+| `src/ui/dialogs.c` | 资源对话框逻辑与自绘非模态窗口 | `dialogs_show_session` / `dialogs_show_session_in_folder`（含 SSH 隧道页：TCP/IP 转移列表与转移规则对话框、X11 转发；SSH 代理页：连接代理服务器类型/主机/端口/用户名/密码）、`dialogs_show_quick`、`dialogs_show_options`（常规/键盘和鼠标选项卡、自定义按键对应编辑器、启动会话选择器、ZMODEM 开关与下载目录）、`dialogs_create_folder` / `dialogs_rename_folder` / `dialogs_delete_folder` / `dialogs_move_profile_to_folder`、`dialogs_ask_prompt` / `dialogs_ask_prompt_init`、`dialogs_ask_confirm`（主机密钥确认：隐藏输入框并收缩对话框）、`dialogs_browse_folder_initial`、`dialogs_browse_files_initial`（多选文件，可指定初始目录）、`dialogs_zmodem_start/update/done/close`（ZMODEM 传输进度窗口：`PlexZmodemDlg` + `msctls_progress32` 进度条、文件名/字节数/百分比/速度、取消/关闭、下载“打开所在文件夹”、“传输完成后自动关闭此窗口”复选框，勾选状态写回 `Config.zmodem_close_on_done`） |
 | `src/ui/resources.rc` / `resource.h` / `resources.manifest` / `plexshell.ico` | 对话框资源、命令与控件 ID、应用图标（`IDI_APPICON`，16–256 px 多尺寸 ICO，窗口使用 `LoadImageW` 加载大/小图标）、清单（Common Controls v6、PerMonitorV2、longPathAware） | `IDD_*`、`IDC_*`、`IDM_*`、`IDI_APPICON` |
 | `assets/icons/` | 对外发布用图标资源集：`plexshell.ico`（16/20/24/32/40/48/64/128/256 px）、`plexshell.svg`（矢量源文件）、`plexshell-{16,24,32,48,64,128,256,512,1024}.png` | — |
 | `src/term/term.c` | libvterm 封装 | `Term`、`term_create`、`term_feed`、`term_snapshot`、`term_encode_*`、`term_mouse_*`、`term_copy_range` |
@@ -119,7 +119,7 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/core/zmodem.c` / `zmodem.h` | ZMODEM 协议（XMODEM-CRC16 / CRC32 校验、HEX/ZBIN/ZBIN32 帧、ZDLE 转义、子包、接收端 ZRINIT/ZRPOS/ZACK/ZEOF/ZFIN 流程、发送端 ZSINIT/ZFILE/ZDATA/ZEOF/ZFIN 流程、文件重名与取消、失败后残留流排空） | `zmodem_receiver_create`、`zmodem_sender_create`、`zmodem_feed`、`zmodem_pump`、`zmodem_abort/cancel`、`zmodem_draining`、`zmodem_stop_drain`、`zmodem_waiting_fin_oo`、`zmodem_finish_fin_oo`、`zmodem_crc16/32`、`zmodem_build_hex_header` |
 | `src/core/x11.c` / `x11.h` | X DISPLAY 解析（主机、显示号→TCP 端口 6000+N、屏幕号，`localhost`/空主机/`unix` 映射本机，支持 IPv6 方括号） | `x11_parse_display` |
 | `src/core/style.h` | 主题与调色板 | `PLEX_THEME_*`、`PLEX_PALETTE`、`plex_xterm256` |
-| `tests/test_main.c` | 单元测试（741 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_x11_display`、`test_fwd_rules_xsh`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem` |
+| `tests/test_main.c` | 单元测试（786 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_x11_display`、`test_fwd_rules_xsh`、`test_proxy_xsh`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem` |
 
 ---
 
@@ -205,6 +205,8 @@ Profile
  ├─ forward_x11             是否启用 SSH X11 转发（`.xsh` `[CONNECTION:SSH] ForwardX11`）
  ├─ x11_display             本机 X 服务器地址，默认 `localhost:0.0`（`.xsh` `Display=`）
  ├─ fwd_rules[32] fwd_count TCP/IP 转移规则 ForwardRule { type, source, port, local_only, host, target_port, description }（`.xsh` `FwdReqCount` / `FwdReq_<n>_*`；type：0=本地(把远程目标映射到本地)、1=远程(把本地目标映射到远程)、2=动态 SOCKS5）
+ ├─ proxy_enabled proxy_type proxy_host proxy_port proxy_user remember_proxy_pass proxy_pass_enc
+ │                         连接代理（`.xsh` `[CONNECTION:PROXY] StartUp/Proxy` + `[PlexShell] Proxy*`；类型 0=SOCKS5、1=SOCKS4、2=SOCKS4A、3=HTTP 1.1）
  └─ color_scheme font_family font_size cursor_style   每个会话独立的外观（默认 classic / Consolas / 9 / 0）
 ```
 
@@ -398,6 +400,21 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
   - **中继**：`FC_RELAY` 每轮执行 `to_remote` 写通道 → 读本地 socket（最多 4×16KiB，缓冲上限 64KiB）→ 再写通道 → 读通道（`libssh2_channel_read`）→ 写本地 socket（`WSAEWOULDBLOCK` 留在 `to_local`）；本地 EOF 且 `to_remote` 排空后 `libssh2_channel_send_eof`，通道 EOF 且 `to_local` 排空后关闭。`FC_CLOSING` 写完应答后关闭，超时 5 秒兜底。
 - **唤醒与清理**：`shared_collect_wait_handles_locked` 收集监听 socket 与转发连接的事件句柄，`shared_clear_net_events` 统一 `WSAEnumNetworkEvents`；存在 `fwd_conns` 时等待超时缩短为 5ms。`fwd_conn_destroy_locked` 解除事件绑定、以 500ms 阻塞超时关闭通道（`fwd_close_channel_locked`，与 X11 相同）、退役事件句柄并关闭 socket；`shared_release` 在 `libssh2_session_disconnect/free` 之前调用 `fwd_free_all_locked` 销毁所有连接、关闭监听 socket 并 `libssh2_channel_forward_cancel` 取消远端 listener。已用真实 SSH 服务器端到端验证：本地转发读取远端 SSH banner、远程转发访问本机 HTTP 服务、动态 SOCKS5（IPv4 与域名）、SOCKS4/4a 访问远端 HTTP 服务及不可达目标的失败回码。
 
+### 6.11 SSH 通过代理连接（SOCKS5 / SOCKS4 / SOCKS4A / HTTP CONNECT）
+
+- **配置**：`Profile` 增加 `proxy_enabled`、`proxy_type`（`PLEX_PROXY_SOCKS5=0`、`PLEX_PROXY_SOCKS4=1`、`PLEX_PROXY_SOCKS4A=2`、`PLEX_PROXY_HTTP=3`）、`proxy_host[256]`、`proxy_port`（默认 1080）、`proxy_user[128]`、`remember_proxy_pass` 与 `proxy_pass_enc[2048]`。内存中的代理密码使用 DPAPI+Base64（`profile_set_proxy_password` / `profile_get_proxy_password`），与 SSH 密码/口令一致；`.xsh` 写入时转换为 Xshell 兼容加密（`xsh_password_encrypt`），读取时用 `xsh_password_decrypt` 解密。
+- **`.xsh` 持久化**：`[CONNECTION:PROXY]` 写 `StartUp=1/0` 与 `Proxy=<host>:<port>`（未配置时为空）；完整配置写入 `[PlexShell]` 的 `ProxyType` / `ProxyHost` / `ProxyPort` / `ProxyUser` / `ProxyPass`（仅当配置了代理主机、端口、用户名或启用代理时写出；清空代理时删除这些键）。加载时优先读取 `[PlexShell]` 字段；若只有纯 Xshell 风格的 `StartUp=1` 和 `Proxy=host:port`，回退按 SOCKS5 解析主机与端口。
+- **连接流程**：`worker_main` 在 `SS_CONNECTING` 阶段调用 `tcp_connect`。仅当 `proxy_enabled` 且协议不是串口时启用代理：先校验代理主机/端口，再用 `tcp_open_host` 非阻塞连接代理服务器（15 秒超时、可取消、失败错误带“代理服务器”前缀），随后在仍为非阻塞的 socket 上执行 `proxy_handshake`（15 秒握手超时，`sock_wait_io`/`sock_send_all`/`sock_recv_exact` 均以 100ms `select` 轮询检查 `is_cancelled`）：
+  - **SOCKS5**：提供无认证（`0x00`）或（填写了用户名时）无认证+用户名密码（`0x02`）方法；服务端选择 `0x02` 时按 RFC 1929 发送用户名/密码并校验响应；`CONNECT` 请求按目标主机类型发送 IPv4（`0x01`）/ IPv6（`0x04`）/ 域名（`0x03`）；解析应答中的 `rep` 并给出中文错误（连接被拒绝、主机不可达、连接不被允许等），完整读取绑定地址与端口且不过量读取，避免吞掉随后到达的 SSH banner。
+  - **SOCKS4 / SOCKS4A**：`SOCKS4` 在本地用 `getaddrinfo(AF_INET)` 解析目标主机为 IPv4；`SOCKS4A` 发送 `0.0.0.1` 并在 USERID 后发送目标主机名，由代理解析；解析 8 字节应答 `0x5A` 成功，其余按 `0x5B/0x5C/0x5D` 给出原因。
+  - **HTTP 1.1（HTTP CONNECT）**：发送 `CONNECT host:port HTTP/1.1`（IPv6 主机自动加方括号）与 `Host` / `Proxy-Connection: Keep-Alive`；提供用户名或密码时附加 `Proxy-Authorization: Basic base64(user:pass)`；响应头逐字节读取到 `
+
+`（不消耗隧道内 SSH 数据），解析状态码，2xx 视为成功，407 提示检查用户名密码，其它状态返回状态行文本。
+  - 握手成功后恢复阻塞 socket、设置 20 秒收发超时与 `TCP_NODELAY`，返回隧道 socket 继续既有的 libssh2 握手/认证流程；取消或失败时关闭 socket 并清除 `Session.sock`。
+- **界面**：类别树 `连接 → SSH` 下新增“代理”节点，对应 `SESSION_PAGE_SSH_PROXY` 与 `IDD_PAGE_SSH_PROXY`（202×158 DLU）。页面控件：复选框“连接到代理服务器(C)” `IDC_PROXY_ENABLE`；类型下拉 `IDC_PROXY_TYPE`（`SOCKS5` / `SOCKS4` / `SOCKS4A` / `HTTP 1.1`）；主机 `IDC_PROXY_HOST`、端口 `IDC_PROXY_PORT`、用户名 `IDC_PROXY_USER`、密码（`ES_PASSWORD`）`IDC_PROXY_PASS`；未勾选时置灰除复选框外的所有代理控件（`session_update_proxy_controls`）。保存时读取并 trim 主机/用户名，端口必须是 1–65535；启用代理时校验主机非空与端口合法；密码非空即以 DPAPI 加密保存（无“记住密码”开关，行为与 Xshell 代理密码一致）。编辑既有会话时从 `Profile` 解密回显密码。
+- **错误提示**：所有代理握手错误都带 `代理服务器 host:port`，目标阶段错误同时带 `目标 host:port` 并明确阶段：连接代理失败/被拒、代理未响应握手（方法协商/认证）、代理在握手阶段关闭，以及“经由代理服务器连接目标超时/失败（应答关闭、rep 码或 HTTP 状态）”。
+- **验证**：单元测试 `test_proxy_xsh` 覆盖默认值、`.xsh` 读写往返、密码密文无明文、清空代理删除私有键、纯 `StartUp/Proxy` 回退与 DPAPI 辅助；端到端使用临时 SOCKS5（无认证/带认证）/SOCKS4/SOCKS4A/HTTP/HTTP 认证代理连接真实 SSH 服务器（192.168.23.6:61555）完成认证并执行远端命令，同时验证认证缺失/错误、目标拒绝、代理拒绝等失败提示；代理页在隔离数据目录下截图检查。
+
 ---
 
 ## 7. 终端内核（`src/term/term.c`）
@@ -514,14 +531,15 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 `IDD_SESSION` 采用仿 Xshell 5 的紧凑左右双栏布局（约 584×430 px @96dpi，模板 330×188 DLU）：左侧为“类别(C):”标签与 `SysTreeView32` 类别树，右侧页面区为 202×158 DLU，右下角为“确定/取消”按钮。新建会话时标题为“新建会话属性”，编辑既有会话时为“会话属性”。
 
-- **类别树**：`连接`（含子节点 `用户身份验证`、`串口`、`SSH` → `隧道`）、`终端`、`外观`、`日志记录`；默认选中 `连接`。切换节点通过 `TVN_SELCHANGEDW` 获取节点 `lParam`（页面索引），调用 `session_show_page` 显示对应子页面。
-- **页面**：7 个 `WS_CHILD | DS_CONTROL` 子对话框模板按索引创建并定位到右侧页面区，切换时用 `ShowWindow` 控制显隐；每页顶部为页面标题，下方为紧凑分组框（行距约 13–14 DLU，控件高 12 DLU）：
+- **类别树**：`连接`（含子节点 `用户身份验证`、`串口`、`SSH` → `隧道`、`代理`）、`终端`、`外观`、`日志记录`；默认选中 `连接`。切换节点通过 `TVN_SELCHANGEDW` 获取节点 `lParam`（页面索引），调用 `session_show_page` 显示对应子页面。
+- **页面**：8 个 `WS_CHILD | DS_CONTROL` 子对话框模板按索引创建并定位到右侧页面区，切换时用 `ShowWindow` 控制显隐；每页顶部为页面标题，下方为紧凑分组框（行距约 13–14 DLU，控件高 12 DLU）：
   - `IDD_PAGE_CONN`（连接）：标题“连接”，分组“常规”，包含名称、协议（`IDC_PROTO` 下拉框：`SSH` / `Telnet` / `串口 (Serial)`）、主机、端口号（带 `msctls_updown32` 微调按钮 `IDC_PORT_SPIN`，范围 1–65535，通过 `UDM_SETBUDDY` 绑定 `IDC_PORT`）与说明（多行文本框 `IDC_DESC`）。对话框不再提供文件夹输入框（`IDC_FOLDER` 已从模板移除）。选择 Telnet 时不要求用户名与公钥文件，也不保存密码/口令；选择串口时禁用主机、端口、用户名与认证控件，不要求这些字段，也不保存密码/口令。左侧类别树在“连接”下增加“串口”页（`IDD_PAGE_SERIAL`）：端口（可编辑下拉，读取注册表 `HARDWARE\DEVICEMAP\SERIALCOMM` 只列出当前可用串口，也可输入 `\\.\pipe\...`）、波特率（可编辑下拉，默认 9600）、数据位（5–8）、停止位（1/1.5/2）、校验（None/Odd/Even/Mark/Space）与流控（None/RTS/CTS/XON/XOFF）。
   - `IDD_PAGE_AUTH`（用户身份验证）：标题“用户身份验证”，分组“登录设置”，包含用户名、认证方式、密码/记住密码、用户密钥/浏览、口令/记住与底部说明文字。新建会话时“记住密码”默认勾选，编辑既有会话时按 `remember_password` 回显。
   - `IDD_PAGE_TERM`（终端）：标题“终端”，分组“终端尺寸”，包含初始终端尺寸列/行（`cols` 20–1000、`rows` 5–300，默认 120×32）。
   - `IDD_PAGE_APPEAR`（外观）：标题“外观”，分组“字体和颜色”（配色方案 `IDC_SESS_SCHEME`、字体名 `IDC_SESS_FONT`、字体大小 `IDC_SESS_SIZE`）与“游标”（光标形状 `IDC_SESS_CURSOR`），对应 `Profile` 的 `color_scheme`/`font_family`/`font_size`/`cursor_style`。
   - `IDD_PAGE_LOG`（日志记录）：标题“日志记录”，仿 Xshell 分为“日志文件”分组（文件路径模板 `IDC_LOG_TEMPLATE`、浏览 `IDC_BROWSE_LOG`、文件已存在时覆盖 `IDC_LOG_OVERWRITE`、占位符说明 `%n/%Y/%m/%d/%t`）与“日志选项”分组（连接时开始日志记录 `IDC_LOG_AUTO`、开始记录时选择一个文件路径 `IDC_LOG_PROMPT`（仅勾选自动记录时可用）、添加时间戳 `IDC_LOG_TS`、包括终端代码 `IDC_LOG_RAW`）；对应 Profile 的 `log_template`/`log_overwrite`/`log_auto`/`log_prompt_path`/`log_timestamps`/`log_raw`。
   - `IDD_PAGE_SSH_TUNNEL`（SSH 隧道）：标题“SSH 隧道”，上半部“TCP/IP转移”分组包含 `SysListView32` 列表（`IDC_FWD_LIST`，列：类型/侦听端口/目标/说明）与 `添加(A)...` / `编辑(E)...` / `删除(R)` 按钮（`IDC_FWD_ADD` / `IDC_FWD_EDIT` / `IDC_FWD_DEL`；未选中条目时编辑/删除禁用，双击条目触发编辑），下半部“X11转发”分组包含“转发X11连接到(X):”复选框 `IDC_X11_FORWARD`、置灰的 `Xmanager(M)` 单选框 `IDC_X11_XMANAGER`、`X DISPLAY(D):` 单选框 `IDC_X11_DISPLAY_RADIO` 与地址输入框 `IDC_X11_DISPLAY`（默认 `localhost:0.0`）；对应 `Profile.forward_x11` / `Profile.x11_display` 与 `Profile.fwd_rules` / `fwd_count`。未勾选 X11 转发时禁用 X DISPLAY 单选框与输入框；保存时若启用转发，用 `x11_parse_display` 校验地址格式并拒绝无效值。添加/编辑打开模态对话框 `IDD_FWD_RULE`（标题“转移规则”，字段：类型(方向) `IDC_FR_TYPE`、「本地(把远程目标映射到本地)/远程(把本地目标映射到远程)/动态(SOCKS5)」、源主机 `IDC_FR_SOURCE`、侦听端口 `IDC_FR_PORT`（新建规则默认 `1080`，切换到动态且端口为空时自动填 `1080`）、仅接受本地连接 `IDC_FR_LOCALONLY`、目标主机 `IDC_FR_HOST`、目标端口 `IDC_FR_TARGETPORT`、说明 `IDC_FR_DESC`；选择动态类型时置灰并禁用目标主机/目标端口；确定时校验端口 1–65535 与目标字段，动态类型清空目标字段；新建规则默认源主机/目标主机为 `localhost`）。`SessionDlg` 持有规则工作副本，点击“确定”时写回 `Profile` 并随 `.xsh` 保存。
+  - `IDD_PAGE_SSH_PROXY`（SSH 代理）：标题“SSH 代理”，分组“代理服务器”，包含复选框“连接到代理服务器(C)” `IDC_PROXY_ENABLE`、类型下拉 `IDC_PROXY_TYPE`（`SOCKS5` / `SOCKS4` / `SOCKS4A` / `HTTP 1.1`）、主机 `IDC_PROXY_HOST`、端口 `IDC_PROXY_PORT`、用户名 `IDC_PROXY_USER`、密码 `IDC_PROXY_PASS`（`ES_PASSWORD`）与底部说明文字；对应 `Profile.proxy_*`。未勾选时禁用类型/主机/端口/用户名/密码控件（`session_update_proxy_controls`）；保存时校验启用代理时主机非空与端口 1–65535，密码非空时调用 `profile_set_proxy_password` 以 DPAPI 保存并在对话框关闭时清零内存中的密码副本。
 - **文件夹与说明**：连接页不显示文件夹输入框；新建会话的 `folder` 取 `SessionDlg.prefill_folder`（默认空串=根目录，从会话管理器文件夹头“新建会话...”进入时预填该文件夹），编辑既有会话时保留原 `folder`；保存前 trim 并 `xsh_normalize_folder`（`\` 转 `/`、去首尾 `/`），再经 `xsh_folder_is_valid` 校验（每段符合 `xsh_name_is_valid`、不含 `.`/`..`、总长 <128 字节），名称经 `xsh_name_is_valid` 校验（不能含 `< > : " / \ | ? *` 或控制字符、不以点/空格结尾、≤120 字符、非 Windows 保留设备名）；同一文件夹内重名由 `profile_add`/`profile_update` 拒绝并提示。`description` 写入 `.xsh` 的 `[CONNECTION] Description=`（`[SessionInfo] Description` 固定为 `PlexShell session file`）。
 - 页面内的控件事件（认证方式切换、浏览按钮等）由 `session_page_proc` 转发到主对话框过程处理；主对话框通过 `session_ctl` 跨子页面查找控件 ID。
 - 外观页的四个下拉框（`IDC_SESS_SCHEME`/`IDC_SESS_FONT`/`IDC_SESS_SIZE`/`IDC_SESS_CURSOR`）在 `CBN_SELCHANGE` 时由 `session_preview_appearance` 读取当前外观并调用 `App_PreviewProfileAppearance(&pv)`：遍历所有已打开窗格，把 `profile.id` 相同窗格的外观字段（配色/字体/字号/光标形状）更新为预览值并立即 `App_ApplyPaneAppearance`（重建字体、按新单元格尺寸重排与重绘），但暂不改写 `.xsh` 与 `g_app.cfg`；点击“取消”或关闭对话框时 `session_restore_appearance` 调用同一接口恢复为打开前的 `d->p` 外观，点击“确定”则由 `App_OnProfileUpdated(&np)` 写入配置并应用完整新配置。新建会话对话框（`index < 0`）没有已打开窗格，不触发预览。
@@ -702,7 +720,7 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 
 | 文件 | 路径 | 内容 |
 | --- | --- | --- |
-| `<folder>\<name>.xsh` | 会话目录（默认 `%APPDATA%\PlexShell\`，可用 `PLEXSHELL_DATA_DIR` 覆盖；可在 工具 → 选项 的“会话文件夹路径”指定，即 `settings.ini` 的 `[General] SessionDir`） | 每个会话一个 Xshell 兼容 INI 文件（CP936/ANSI，含无法表示的字符时写 UTF-8）；受管键沿用 Xshell 名称：`[CONNECTION]` Host/Port/Protocol/Description、`[CONNECTION:AUTHENTICATION]` UserName/Method/Password/Passphrase、`[CONNECTION:SSH]` ForwardX11/Display/ForwardToXmanager/FwdReqCount/FwdReq_<n>_*、`[TERMINAL]` Cols/Rows、`[TERMINAL:WINDOW]` FontFace/FontSize、`[LOGGING]` AutoStart/FilePath/Overwrite/Timestamp；`[SessionInfo] Version=0.1.0`、`Description=PlexShell session file`；`[PlexShell]` 只放 Xshell 无对应项的字段（Id、KeyPath、ColorScheme、CursorStyle、LogFormat、LogDir、LogRaw、LogPromptPath）。读写保留未知节/键/注释/原顺序；`Protocol` 非 SSH/TELNET（如 SERIAL）的文件跳过不加载也不修改 |
+| `<folder>\<name>.xsh` | 会话目录（默认 `%APPDATA%\PlexShell\`，可用 `PLEXSHELL_DATA_DIR` 覆盖；可在 工具 → 选项 的“会话文件夹路径”指定，即 `settings.ini` 的 `[General] SessionDir`） | 每个会话一个 Xshell 兼容 INI 文件（CP936/ANSI，含无法表示的字符时写 UTF-8）；受管键沿用 Xshell 名称：`[CONNECTION]` Host/Port/Protocol/Description、`[CONNECTION:AUTHENTICATION]` UserName/Method/Password/Passphrase、`[CONNECTION:SSH]` ForwardX11/Display/ForwardToXmanager/FwdReqCount/FwdReq_<n>_*、`[CONNECTION:PROXY]` StartUp/Proxy、`[TERMINAL]` Cols/Rows、`[TERMINAL:WINDOW]` FontFace/FontSize、`[LOGGING]` AutoStart/FilePath/Overwrite/Timestamp；`[SessionInfo] Version=0.1.0`、`Description=PlexShell session file`；`[PlexShell]` 只放 Xshell 无对应项的字段（Id、KeyPath、ColorScheme、CursorStyle、LogFormat、LogDir、LogRaw、LogPromptPath、ProxyType、ProxyHost、ProxyPort、ProxyUser、ProxyPass）。读写保留未知节/键/注释/原顺序；`Protocol` 非 SSH/TELNET（如 SERIAL）的文件跳过不加载也不修改 |
 | `<folder>\folder.ini` | 会话目录下各文件夹 | 标记文件夹（`[State]` 中 `Expanded=1`）；不作为会话加载；删除文件夹时一并删除 |
 | `Links\*.xsh` | 会话目录下 `Links\` | 链接栏会话（即 `folder` 为 `Links` 的 `.xsh` 文件） |
 | `settings.ini` | 当前生效的会话目录（默认 `%APPDATA%\PlexShell\`；设置 `SessionDir` 指向其他目录后保存到该目录） | UTF-8 CRLF INI：`[General]`（Version、LastProfile、ScrollbackLines、CopyOnSelect、FontSize、FontFamily、ColorScheme、CursorStyle、LogDir、SessionDir、MouseMiddle、MouseRight、ShowStatusBar、ShowQuickCmd、ShowSessionsDialog、WindowMaximized、WordDelimiters）、`[Zmodem]`（Enabled、CloseOnDone、Dir、UploadDir）、`[KeyBinding.N]`（Combo、Type、Action、Param）、`[QuickCommand.N]`（Name、Text、Enter）、`[StartupSession.N]`（Id）、`[RestoreSession.N]`（Id、Name、Host、Port、Protocol、Username）；值中 `\` 与换行以 `\\`/`\n`/`\r` 转义，布尔用 1/0 |
@@ -771,7 +789,7 @@ cmake --build build
 
 ### 11.4 测试
 
-`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **741 项检查全部通过**：
+`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **786 项检查全部通过**：
 
 | 测试函数 | 覆盖内容 |
 | --- | --- |
@@ -780,6 +798,7 @@ cmake --build build
 | `test_xsh_crypto_validation` | Xshell 兼容加密已知向量（SID 512 向量往返）、含中文密码加密往返、`xsh_name_is_valid`/`xsh_folder_is_valid`/`xsh_normalize_folder` 边界（非法字符、保留设备名、点结尾、`..` 段、长度上限、反斜杠归一化） |
 | `test_xsh_profile_roundtrip` | 读写真实结构 `.xsh` 夹具：未知节 `[Custom]` 保留、`[SessionInfo] Version/Description` 改写成 PlexShell 值、密码/口令往返、光标/日志/HTML/公钥路径、X11 转发字段（`ForwardX11`/`ForwardToXmanager=0`/`Display`）往返、SERIAL 串口字段（波特率/数据位/停止位/校验/流控/COM 编号与 `\\.\pipe\` 命名管道）读写往返、非支持协议（RLOGIN）跳过、新模板写出与重新加载 |
 | `test_x11_display` | `x11_parse_display`：`localhost:0.0`/`127.0.0.1:10.2`/`:1`/`unix:0`/`[::1]:2.1`/`host/unix:4` 解析、端口与屏幕号计算、空值/缺冒号/非法显示号或屏幕号/越界/未加括号 IPv6 拒绝；`profile_init_defaults` 默认 X11 关闭且显示地址为 `localhost:0.0` |
+| `test_proxy_xsh` | 代理默认值（关闭、SOCKS5、端口 1080）；`.xsh` `[CONNECTION:PROXY] StartUp=1` + `[PlexShell] Proxy*` 加载与 HTTP 类型/加密密码解密；改写 SOCKS4A 回写 `StartUp=1`、`Proxy=host:port`、`ProxyType/ProxyHost/ProxyPort/ProxyUser/ProxyPass` 无明文；禁用清空后私有键删除；只有 `StartUp=1`/`Proxy=host:port` 的兼容回退；DPAPI 代理密码设置/读取/清除 |
 | `test_fwd_rules_xsh` | 默认 `fwd_count=0`；`.xsh` `FwdReqCount=3` + Local/Remote/Dynamic 三条规则加载（`Incoming` 0/1/2、Source/Port/LocalOnly/Host/HostPort/Description 中文）；改写为单条规则后 `FwdReqCount=1`、中文说明写回且旧 `FwdReq_1_*`/`FwdReq_2_*` 被删除；动态规则写回 `Incoming=2`、空 `Host=` 与 `HostPort=0` 并重新加载验证 |
 | `test_config_secret` | 默认配置、Profile 增删改查、`.xsh` 文件落盘（`<folder>/<name>.xsh`，无明文、含 `Password=` 与 `[PlexShell]`）、`settings.ini` 存在、重载后文件夹与端口/密码保持、删除后文件消失 |
 | `test_config_folders_links` | 子目录文件夹（`office`/`office/sub`/`qn`）、同文件夹重名拒绝与跨文件夹允许、改名保留 id 并删除旧文件、`sessions_move_profile`、`sessions_create_folder`/`rename_folder`/`delete_folder`（`folder.ini`、非法名拒绝、非空拒绝）、`sessions_add_to_links` 移动 `.xsh` 到 `Links\` 与同名自动 ` (2)`、重载持久化、删除 `Links\` 文件 |
@@ -817,7 +836,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 
 1. 完整设置界面（滚动缓冲/粘贴行为/日志默认目录）与用户自定义配色主题。
 2. 远程文件传输（SFTP 侧栏、拖拽上传下载）。
-3. 跳板机、SOCKS/HTTP 代理、`ProxyCommand`。
+3. 跳板机（多级跳转）与被代理服务器、`ProxyCommand`。
 4. 更完整的键盘映射编辑器、兼容 Xshell `.xcs` 配色方案与 `folder.ini` 展开状态记忆。
 5. 外观打磨：标签拖拽重排与分离、窗格标题栏、同步输入、查找（Ctrl+F）、选中即复制默认项。
 6. 健壮性：自动重连、网络状态提示、日志滚动切割、崩溃恢复、高 DPI 图标资源。

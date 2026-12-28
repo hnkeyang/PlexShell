@@ -60,6 +60,7 @@
 #define IDD_PAGE_SERIAL           207
 #define IDD_PAGE_SSH_TUNNEL       218
 #define IDD_FWD_RULE              219
+#define IDD_PAGE_SSH_PROXY        220
 #define IDD_QUICKCMD              209
 #define IDD_OPTIONS               210
 #define IDD_PAGE_OPT_GEN          211
@@ -215,6 +216,14 @@
 #define IDC_FR_DESC               546
 #define IDC_FR_HOST_LABEL         547
 #define IDC_FR_TARGETPORT_LABEL   548
+
+/* SSH proxy (session properties page) */
+#define IDC_PROXY_ENABLE          549
+#define IDC_PROXY_TYPE            550
+#define IDC_PROXY_HOST            551
+#define IDC_PROXY_PORT            552
+#define IDC_PROXY_USER            553
+#define IDC_PROXY_PASS            554
 
 /* Internal commands posted by the session manager panel */
 #define IDC_PANEL_DUPLICATE_INTERNAL 2000

@@ -938,6 +938,53 @@ int xsh_profile_load(const wchar_t *path, Profile *p, bool *id_added_out) {
         p->fwd_count = i + 1;
     }
 
+    /* Connection proxy: [CONNECTION:PROXY] StartUp/Proxy plus [PlexShell]
+       private fields for the full settings and encrypted password. */
+    p->proxy_enabled = field_bool(ini_get(doc, "CONNECTION:PROXY", "StartUp"), false);
+    p->proxy_type = PLEX_PROXY_SOCKS5;
+    const char *pt = ini_get(doc, "PlexShell", "ProxyType");
+    if (pt && pt[0]) {
+        int t = parse_int_field(pt, PLEX_PROXY_SOCKS5);
+        if (t < PLEX_PROXY_SOCKS5 || t > PLEX_PROXY_HTTP) t = PLEX_PROXY_SOCKS5;
+        p->proxy_type = t;
+    }
+    if ((v = ini_get(doc, "PlexShell", "ProxyHost")) != NULL) {
+        str_copy(p->proxy_host, sizeof p->proxy_host, v);
+    }
+    const char *pport = ini_get(doc, "PlexShell", "ProxyPort");
+    if (pport && pport[0]) {
+        int ppv = parse_int_field(pport, 1080);
+        if (ppv >= 1 && ppv <= 65535) p->proxy_port = ppv;
+    }
+    if ((v = ini_get(doc, "PlexShell", "ProxyUser")) != NULL) {
+        str_copy(p->proxy_user, sizeof p->proxy_user, v);
+    }
+    const char *ppw = ini_get(doc, "PlexShell", "ProxyPass");
+    if (ppw && ppw[0]) {
+        char plain[512] = "";
+        if (xsh_password_decrypt(ppw, plain, sizeof plain)) {
+            profile_set_proxy_password(p, plain, true);
+        }
+        SecureZeroMemory(plain, sizeof plain);
+    }
+    if (!p->proxy_host[0]) {
+        /* Fallback for files that only carry [CONNECTION:PROXY] Proxy=host:port. */
+        const char *pv = ini_get(doc, "CONNECTION:PROXY", "Proxy");
+        if (pv && pv[0]) {
+            const char *colon = strrchr(pv, ':');
+            if (colon && colon != pv) {
+                size_t hl = (size_t)(colon - pv);
+                if (hl >= sizeof p->proxy_host) hl = sizeof p->proxy_host - 1;
+                memcpy(p->proxy_host, pv, hl);
+                p->proxy_host[hl] = 0;
+                int ppv = parse_int_field(colon + 1, 0);
+                if (ppv >= 1 && ppv <= 65535) p->proxy_port = ppv;
+            } else {
+                str_copy(p->proxy_host, sizeof p->proxy_host, pv);
+            }
+        }
+    }
+
     const char *id = ini_get(doc, "PlexShell", "Id");
     if (valid_id(id)) {
         str_copy(p->id, sizeof p->id, id);
@@ -1029,6 +1076,42 @@ bool xsh_profile_write(const wchar_t *path, const Profile *p, bool prefer_utf8, 
     SecureZeroMemory(pw, sizeof pw);
     SecureZeroMemory(pp, sizeof pp);
     SecureZeroMemory(b64, sizeof b64);
+
+    /* Connection proxy: StartUp/Proxy for Xshell compatibility, full settings
+       and the encrypted password in [PlexShell]. */
+    int ptype = p->proxy_type;
+    if (ptype < PLEX_PROXY_SOCKS5 || ptype > PLEX_PROXY_HTTP) ptype = PLEX_PROXY_SOCKS5;
+    bool proxy_has_cfg = p->proxy_host[0] || p->proxy_enabled || p->proxy_user[0];
+    char proxyval[320] = "";
+    if (proxy_has_cfg && p->proxy_host[0]) {
+        snprintf(proxyval, sizeof proxyval, "%s:%d", p->proxy_host, p->proxy_port > 0 ? p->proxy_port : 1080);
+    }
+    ini_set(doc, "CONNECTION:PROXY", "StartUp", p->proxy_enabled ? "1" : "0");
+    ini_set(doc, "CONNECTION:PROXY", "Proxy", proxyval);
+    if (proxy_has_cfg) {
+        snprintf(num, sizeof num, "%d", ptype);
+        ini_set(doc, "PlexShell", "ProxyType", num);
+        set_or_remove(doc, "PlexShell", "ProxyHost", p->proxy_host);
+        snprintf(num, sizeof num, "%d", p->proxy_port > 0 ? p->proxy_port : 1080);
+        ini_set(doc, "PlexShell", "ProxyPort", num);
+        set_or_remove(doc, "PlexShell", "ProxyUser", p->proxy_user);
+        char ppp[512] = "";
+        b64[0] = 0;
+        if (p->remember_proxy_pass && profile_get_proxy_password(p, ppp, sizeof ppp) && ppp[0] &&
+            xsh_password_encrypt(ppp, b64, sizeof b64)) {
+            ini_set(doc, "PlexShell", "ProxyPass", b64);
+        } else {
+            ini_remove(doc, "PlexShell", "ProxyPass");
+        }
+        SecureZeroMemory(ppp, sizeof ppp);
+        SecureZeroMemory(b64, sizeof b64);
+    } else {
+        ini_remove(doc, "PlexShell", "ProxyType");
+        ini_remove(doc, "PlexShell", "ProxyHost");
+        ini_remove(doc, "PlexShell", "ProxyPort");
+        ini_remove(doc, "PlexShell", "ProxyUser");
+        ini_remove(doc, "PlexShell", "ProxyPass");
+    }
 
     snprintf(num, sizeof num, "%d", p->cols > 0 ? p->cols : 120);
     ini_set(doc, "TERMINAL", "Cols", num);

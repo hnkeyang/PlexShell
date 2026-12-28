@@ -38,6 +38,7 @@
   - 主机密钥校验：`known_hosts`（`SHA256:<base64>` 指纹），未知主机弹窗确认，密钥不匹配直接拒绝
   - **X11 转发（X DISPLAY）**：会话属性 → `连接 → SSH → 隧道` 勾选“转发X11连接到(X):”，在 `X DISPLAY(D):` 填写本机 X 服务器地址（默认 `localhost:0.0`，例如 Xming）。连接时向远端发送 x11-req（MIT-MAGIC-COOKIE-1），远端 X11 客户端（如 `xeyes`、`xclock`）的图形通过本地 TCP 端口（6000+显示号，`localhost` 优先连接 `127.0.0.1`）显示在本机 X 服务器；支持多个 X11 通道同时转发并在远端程序退出后自动关闭。`.xsh` 写入 `[CONNECTION:SSH] ForwardX11` / `Display`（`ForwardToXmanager=0`）
   - **TCP/IP 转移（SSH 端口转发）**：会话属性 → `连接 → SSH → 隧道` 页上半部为仿 Xshell 的“TCP/IP转移”列表（类型 / 侦听端口 / 目标 / 说明），下方 `添加(A)...`、`编辑(E)...`、`删除(R)` 按钮（双击条目或选中后点编辑修改规则）。「转移规则」对话框支持三种类型：**本地(把远程目标映射到本地)**（本机侦听 → 经远端连接目标主机）、**远程(把本地目标映射到远程)**（远端侦听 → 连接本机目标主机）、**动态(SOCKS5)**（本机 SOCKS4/4a/5 代理，目标主机/端口自动置灰；新建规则侦听端口默认 `1080`）；可设置源主机、侦听端口、仅接受本地连接、目标主机、目标端口与说明。规则在 SSH 连接建立后自动生效，多条规则与复制出的共享 SSH Channel 不会重复绑定；同一连接上的所有转发通道与终端共享底层 SSH 连接（非阻塞事件驱动中继）。`.xsh` 以 Xshell 兼容字段保存：`[CONNECTION:SSH]` 的 `FwdReqCount` 与 `FwdReq_<n>_{Incoming,Source,Port,LocalOnly,Host,HostPort,Description}`（`Incoming`：0=本地、1=远程、2=动态；动态规则按 Xshell 约定不保存目标主机/端口）。绑定失败（如端口被占用）或规则无效时在状态栏提示，不影响会话连接。已在真实 SSH 服务器验证本地/远程转发与 SOCKS4/4a/5（IPv4 与域名目标）
+  - **SSH 通过代理连接**：会话属性 → `连接 → SSH → 代理` 页勾选“连接到代理服务器(C)”，选择代理类型（`SOCKS5`（含用户名/密码认证）、`SOCKS4`、`SOCKS4A`、`HTTP 1.1`），填写代理主机、端口、用户名与密码。连接 SSH/Telnet 时先连接代理并完成 SOCKS5（无认证或 RFC 1929 用户名/密码）、SOCKS4/4A 或 HTTP CONNECT 握手（支持 Basic 代理认证），再在隧道上建立 SSH 连接；支持取消与 15 秒握手超时，失败时给出具体阶段错误并包含代理与目标地址：区分“无法连接代理服务器/代理服务器拒绝连接”、“代理无响应/关闭”和“经由代理服务器连接目标超时/失败（rep=…/HTTP 状态码）”，便于判断是代理不通还是目标不通。`.xsh` 以 `[CONNECTION:PROXY]` 的 `StartUp=1/0` 与 `Proxy=host:port` 兼容标记，并在 `[PlexShell]` 保存 `ProxyType` / `ProxyHost` / `ProxyPort` / `ProxyUser` / `ProxyPass`（密码使用与 Xshell 兼容的加密，不落明文）；仅读取到 `StartUp=1` 与 `Proxy=host:port` 时按 SOCKS5 回退。代理配置仅对 SSH/Telnet 生效，串口会话忽略
   - 密码与私钥口令写入 `.xsh` 会话文件的 `Password=` / `Passphrase=` 字段，采用与 Xshell 5.1/5.2 兼容的加密（RC4 + SHA-256 完整性校验，密钥由当前 Windows 用户 SID 派生），不落明文；可读取 Xshell 5.1–7.0 加密的会话文件，并尽量保持原文件其他字段与未知节不变
 - **多标签页**：标签栏切换、关闭、`+` 新建本地 Shell 终端、溢出滚动、双击空白新建；右键标签页提供“复制”（用当前会话配置重新建立连接）与“复制 SSH Channel”（复用当前 SSH 连接直接打开新通道，无需重新认证），双击标签页复制当前终端（SSH 已连接时优先复制 SSH Channel，否则回退为重新连接），复制出的新标签页紧挨原标签右侧插入；每个标签编号前显示连接状态圆点（绿色已连接、橙色连接中、蓝色认证/打开中、红色未连接或失败）；非当前标签有远端输出时状态变为蓝底白色叹号提醒，切换到该标签后恢复为连接状态圆点；标签标题始终按“序号 会话名”显示（不随远端 shell 标题变化）
 - **窗口状态与会话恢复**：主窗口上次关闭时是否为最大化会保存到 `settings.ini` 的 `WindowMaximized`，下次启动按该状态最大化或还原；若关闭时仍有处于连接状态的 SSH/Telnet 会话，会记录到 `[RestoreSession.N]`，下次启动弹出“恢复会话”确认框列出这些会话，选择“是”逐个重新连接（首个恢复会话直接复用启动时的默认空标签，其余新开标签页；优先按会话 ID 匹配当前配置，找不到则按名称或快照字段建立临时会话），选择“否”则清空快照不再提示
@@ -114,7 +115,7 @@ cmake --build build
 
 ```bash
 ./build/plex_tests.exe
-# 期望输出：plex_tests: 741 checks, 0 failures
+# 期望输出：plex_tests: 786 checks, 0 failures
 ```
 
 ## 发布版本
@@ -243,10 +244,10 @@ cmake --build build
 `.xsh` 文件说明：
 
 - 编码：读取时自动识别 UTF-8（带 BOM 或合法 UTF-8 高位字节）与系统 ANSI（中文 Windows 为 CP936）；保存时沿用原文件编码，纯 ASCII/可表示字符优先写 ANSI，否则回退 UTF-8。
-- 受管字段沿用 Xshell 键名：`[CONNECTION]` 的 `Host` / `Port` / `Protocol` / `Description`，`[CONNECTION:AUTHENTICATION]` 的 `UserName` / `Method`（0=密码、1=公钥、2=键盘交互）/ `Password` / `Passphrase`，`[CONNECTION:SERIAL]` 的 `ComPort`（数字表示 COM 编号，非数字如 `\\.\pipe\...` 原样保存）/ `BaudRate`（Xshell 索引：0..14 对应 110/300/600/1200/2400/4800/9600/14400/19200/38400/56000/57600/115200/128000/256000，其它值按实际波特率）/ `DataBits`（0..3 对应 5..8）/ `StopBits`（0=1、1=1.5、2=2）/ `Parity`（0=None、1=Odd、2=Even、3=Mark、4=Space）/ `FlowCtrl`（0=None、1=RTS/CTS、2=XON/XOFF），`[TERMINAL]` 的 `Cols` / `Rows`，`[TERMINAL:WINDOW]` 的 `FontFace` / `FontSize`，`[CONNECTION:SSH]` 的 `ForwardX11` / `Display`（`ForwardToXmanager` 固定写 `0`，即 X DISPLAY 模式）与 TCP/IP 转移字段 `FwdReqCount` / `FwdReq_<n>_{Incoming,Source,Port,LocalOnly,Host,HostPort,Description}`（`Incoming`：0=本地、1=远程、2=动态），`[LOGGING]` 的 `AutoStart` / `FilePath` / `Overwrite` / `Timestamp`。
+- 受管字段沿用 Xshell 键名：`[CONNECTION]` 的 `Host` / `Port` / `Protocol` / `Description`，`[CONNECTION:AUTHENTICATION]` 的 `UserName` / `Method`（0=密码、1=公钥、2=键盘交互）/ `Password` / `Passphrase`，`[CONNECTION:SERIAL]` 的 `ComPort`（数字表示 COM 编号，非数字如 `\\.\pipe\...` 原样保存）/ `BaudRate`（Xshell 索引：0..14 对应 110/300/600/1200/2400/4800/9600/14400/19200/38400/56000/57600/115200/128000/256000，其它值按实际波特率）/ `DataBits`（0..3 对应 5..8）/ `StopBits`（0=1、1=1.5、2=2）/ `Parity`（0=None、1=Odd、2=Even、3=Mark、4=Space）/ `FlowCtrl`（0=None、1=RTS/CTS、2=XON/XOFF），`[TERMINAL]` 的 `Cols` / `Rows`，`[TERMINAL:WINDOW]` 的 `FontFace` / `FontSize`，`[CONNECTION:SSH]` 的 `ForwardX11` / `Display`（`ForwardToXmanager` 固定写 `0`，即 X DISPLAY 模式）与 TCP/IP 转移字段 `FwdReqCount` / `FwdReq_<n>_{Incoming,Source,Port,LocalOnly,Host,HostPort,Description}`（`Incoming`：0=本地、1=远程、2=动态），`[LOGGING]` 的 `AutoStart` / `FilePath` / `Overwrite` / `Timestamp`，`[CONNECTION:PROXY]` 的 `StartUp` / `Proxy`（代理开关与 `host:port` 兼容值；完整代理配置在 `[PlexShell]` 的 `ProxyType`（0=SOCKS5、1=SOCKS4、2=SOCKS4A、3=HTTP 1.1）/ `ProxyHost` / `ProxyPort` / `ProxyUser` / `ProxyPass`（Xshell 兼容加密））。
 - `[SessionInfo]` 写入 PlexShell 自己的 `Version=0.1.0` 与 `Description=PlexShell session file`（不再保留 `Version=5.2` / `Xshell session file`）。
 - `Password` / `Passphrase` 使用与 Xshell 5.1/5.2 兼容的加密（RC4 密钥 = `SHA256(当前 Windows 用户 SID)`，密文 = RC4(明文) ‖ SHA256(明文)，Base64 编码）；读取时兼容 Xshell 5.3–7.0（`SHA256(用户名+SID)`）、5.1/5.2（`SHA256(SID)`）、7.1 反转变体以及更早的固定密钥版本。
-- `[PlexShell]` 节只保存 Xshell 没有对应项的少量字段：`Id`（GUID，供 `-profile`、启动会话、恢复会话等引用；从纯 Xshell 文件加载且缺失时自动生成并回写）、`KeyPath`、`ColorScheme`、`CursorStyle`、`LogFormat=html`、`LogDir`、`LogRaw`、`LogPromptPath`。
+- `[PlexShell]` 节只保存 Xshell 没有对应项的少量字段：`Id`（GUID，供 `-profile`、启动会话、恢复会话等引用；从纯 Xshell 文件加载且缺失时自动生成并回写）、`KeyPath`、`ColorScheme`、`CursorStyle`、`LogFormat=html`、`LogDir`、`LogRaw`、`LogPromptPath`、`ProxyType`、`ProxyHost`、`ProxyPort`、`ProxyUser`、`ProxyPass`。
 - 读取纯 Xshell 文件时保留所有未知节/键/注释与行顺序；写回时只更新受管字段与 `[SessionInfo]`，并尽量少写 `[PlexShell]` 字段。支持 `Protocol` 为 `SSH` / `TELNET` / `SERIAL` 的 `.xsh`，其它协议（如 `RLOGIN`）的 `.xsh` 会被跳过，不显示也不修改。
 
 `settings.ini` 说明（值中的 `\` 写成 `\\`、换行写成 `\n`、回车写成 `\r`；布尔值为 `1`/`0`；`ColorScheme` / `FontFamily` / `CursorStyle` 作为新会话初始外观，`FontSize` 供无会话的本地 Shell 使用，新建会话字号固定默认 9；`SessionDir` 为空表示默认数据目录；`ScrollbackLines`、`CopyOnSelect` 等字段含义见下方示例）：
@@ -326,18 +327,18 @@ src/
     plexshell.ico   应用图标（资源内嵌副本，16–256 px 多尺寸 ICO）
 assets/icons/       图标资源集：plexshell.ico（多尺寸）、plexshell.svg（矢量源）、
                     plexshell-{16,24,32,48,64,128,256,512,1024}.png
-tests/test_main.c   单元测试（741 项检查）
+tests/test_main.c   单元测试（786 项检查）
 docs/design.md      详细设计文档
 ```
 
 ## 当前状态与路线图
 
-第一阶段功能已实现，单元测试全部通过（741/741）。会话目录改为类似 Xshell 的 `.xsh` 布局，并支持读取/回写 Xshell 5.1–7.0 会话文件（密码使用兼容加密）。真实 SSH 服务器的端到端登录与终端画面视觉效果仍需在桌面环境实测确认。ZMODEM 文件传输已与真实 `lrzsz` 0.12.21 双向互操作并在模拟 SSH 会话中完成端到端验证（`sz` 下载、`rz` 上传、取消、进度窗口与速度显示、下载打开所在文件夹、上传/下载分别记忆上次目录、传输窗口内“传输完成后自动关闭此窗口”复选框及配置记忆），并在真实 SSH 服务器上验证大文件下载、失败/取消后不泄漏二进制数据以及完成阶段容忍对端丢失 `OO`。SSH 端口转发（TCP/IP 转移）已实现本地(把远程目标映射到本地)、远程(把本地目标映射到远程)与动态 SOCKS4/4a/5，并在真实 SSH 服务器上完成端到端验证。
+第一阶段功能已实现，单元测试全部通过（786/786）。会话目录改为类似 Xshell 的 `.xsh` 布局，并支持读取/回写 Xshell 5.1–7.0 会话文件（密码使用兼容加密）。真实 SSH 服务器的端到端登录与终端画面视觉效果仍需在桌面环境实测确认。ZMODEM 文件传输已与真实 `lrzsz` 0.12.21 双向互操作并在模拟 SSH 会话中完成端到端验证（`sz` 下载、`rz` 上传、取消、进度窗口与速度显示、下载打开所在文件夹、上传/下载分别记忆上次目录、传输窗口内“传输完成后自动关闭此窗口”复选框及配置记忆），并在真实 SSH 服务器上验证大文件下载、失败/取消后不泄漏二进制数据以及完成阶段容忍对端丢失 `OO`。SSH 端口转发（TCP/IP 转移）已实现本地(把远程目标映射到本地)、远程(把本地目标映射到远程)与动态 SOCKS4/4a/5，并在真实 SSH 服务器上完成端到端验证。SSH 通过代理连接支持 SOCKS5（含认证）、SOCKS4/4A 与 HTTP CONNECT，已通过本地测试代理对真实 SSH 服务器完成端到端验证。
 
 后续阶段候选：
 
 - 选项对话框补充更多页面（滚动缓冲、粘贴行为、日志默认目录等；会话外观在会话属性中配置）
-- SFTP 文件传输、代理支持
+- SFTP 文件传输
 - Xshell 会话导入
 - 标签拖拽重排/分离、查找、自动重连、同步输入
 - 本地 SSH 测试服务与端到端自动化验证

@@ -19,6 +19,10 @@
 #define PLEX_FWD_LOCAL 0   /* Local (Outgoing): local listen -> remote target */
 #define PLEX_FWD_REMOTE 1  /* Remote (Incoming): remote listen -> local target */
 #define PLEX_FWD_DYNAMIC 2 /* Dynamic (SOCKS4/5): local SOCKS proxy */
+#define PLEX_PROXY_SOCKS5 0
+#define PLEX_PROXY_SOCKS4 1
+#define PLEX_PROXY_SOCKS4A 2
+#define PLEX_PROXY_HTTP 3 /* HTTP CONNECT */
 
 typedef struct {
     int type; /* PLEX_FWD_LOCAL / PLEX_FWD_REMOTE / PLEX_FWD_DYNAMIC */
@@ -75,6 +79,14 @@ typedef struct {
     /* SSH TCP/IP forwarding rules (CONNECTION:SSH FwdReq_*). */
     ForwardRule fwd_rules[PLEX_MAX_FWD_RULES];
     int fwd_count;
+    /* SSH/Telnet connection through a proxy (CONNECTION:PROXY + [PlexShell]). */
+    bool proxy_enabled;
+    int proxy_type; /* PLEX_PROXY_SOCKS5 / SOCKS4 / SOCKS4A / HTTP */
+    char proxy_host[256];
+    int proxy_port;
+    char proxy_user[128];
+    bool remember_proxy_pass;
+    char proxy_pass_enc[2048];
     /* Transient: source .xsh file was UTF-8 (not persisted in Profile itself). */
     bool xsh_utf8;
 } Profile;
@@ -191,5 +203,7 @@ void profile_set_password(Profile *p, const char *pw, bool remember);
 bool profile_get_password(const Profile *p, char *out, size_t cap);
 void profile_set_passphrase(Profile *p, const char *pw, bool remember);
 bool profile_get_passphrase(const Profile *p, char *out, size_t cap);
+void profile_set_proxy_password(Profile *p, const char *pw, bool remember);
+bool profile_get_proxy_password(const Profile *p, char *out, size_t cap);
 
 #endif

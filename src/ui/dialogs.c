@@ -140,7 +140,7 @@ static void fill_scheme_combo(HWND combo, const char *scheme_id) {
 
 /* ---------------- session properties dialog ---------------- */
 
-#define SESSION_PAGE_COUNT 7
+#define SESSION_PAGE_COUNT 8
 #define SESSION_PAGE_CONN  0
 #define SESSION_PAGE_AUTH  1
 #define SESSION_PAGE_TERM  2
@@ -148,6 +148,7 @@ static void fill_scheme_combo(HWND combo, const char *scheme_id) {
 #define SESSION_PAGE_LOG   4
 #define SESSION_PAGE_SERIAL 5
 #define SESSION_PAGE_SSH_TUNNEL 6
+#define SESSION_PAGE_SSH_PROXY 7
 
 #define SESSION_RIGHT_X 120
 #define SESSION_RIGHT_Y 8
@@ -159,6 +160,7 @@ typedef struct {
     Profile p;
     char password[512];
     char passphrase[512];
+    char proxy_pass[512];
     char prefill_folder[128];
     HWND pages[SESSION_PAGE_COUNT];
     int cur_page;
@@ -236,6 +238,15 @@ static void session_update_x11_controls(HWND dlg) {
     EnableWindow(session_ctl(dlg, IDC_X11_DISPLAY_RADIO), on);
     EnableWindow(session_ctl(dlg, IDC_X11_DISPLAY), on);
     EnableWindow(session_ctl(dlg, IDC_X11_XMANAGER), FALSE);
+}
+
+static void session_update_proxy_controls(HWND dlg) {
+    BOOL on = session_is_checked(dlg, IDC_PROXY_ENABLE);
+    EnableWindow(session_ctl(dlg, IDC_PROXY_TYPE), on);
+    EnableWindow(session_ctl(dlg, IDC_PROXY_HOST), on);
+    EnableWindow(session_ctl(dlg, IDC_PROXY_PORT), on);
+    EnableWindow(session_ctl(dlg, IDC_PROXY_USER), on);
+    EnableWindow(session_ctl(dlg, IDC_PROXY_PASS), on);
 }
 
 /* ---------------- TCP/IP forwarding rules (Xshell-style tunnel page) ---------------- */
@@ -581,7 +592,7 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             MapDialogRect(dlg, &pr);
             static const int page_res[SESSION_PAGE_COUNT] = {
                 IDD_PAGE_CONN, IDD_PAGE_AUTH, IDD_PAGE_TERM, IDD_PAGE_APPEAR, IDD_PAGE_LOG, IDD_PAGE_SERIAL,
-                IDD_PAGE_SSH_TUNNEL
+                IDD_PAGE_SSH_TUNNEL, IDD_PAGE_SSH_PROXY
             };
             for (int i = 0; i < SESSION_PAGE_COUNT; i++) {
                 d->pages[i] = CreateDialogParamW(g_app.inst, MAKEINTRESOURCEW(page_res[i]),
@@ -711,6 +722,24 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             session_set_checked(dlg, IDC_X11_DISPLAY_RADIO, true);
             session_update_x11_controls(dlg);
 
+            {
+                HWND pt = session_ctl(dlg, IDC_PROXY_TYPE);
+                SendMessageW(pt, CB_ADDSTRING, 0, (LPARAM)L"SOCKS5");
+                SendMessageW(pt, CB_ADDSTRING, 0, (LPARAM)L"SOCKS4");
+                SendMessageW(pt, CB_ADDSTRING, 0, (LPARAM)L"SOCKS4A");
+                SendMessageW(pt, CB_ADDSTRING, 0, (LPARAM)L"HTTP 1.1");
+                int pty = d->p.proxy_type;
+                if (pty < PLEX_PROXY_SOCKS5 || pty > PLEX_PROXY_HTTP) pty = PLEX_PROXY_SOCKS5;
+                SendMessageW(pt, CB_SETCURSEL, (WPARAM)pty, 0);
+                session_set_checked(dlg, IDC_PROXY_ENABLE, d->p.proxy_enabled);
+                session_set_text(dlg, IDC_PROXY_HOST, d->p.proxy_host);
+                snprintf(num, sizeof num, "%d", d->p.proxy_port > 0 ? d->p.proxy_port : 1080);
+                session_set_text(dlg, IDC_PROXY_PORT, num);
+                session_set_text(dlg, IDC_PROXY_USER, d->p.proxy_user);
+                session_set_text(dlg, IDC_PROXY_PASS, d->proxy_pass);
+                session_update_proxy_controls(dlg);
+            }
+
             d->fwd_count = d->p.fwd_count;
             if (d->fwd_count < 0) d->fwd_count = 0;
             if (d->fwd_count > PLEX_MAX_FWD_RULES) d->fwd_count = PLEX_MAX_FWD_RULES;
@@ -758,6 +787,7 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             session_tree_add(tree, hConn, L"串口", SESSION_PAGE_SERIAL);
             HTREEITEM hSsh = session_tree_add(tree, hConn, L"SSH", SESSION_PAGE_SSH_TUNNEL);
             session_tree_add(tree, hSsh, L"隧道", SESSION_PAGE_SSH_TUNNEL);
+            session_tree_add(tree, hSsh, L"代理", SESSION_PAGE_SSH_PROXY);
             session_tree_add(tree, NULL, L"终端", SESSION_PAGE_TERM);
             session_tree_add(tree, NULL, L"外观", SESSION_PAGE_APPEAR);
             session_tree_add(tree, NULL, L"日志记录", SESSION_PAGE_LOG);
@@ -844,6 +874,18 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             }
             if (id == IDC_X11_DISPLAY_RADIO && code == BN_CLICKED) {
                 session_update_x11_controls(dlg);
+                return TRUE;
+            }
+            if (id == IDC_PROXY_ENABLE && code == BN_CLICKED) {
+                session_update_proxy_controls(dlg);
+                return TRUE;
+            }
+            if (id == IDC_PROXY_TYPE && code == CBN_SELCHANGE) {
+                int sel = (int)SendMessageW(session_ctl(dlg, IDC_PROXY_TYPE), CB_GETCURSEL, 0, 0);
+                char pbuf[32] = "";
+                session_get_text(dlg, IDC_PROXY_PORT, pbuf, sizeof pbuf);
+                trim_inplace(pbuf);
+                if (!pbuf[0]) session_set_text(dlg, IDC_PROXY_PORT, sel == PLEX_PROXY_HTTP ? "8080" : "1080");
                 return TRUE;
             }
             if (id == IDC_FWD_ADD && code == BN_CLICKED) {
@@ -969,6 +1011,17 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
 
                 session_read_appearance(dlg, &np);
 
+                np.proxy_enabled = session_is_checked(dlg, IDC_PROXY_ENABLE) != 0;
+                int pti = (int)SendMessageW(session_ctl(dlg, IDC_PROXY_TYPE), CB_GETCURSEL, 0, 0);
+                np.proxy_type = (pti >= PLEX_PROXY_SOCKS5 && pti <= PLEX_PROXY_HTTP) ? pti : PLEX_PROXY_SOCKS5;
+                session_get_text(dlg, IDC_PROXY_HOST, np.proxy_host, sizeof np.proxy_host);
+                session_get_text(dlg, IDC_PROXY_USER, np.proxy_user, sizeof np.proxy_user);
+                trim_inplace(np.proxy_host);
+                trim_inplace(np.proxy_user);
+                BOOL okp = FALSE;
+                unsigned pport = GetDlgItemInt(d->pages[SESSION_PAGE_SSH_PROXY], IDC_PROXY_PORT, &okp, FALSE);
+                np.proxy_port = okp ? (int)pport : 0;
+
                 StrBuf err;
                 sb_init(&err);
                 if (!np.name[0]) sb_append_str(&err, "会话名称不能为空。");
@@ -987,6 +1040,11 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                     if (!x11_parse_display(np.x11_display, &xd, xerr, sizeof xerr)) {
                         sb_append_str(&err, xerr[0] ? xerr : "X DISPLAY 格式无效。");
                     }
+                } else if (np.protocol != PLEX_PROTO_SERIAL && np.proxy_enabled && !np.proxy_host[0]) {
+                    sb_append_str(&err, "连接到代理服务器时必须填写代理主机。");
+                } else if (np.protocol != PLEX_PROTO_SERIAL && np.proxy_enabled &&
+                           (!okp || pport < 1 || pport > 65535)) {
+                    sb_append_str(&err, "代理端口必须是 1-65535 之间的数字。");
                 }
 
                 if (err.len == 0) {
@@ -997,15 +1055,18 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 }
 
                 if (err.len == 0) {
-                    char pw[512] = "", pp[512] = "";
+                    char pw[512] = "", pp[512] = "", pxpw[512] = "";
                     session_get_text(dlg, IDC_PASSWORD, pw, sizeof pw);
                     session_get_text(dlg, IDC_PASSPHRASE, pp, sizeof pp);
+                    session_get_text(dlg, IDC_PROXY_PASS, pxpw, sizeof pxpw);
                     bool rem = session_is_checked(dlg, IDC_REMEMBER) != 0;
                     bool remp = session_is_checked(dlg, IDC_REMEMBER_PASS) != 0;
                     profile_set_password(&np, pw, rem && np.protocol == PLEX_PROTO_SSH && np.auth_method == PLEX_AUTH_PASSWORD);
                     profile_set_passphrase(&np, pp, remp && np.protocol == PLEX_PROTO_SSH && np.auth_method == PLEX_AUTH_PUBLICKEY);
+                    profile_set_proxy_password(&np, pxpw, pxpw[0] != 0);
                     SecureZeroMemory(pw, sizeof pw);
                     SecureZeroMemory(pp, sizeof pp);
+                    SecureZeroMemory(pxpw, sizeof pxpw);
                     bool saved;
                     if (d->index < 0) saved = profile_add(g_app.cfg, &np, &err);
                     else saved = profile_update(g_app.cfg, d->index, &np, &err);
@@ -1050,6 +1111,7 @@ void dialogs_show_session_in_folder(HWND parent, int profile_index, const char *
         d->p = g_app.cfg->profiles[profile_index];
         profile_get_password(&d->p, d->password, sizeof d->password);
         profile_get_passphrase(&d->p, d->passphrase, sizeof d->passphrase);
+        profile_get_proxy_password(&d->p, d->proxy_pass, sizeof d->proxy_pass);
     } else {
         profile_init_defaults(&d->p);
         if (folder && folder[0]) str_copy(d->prefill_folder, sizeof d->prefill_folder, folder);
@@ -1064,6 +1126,7 @@ void dialogs_show_session_in_folder(HWND parent, int profile_index, const char *
     INT_PTR r = DialogBoxParamW(g_app.inst, MAKEINTRESOURCEW(IDD_SESSION), parent, session_proc, (LPARAM)d);
     SecureZeroMemory(d->password, sizeof d->password);
     SecureZeroMemory(d->passphrase, sizeof d->passphrase);
+    SecureZeroMemory(d->proxy_pass, sizeof d->proxy_pass);
     free(d);
     (void)r;
 }
