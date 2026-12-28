@@ -29,13 +29,14 @@
 
 - **连接管理**
   - 会话：工具栏 **会话** 按钮（或 `查看 → 会话 (Alt+O)`）弹出独立的“会话”窗口，按当前目录层级显示（只列出当前目录的直接子文件夹与其中的会话，文件夹行以 `..` 开头可回到上一级），支持双击进入文件夹 / 连接会话、把会话行拖到文件夹行或 `..` 上移动会话、右键菜单（连接/编辑/复制/移动到文件夹/删除），底部“启动时显示此对话框”复选框持久化到 `settings.ini` 的 `[General] ShowSessionsDialog=1`；窗口顶部工具栏从左到右为：“新建”（自绘文档加号图标）、“剪切”、“复制”、“粘贴”、“删除”、“属性”（自绘窗口加齿轮图标 + “属性”文字）、“打开会话文件夹”、“回到上一级目录”、“刷新目录”；均为自绘抗锯齿图标（不使用系统记事本图标）。剪切/复制把选中会话放入窗口内剪贴板，粘贴到当前目录（剪切为移动会话，复制为创建“名称 - 副本”新会话），删除带确认对话框，属性修改选中会话；未选中会话时剪切/复制/删除/属性禁用，剪贴板为空时粘贴禁用；不再在窗口左侧停靠显示面板。工具栏“会话”按钮右侧的小三角按钮可弹出目录树菜单（文件夹默认不展开，鼠标悬停展开子菜单；根目录会话直接列出，顶部另有“打开...”与“本地Shell”）
-  - 会话属性对话框采用 Xshell 5 风格的紧凑左右双栏布局：左侧类别树（连接 / 用户身份验证 / 串口 / 终端 / 外观 / 日志记录），右侧为对应分组设置页；“连接”页包含“常规”分组（名称、协议（SSH / Telnet / 串口 (Serial)，默认 SSH）、主机、端口号带微调按钮、说明），不在对话框中填写文件夹（新建会话默认放入根目录，从文件夹右键“新建会话...”进入时放入该文件夹）；新建会话时“记住密码”默认勾选；新建时标题为“新建会话属性”并自动填入唯一默认名称
+  - 会话属性对话框采用 Xshell 5 风格的紧凑左右双栏布局：左侧类别树（连接 / 用户身份验证 / 串口 / SSH → 隧道 / 终端 / 外观 / 日志记录），右侧为对应分组设置页；“连接”页包含“常规”分组（名称、协议（SSH / Telnet / 串口 (Serial)，默认 SSH）、主机、端口号带微调按钮、说明），不在对话框中填写文件夹（新建会话默认放入根目录，从文件夹右键“新建会话...”进入时放入该文件夹）；新建会话时“记住密码”默认勾选；新建时标题为“新建会话属性”并自动填入唯一默认名称
   - 按 `Alt+P`（或 `文件 → 会话属性`、右键链接栏中的会话）打开当前会话属性；`外观` 页的配色方案、字体、字号与光标形状修改会立即应用到已打开的同一会话窗格，点击“确定”保存，取消则恢复原外观
   - Telnet 会话：在“连接”页把协议选为 `Telnet`（默认端口 `23`），无需用户名与认证配置，连接后状态栏显示 `TELNET host:port`
   - 串口会话：在“连接”页把协议选为 `串口 (Serial)`，无需主机、端口与用户名；在左侧“串口”页选择或直接输入端口（下拉框只列出系统当前可用的串口，如 `COM9`，来自注册表 `HARDWARE\DEVICEMAP\SERIALCOMM`；也可直接输入 `\\.\pipe\...` 命名管道路径），并设置波特率（默认 9600）、数据位（默认 8）、停止位（默认 1）、校验（默认无）与流控（默认无）；连接后状态栏显示 `SERIAL COM3 115200 8N1 状态`。`.xsh` 中的 `Protocol=SERIAL` 与 `[CONNECTION:SERIAL]` 字段（`BaudRate`/`DataBits`/`StopBits`/`Parity`/`FlowCtrl`/`ComPort`）与 Xshell 兼容
   - 快速连接：主机、端口、用户名、密码/键盘交互认证，可同时保存为会话
   - 三种认证方式：密码、公钥（`libssh2_userauth_publickey_frommemory`，支持 `.pub` 与口令）、键盘交互
   - 主机密钥校验：`known_hosts`（`SHA256:<base64>` 指纹），未知主机弹窗确认，密钥不匹配直接拒绝
+  - **X11 转发（X DISPLAY）**：会话属性 → `连接 → SSH → 隧道` 勾选“转发X11连接到(X):”，在 `X DISPLAY(D):` 填写本机 X 服务器地址（默认 `localhost:0.0`，例如 Xming）。连接时向远端发送 x11-req（MIT-MAGIC-COOKIE-1），远端 X11 客户端（如 `xeyes`、`xclock`）的图形通过本地 TCP 端口（6000+显示号，`localhost` 优先连接 `127.0.0.1`）显示在本机 X 服务器；支持多个 X11 通道同时转发并在远端程序退出后自动关闭。`.xsh` 写入 `[CONNECTION:SSH] ForwardX11` / `Display`（`ForwardToXmanager=0`）
   - 密码与私钥口令写入 `.xsh` 会话文件的 `Password=` / `Passphrase=` 字段，采用与 Xshell 5.1/5.2 兼容的加密（RC4 + SHA-256 完整性校验，密钥由当前 Windows 用户 SID 派生），不落明文；可读取 Xshell 5.1–7.0 加密的会话文件，并尽量保持原文件其他字段与未知节不变
 - **多标签页**：标签栏切换、关闭、`+` 新建本地 Shell 终端、溢出滚动、双击空白新建；右键标签页提供“复制”（用当前会话配置重新建立连接）与“复制 SSH Channel”（复用当前 SSH 连接直接打开新通道，无需重新认证），双击标签页复制当前终端（SSH 已连接时优先复制 SSH Channel，否则回退为重新连接），复制出的新标签页紧挨原标签右侧插入；每个标签编号前显示连接状态圆点（绿色已连接、橙色连接中、蓝色认证/打开中、红色未连接或失败）；非当前标签有远端输出时状态变为蓝底白色叹号提醒，切换到该标签后恢复为连接状态圆点；标签标题始终按“序号 会话名”显示（不随远端 shell 标题变化）
 - **窗口状态与会话恢复**：主窗口上次关闭时是否为最大化会保存到 `settings.ini` 的 `WindowMaximized`，下次启动按该状态最大化或还原；若关闭时仍有处于连接状态的 SSH/Telnet 会话，会记录到 `[RestoreSession.N]`，下次启动弹出“恢复会话”确认框列出这些会话，选择“是”逐个重新连接（首个恢复会话直接复用启动时的默认空标签，其余新开标签页；优先按会话 ID 匹配当前配置，找不到则按名称或快照字段建立临时会话），选择“否”则清空快照不再提示
@@ -112,7 +113,7 @@ cmake --build build
 
 ```bash
 ./build/plex_tests.exe
-# 期望输出：plex_tests: 642 checks, 0 failures
+# 期望输出：plex_tests: 684 checks, 0 failures
 ```
 
 ## 发布版本
@@ -241,7 +242,7 @@ cmake --build build
 `.xsh` 文件说明：
 
 - 编码：读取时自动识别 UTF-8（带 BOM 或合法 UTF-8 高位字节）与系统 ANSI（中文 Windows 为 CP936）；保存时沿用原文件编码，纯 ASCII/可表示字符优先写 ANSI，否则回退 UTF-8。
-- 受管字段沿用 Xshell 键名：`[CONNECTION]` 的 `Host` / `Port` / `Protocol` / `Description`，`[CONNECTION:AUTHENTICATION]` 的 `UserName` / `Method`（0=密码、1=公钥、2=键盘交互）/ `Password` / `Passphrase`，`[CONNECTION:SERIAL]` 的 `ComPort`（数字表示 COM 编号，非数字如 `\\.\pipe\...` 原样保存）/ `BaudRate`（Xshell 索引：0..14 对应 110/300/600/1200/2400/4800/9600/14400/19200/38400/56000/57600/115200/128000/256000，其它值按实际波特率）/ `DataBits`（0..3 对应 5..8）/ `StopBits`（0=1、1=1.5、2=2）/ `Parity`（0=None、1=Odd、2=Even、3=Mark、4=Space）/ `FlowCtrl`（0=None、1=RTS/CTS、2=XON/XOFF），`[TERMINAL]` 的 `Cols` / `Rows`，`[TERMINAL:WINDOW]` 的 `FontFace` / `FontSize`，`[LOGGING]` 的 `AutoStart` / `FilePath` / `Overwrite` / `Timestamp`。
+- 受管字段沿用 Xshell 键名：`[CONNECTION]` 的 `Host` / `Port` / `Protocol` / `Description`，`[CONNECTION:AUTHENTICATION]` 的 `UserName` / `Method`（0=密码、1=公钥、2=键盘交互）/ `Password` / `Passphrase`，`[CONNECTION:SERIAL]` 的 `ComPort`（数字表示 COM 编号，非数字如 `\\.\pipe\...` 原样保存）/ `BaudRate`（Xshell 索引：0..14 对应 110/300/600/1200/2400/4800/9600/14400/19200/38400/56000/57600/115200/128000/256000，其它值按实际波特率）/ `DataBits`（0..3 对应 5..8）/ `StopBits`（0=1、1=1.5、2=2）/ `Parity`（0=None、1=Odd、2=Even、3=Mark、4=Space）/ `FlowCtrl`（0=None、1=RTS/CTS、2=XON/XOFF），`[TERMINAL]` 的 `Cols` / `Rows`，`[TERMINAL:WINDOW]` 的 `FontFace` / `FontSize`，`[CONNECTION:SSH]` 的 `ForwardX11` / `Display`（`ForwardToXmanager` 固定写 `0`，即 X DISPLAY 模式），`[LOGGING]` 的 `AutoStart` / `FilePath` / `Overwrite` / `Timestamp`。
 - `[SessionInfo]` 写入 PlexShell 自己的 `Version=0.1.0` 与 `Description=PlexShell session file`（不再保留 `Version=5.2` / `Xshell session file`）。
 - `Password` / `Passphrase` 使用与 Xshell 5.1/5.2 兼容的加密（RC4 密钥 = `SHA256(当前 Windows 用户 SID)`，密文 = RC4(明文) ‖ SHA256(明文)，Base64 编码）；读取时兼容 Xshell 5.3–7.0（`SHA256(用户名+SID)`）、5.1/5.2（`SHA256(SID)`）、7.1 反转变体以及更早的固定密钥版本。
 - `[PlexShell]` 节只保存 Xshell 没有对应项的少量字段：`Id`（GUID，供 `-profile`、启动会话、恢复会话等引用；从纯 Xshell 文件加载且缺失时自动生成并回写）、`KeyPath`、`ColorScheme`、`CursorStyle`、`LogFormat=html`、`LogDir`、`LogRaw`、`LogPromptPath`。
@@ -311,7 +312,7 @@ Username=
 ```
 src/
   main.c            入口、菜单、主窗口消息分发、DPI
-  core/             util / config(settings.ini + .xsh 会话目录) / ini / xsh / keymap / theme / known_hosts / logger / zmodem / style
+  core/             util / config(settings.ini + .xsh 会话目录) / ini / xsh / keymap / theme / known_hosts / logger / zmodem / x11 / style
   term/             term.c：libvterm 封装、滚动缓冲、快照、输入/鼠标编码、复制与选词
   ssh/              session.c：每会话 worker 线程、连接/握手/认证/PTY、非阻塞收发、日志
   ui/
@@ -324,7 +325,7 @@ src/
     plexshell.ico   应用图标（资源内嵌副本，16–256 px 多尺寸 ICO）
 assets/icons/       图标资源集：plexshell.ico（多尺寸）、plexshell.svg（矢量源）、
                     plexshell-{16,24,32,48,64,128,256,512,1024}.png
-tests/test_main.c   单元测试（642 项检查）
+tests/test_main.c   单元测试（684 项检查）
 docs/design.md      详细设计文档
 ```
 
@@ -335,7 +336,7 @@ docs/design.md      详细设计文档
 后续阶段候选：
 
 - 选项对话框补充更多页面（滚动缓冲、粘贴行为、日志默认目录等；会话外观在会话属性中配置）
-- SFTP 文件传输、SSH 隧道/端口转发、代理支持
+- SFTP 文件传输、SSH 端口转发（TCP/IP 转移）、代理支持
 - Xshell 会话导入
 - 标签拖拽重排/分离、查找、自动重连、同步输入
 - 本地 SSH 测试服务与端到端自动化验证

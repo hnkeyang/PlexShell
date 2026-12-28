@@ -102,11 +102,11 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/ui/pane.c` | 终端窗格窗口类 `PlexPane`、本地 Shell 与行编辑、输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_display_term`、`pane_proc` |
 | `src/ui/chrome.c` | 八个自绘控件窗口类（工具栏、链接栏、标签栏、会话管理器、状态栏、快速命令栏、TabView、分隔条）、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
 | `src/ui/render.c` | Direct2D/DirectWrite 渲染器 | `renderer_create`、`renderer_paint`、`renderer_set_font` |
-| `src/ui/dialogs.c` | 资源对话框逻辑与自绘非模态窗口 | `dialogs_show_session` / `dialogs_show_session_in_folder`、`dialogs_show_quick`、`dialogs_show_options`（常规/键盘和鼠标选项卡、自定义按键对应编辑器、启动会话选择器、ZMODEM 开关与下载目录）、`dialogs_create_folder` / `dialogs_rename_folder` / `dialogs_delete_folder` / `dialogs_move_profile_to_folder`、`dialogs_ask_prompt` / `dialogs_ask_prompt_init`、`dialogs_ask_confirm`（主机密钥确认：隐藏输入框并收缩对话框）、`dialogs_browse_folder_initial`、`dialogs_browse_files_initial`（多选文件，可指定初始目录）、`dialogs_zmodem_start/update/done/close`（ZMODEM 传输进度窗口：`PlexZmodemDlg` + `msctls_progress32` 进度条、文件名/字节数/百分比/速度、取消/关闭、下载“打开所在文件夹”、“传输完成后自动关闭此窗口”复选框，勾选状态写回 `Config.zmodem_close_on_done`） |
+| `src/ui/dialogs.c` | 资源对话框逻辑与自绘非模态窗口 | `dialogs_show_session` / `dialogs_show_session_in_folder`（含 SSH 隧道/X11 转发页）、`dialogs_show_quick`、`dialogs_show_options`（常规/键盘和鼠标选项卡、自定义按键对应编辑器、启动会话选择器、ZMODEM 开关与下载目录）、`dialogs_create_folder` / `dialogs_rename_folder` / `dialogs_delete_folder` / `dialogs_move_profile_to_folder`、`dialogs_ask_prompt` / `dialogs_ask_prompt_init`、`dialogs_ask_confirm`（主机密钥确认：隐藏输入框并收缩对话框）、`dialogs_browse_folder_initial`、`dialogs_browse_files_initial`（多选文件，可指定初始目录）、`dialogs_zmodem_start/update/done/close`（ZMODEM 传输进度窗口：`PlexZmodemDlg` + `msctls_progress32` 进度条、文件名/字节数/百分比/速度、取消/关闭、下载“打开所在文件夹”、“传输完成后自动关闭此窗口”复选框，勾选状态写回 `Config.zmodem_close_on_done`） |
 | `src/ui/resources.rc` / `resource.h` / `resources.manifest` / `plexshell.ico` | 对话框资源、命令与控件 ID、应用图标（`IDI_APPICON`，16–256 px 多尺寸 ICO，窗口使用 `LoadImageW` 加载大/小图标）、清单（Common Controls v6、PerMonitorV2、longPathAware） | `IDD_*`、`IDC_*`、`IDM_*`、`IDI_APPICON` |
 | `assets/icons/` | 对外发布用图标资源集：`plexshell.ico`（16/20/24/32/40/48/64/128/256 px）、`plexshell.svg`（矢量源文件）、`plexshell-{16,24,32,48,64,128,256,512,1024}.png` | — |
 | `src/term/term.c` | libvterm 封装 | `Term`、`term_create`、`term_feed`、`term_snapshot`、`term_encode_*`、`term_mouse_*`、`term_copy_range` |
-| `src/ssh/session.c` | SSH / Telnet / 串口会话 worker 线程与事件上报（含 Telnet 选项协商与串口 I/O） | `Session`、`session_create`、`session_start`、`session_prompt_get/answer`、`run_telnet`、`run_serial` |
+| `src/ssh/session.c` | SSH / Telnet / 串口会话 worker 线程与事件上报（含 Telnet 选项协商、串口 I/O 与 X11 转发中继） | `Session`、`session_create`、`session_start`、`session_prompt_get/answer`、`run_telnet`、`run_serial`、`x11_open_callback`、`x11_pump_shared` |
 | `src/core/util.c` | 基础工具 | `StrBuf`、`xmalloc`、`utf8_*`、`win_atomic_write` |
 | `src/core/config.c` | 配置加载/保存（`settings.ini`）、`.xsh` 会话目录扫描/迁移、文件夹与 Links 文件操作、Profile 管理 | `config_load/save`、`config_load_sessions_from_dir`、`config_effective_session_dir`、`profile_add/update/delete`、`config_profile_path_utf8`、`sessions_create_folder/rename_folder/delete_folder/move_profile/add_to_links`、`secret_protect_b64` |
 | `src/core/ini.c` / `ini.h` | 行级 INI 文档模型：解析/查询/修改/删除/序列化，保留未知节/键/注释/顺序，可选值转义（`\\`/`\n`/`\r`） | `ini_parse`、`ini_get`、`ini_set`、`ini_remove`、`ini_has_section`、`ini_serialize` |
@@ -116,8 +116,9 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/core/known_hosts.c` | known_hosts 校验与写入 | `known_hosts_check`、`known_hosts_add` |
 | `src/core/logger.c` | 日志记录器 | `logger_start`、`logger_feed`、`logger_stop` |
 | `src/core/zmodem.c` / `zmodem.h` | ZMODEM 协议（XMODEM-CRC16 / CRC32 校验、HEX/ZBIN/ZBIN32 帧、ZDLE 转义、子包、接收端 ZRINIT/ZRPOS/ZACK/ZEOF/ZFIN 流程、发送端 ZSINIT/ZFILE/ZDATA/ZEOF/ZFIN 流程、文件重名与取消、失败后残留流排空） | `zmodem_receiver_create`、`zmodem_sender_create`、`zmodem_feed`、`zmodem_pump`、`zmodem_abort/cancel`、`zmodem_draining`、`zmodem_stop_drain`、`zmodem_waiting_fin_oo`、`zmodem_finish_fin_oo`、`zmodem_crc16/32`、`zmodem_build_hex_header` |
+| `src/core/x11.c` / `x11.h` | X DISPLAY 解析（主机、显示号→TCP 端口 6000+N、屏幕号，`localhost`/空主机/`unix` 映射本机，支持 IPv6 方括号） | `x11_parse_display` |
 | `src/core/style.h` | 主题与调色板 | `PLEX_THEME_*`、`PLEX_PALETTE`、`plex_xterm256` |
-| `tests/test_main.c` | 单元测试（642 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem` |
+| `tests/test_main.c` | 单元测试（684 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_x11_display`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem` |
 
 ---
 
@@ -200,6 +201,8 @@ Profile
  ├─ xsh_utf8                `.xsh` 文件编码是否为 UTF-8（否则按 ANSI/CP936 写出）
  ├─ log_auto log_format(0=txt,1=html) log_timestamps log_dir(旧) log_template log_overwrite log_prompt_path log_raw
  ├─ cols rows               默认 120×32（加载后 cols 限制 20..1000，rows 限制 5..300）
+ ├─ forward_x11             是否启用 SSH X11 转发（`.xsh` `[CONNECTION:SSH] ForwardX11`）
+ ├─ x11_display             本机 X 服务器地址，默认 `localhost:0.0`（`.xsh` `Display=`）
  └─ color_scheme font_family font_size cursor_style   每个会话独立的外观（默认 classic / Consolas / 9 / 0）
 ```
 
@@ -333,7 +336,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 2. **PTY 尺寸**：若 `resize_pending`，调用 `libssh2_channel_request_pty_size_ex`，成功后按 `resize_gen` 清除标记（失败且非 `EAGAIN` 同样清除，避免死循环）。
 3. **发送数据**：从 `s->input` 队列取出到 `OutBuf`，循环 `libssh2_channel_write` 直到写完或 `EAGAIN`（未写完部分留在 `OutBuf` 下一轮继续）。
 4. **Keepalive**：每 ≥1s 调用一次 `libssh2_keepalive_send`；返回错误且非 `EAGAIN` 时以 `SS_FAILED` 退出。
-5. `WaitForSingleObject(wake_event, pending ? 2 : 12)` 短暂休眠等待唤醒（有新输入、尺寸变化或需继续写时 2ms，否则 12ms）。
+5. **事件驱动等待**：`SshShared` 持有 SSH socket 的 `sock_event`（`WSACreateEvent` + `WSAEventSelect(FD_READ|FD_WRITE|FD_CLOSE)`），每个 X11 中继的本地 socket 同样注册事件。worker 用 `WaitForMultipleObjects` 同时等待 `wake_event`、`cancel_event`、`sock_event` 与全部 X11 socket 事件（事件句柄在 relay 关闭后不立即销毁，而是退役到 `SshShared.retired_events` 直到 `shared_release` 统一关闭，避免等待快照中的句柄被复用）；超时为 ZMODEM 50ms、待发送/句柄截断/共享连接多通道 5ms、其余 200ms。等待返回后调用 `WSAEnumNetworkEvents` 清空各 socket 的网络事件；本地 X11 输入与远端 SSH 数据均在 1–2ms 内唤醒处理，不再受 Windows 默认定时器分辨率（约 15–20ms）影响。
 
 结束路径统一：回 `connected=0`；先投递最终 `SEV_STATE` 并调用 `logger_stop`，再以 500ms 的 `libssh2_session_set_timeout` 与 socket 超时做尽力而为的 EOF/关闭/释放（避免远端半关闭时阻塞导致界面一直显示已连接）；关闭 socket。若期间用户主动取消，则结束状态归一为 `SS_DISCONNECTED`（“已断开连接”）。
 
@@ -367,12 +370,19 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 ### 6.8 共享 SSH 连接与复制 SSH Channel
 
-- 每个已连接的 SSH 会话在 worker 中持有一个引用计数的 `SshShared`（`ssh` 会话、底层 `sock`、`refs`、`dead`/`dead_state`/`dead_text`、`last_keepalive` 与 `cs` 临界区）；`Session.shared` 在 `SS_CONNECTED` 后发布，完成握手/认证的初始通道也通过它统一管理。Telnet 会话不使用 `SshShared`。
+- 每个已连接的 SSH 会话在 worker 中持有一个引用计数的 `SshShared`（`ssh` 会话、底层 `sock`、`sock_event`、`refs`、`dead`/`dead_state`/`dead_text`、`last_keepalive`、`x11_display`/`x11_relays`/`x11_count`、`retired_events` 与 `cs` 临界区）；`Session.shared` 在 `SS_CONNECTED` 后发布，完成握手/认证的初始通道也通过它统一管理。Telnet 会话不使用 `SshShared`。
 - 对同一 `SshShared` 的所有 libssh2/socket 操作均在 `cs` 内串行执行；读、写、PTY 尺寸与 keepalive 调用持锁、`EAGAIN` 或数据块处理（ZMODEM/提示框）在锁外进行。每个通道仍拥有独立的 `Session`、`Term`、`Logger`、输入队列、ZMODEM 状态与 UI 事件。
-- `session_can_share(s)`：当前会话为 SSH、状态 `SS_CONNECTED` 且共享连接未失效时返回真。`session_create_shared(source, profile, cfg, notify)` 在 `source->cs` 内对 `source->shared` 增加引用并创建新 `Session`（`shared_pre = true`），不复制密码/认证状态；其 worker 跳过 TCP/握手/认证，直接在共享连接上以阻塞模式（3s 超时，期间持 `cs`）执行 `channel_open_session` → `request_pty_ex` → `shell`，随后恢复非阻塞并进入相同的读写循环。因此即使传入的 profile 不含正确密码也能打开新通道。
+- `session_can_share(s)`：当前会话为 SSH、状态 `SS_CONNECTED` 且共享连接未失效时返回真。`session_create_shared(source, profile, cfg, notify)` 在 `source->cs` 内对 `source->shared` 增加引用并创建新 `Session`（`shared_pre = true`），不复制密码/认证状态；其 worker 跳过 TCP/握手/认证，直接在共享连接上以阻塞模式（3s 超时，期间持 `cs`）执行 `channel_open_session` → `request_pty_ex` →（启用时）`x11_req` → `shell`，随后恢复非阻塞并进入相同的读写循环。因此即使传入的 profile 不含正确密码也能打开新通道。
 - 错误传播：读/写/keepalive 出现非 `EAGAIN` 错误时在 `cs` 内标记 `dead` 并记录错误文本，其余通道的 worker 在下一轮循环看到后以同一错误状态退出；某个通道远端 EOF 或用户主动断开时只关闭自己的通道并释放引用。
 - 清理：先向 UI 投递最终 `SEV_STATE`，再在 `cs` 内以 500ms 超时执行本通道的 `send_eof`/`close`/`free`（若连接仍存活则恢复非阻塞与 20s socket 超时），清空 `Session.shared` 并递减 `refs`；仅最后一个引用（`refs == 0`）负责 `session_disconnect_ex`、`session_free` 与关闭 socket。原会话先关闭时其余复制出的通道继续工作。
 - 标签页入口：标签栏右键菜单 `WM_RBUTTONUP` 提供“复制”（`IDM_TAB_DUPLICATE`，`App_DuplicateActiveTab(false)`：用当前活动窗格的 `profile` 新建标签页并重新连接）与“复制 SSH Channel”（`IDM_TAB_DUPLICATE_CHANNEL`，`App_DuplicateActiveTab(true)`：`pane_connect_shared` 在共享连接上开新通道，不可共享时回退为重新连接）；双击标签页 `WM_LBUTTONDBLCLK` 等同“复制 SSH Channel”（Telnet/未连接时回退为重新连接）。
+
+### 6.9 X11 转发（X DISPLAY 模式）
+
+- **配置**：`Profile.forward_x11` 与 `Profile.x11_display`（默认 `localhost:0.0`），对应 `.xsh` 的 `[CONNECTION:SSH] ForwardX11=1/0` 与 `Display=`；写回时 `ForwardToXmanager=0`。`core/x11.c` 的 `x11_parse_display` 解析 `[IPv6]:显示号.屏幕号`（缺省主机/`unix`/`localhost` 视为本机），TCP 端口为 `6000 + 显示号`，同时返回屏幕号用于 `x11-req`。
+- **连接与请求**：SSH 会话初始化后通过 `libssh2_session_callback_set2(ssh, LIBSSH2_CALLBACK_X11, x11_open_callback)` 注册入站 X11 通道回调；打开终端通道并分配 PTY 后，如启用转发则调用 `libssh2_channel_x11_req_ex(channel, 0, NULL, NULL, screen)`（libssh2 自动生成 `MIT-MAGIC-COOKIE-1` 随机 cookie）；远端拒绝请求时连接以 `SS_FAILED` 结束并提示“远端拒绝 X11 转发请求”。复制出的共享通道同样按自身 profile 请求 `x11-req`，并把使用的显示地址记录到 `SshShared.x11_display`。
+- **入站通道与中继**：`SshShared` 内维护 `X11Relay` 链表（`LIBSSH2_CHANNEL*`、本地非阻塞 TCP socket、`WSAEVENT`、双向 `OutBuf` 与 EOF/关闭标志），所有字段与 libssh2 调用一样在 `SshShared.cs` 内访问。libssh2 在 `libssh2_channel_read` 等调用中收到服务器的 `x11` 通道打开请求时（此时已自动回复 OPEN_CONFIRMATION）触发 `x11_open_callback`，回调在 `sh->cs` 内连接本机 X 服务器（`localhost` 优先解析为 `127.0.0.1`，避免 Windows 仅返回 `::1` 而 Xming 只监听 IPv4；600ms 超时，启用 `TCP_NODELAY`）并挂入转发链表；连接失败时标记 dead 并在下一轮关闭通道。`x11_pump_shared` 每轮主循环调用：本地 socket `recv` → 立即 `libssh2_channel_write`（窗口满/EAGAIN 时留在 `to_remote` 缓冲），`libssh2_channel_read` → 本地 socket `send`（`WSAEWOULDBLOCK` 时留在 `to_local` 缓冲）；本地 EOF 发 `send_eof`，远端 EOF/通道关闭时在缓冲排空后关闭通道与 socket。中继读写由 socket 事件唤醒（见 6.5），在真实 `Xming + 192.168.23.6` 环境用 200 次 X11 `GetInputFocus` 往返测得中位 1.1ms、平均 1.6ms、最大 9.4ms。
+- **清理**：通道正常关闭时在 `sh->cs` 内以 500ms 阻塞超时执行 `send_eof`/`close`/`free` 并恢复非阻塞；`shared_release` 在最后一个引用释放时、`libssh2_session_disconnect/free` 之前调用 `x11_free_all_locked` 关闭全部 X11 通道与本地 socket，并统一关闭退役的 `WSAEVENT`。已通过真实 Xming + Xshell 环境验证 `xeyes` 显示，并用真实 SSH（192.168.23.6）验证 X11 中继往返延迟。
 
 ---
 
@@ -490,13 +500,14 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 
 `IDD_SESSION` 采用仿 Xshell 5 的紧凑左右双栏布局（约 584×369 px @96dpi，模板 330×160 DLU）：左侧为“类别(C):”标签与 `SysTreeView32` 类别树，右侧页面区为 202×130 DLU，右下角为“确定/取消”按钮。新建会话时标题为“新建会话属性”，编辑既有会话时为“会话属性”。
 
-- **类别树**：`连接`（含子节点 `用户身份验证`）、`终端`、`外观`、`日志记录`；默认选中 `连接`。切换节点通过 `TVN_SELCHANGEDW` 获取节点 `lParam`（页面索引），调用 `session_show_page` 显示对应子页面。
-- **页面**：5 个 `WS_CHILD | DS_CONTROL` 子对话框模板按索引创建并定位到右侧页面区，切换时用 `ShowWindow` 控制显隐；每页顶部为页面标题，下方为紧凑分组框（行距约 13–14 DLU，控件高 12 DLU）：
+- **类别树**：`连接`（含子节点 `用户身份验证`、`串口`、`SSH` → `隧道`）、`终端`、`外观`、`日志记录`；默认选中 `连接`。切换节点通过 `TVN_SELCHANGEDW` 获取节点 `lParam`（页面索引），调用 `session_show_page` 显示对应子页面。
+- **页面**：7 个 `WS_CHILD | DS_CONTROL` 子对话框模板按索引创建并定位到右侧页面区，切换时用 `ShowWindow` 控制显隐；每页顶部为页面标题，下方为紧凑分组框（行距约 13–14 DLU，控件高 12 DLU）：
   - `IDD_PAGE_CONN`（连接）：标题“连接”，分组“常规”，包含名称、协议（`IDC_PROTO` 下拉框：`SSH` / `Telnet` / `串口 (Serial)`）、主机、端口号（带 `msctls_updown32` 微调按钮 `IDC_PORT_SPIN`，范围 1–65535，通过 `UDM_SETBUDDY` 绑定 `IDC_PORT`）与说明（多行文本框 `IDC_DESC`）。对话框不再提供文件夹输入框（`IDC_FOLDER` 已从模板移除）。选择 Telnet 时不要求用户名与公钥文件，也不保存密码/口令；选择串口时禁用主机、端口、用户名与认证控件，不要求这些字段，也不保存密码/口令。左侧类别树在“连接”下增加“串口”页（`IDD_PAGE_SERIAL`）：端口（可编辑下拉，读取注册表 `HARDWARE\DEVICEMAP\SERIALCOMM` 只列出当前可用串口，也可输入 `\\.\pipe\...`）、波特率（可编辑下拉，默认 9600）、数据位（5–8）、停止位（1/1.5/2）、校验（None/Odd/Even/Mark/Space）与流控（None/RTS/CTS/XON/XOFF）。
   - `IDD_PAGE_AUTH`（用户身份验证）：标题“用户身份验证”，分组“登录设置”，包含用户名、认证方式、密码/记住密码、用户密钥/浏览、口令/记住与底部说明文字。新建会话时“记住密码”默认勾选，编辑既有会话时按 `remember_password` 回显。
   - `IDD_PAGE_TERM`（终端）：标题“终端”，分组“终端尺寸”，包含初始终端尺寸列/行（`cols` 20–1000、`rows` 5–300，默认 120×32）。
   - `IDD_PAGE_APPEAR`（外观）：标题“外观”，分组“字体和颜色”（配色方案 `IDC_SESS_SCHEME`、字体名 `IDC_SESS_FONT`、字体大小 `IDC_SESS_SIZE`）与“游标”（光标形状 `IDC_SESS_CURSOR`），对应 `Profile` 的 `color_scheme`/`font_family`/`font_size`/`cursor_style`。
   - `IDD_PAGE_LOG`（日志记录）：标题“日志记录”，仿 Xshell 分为“日志文件”分组（文件路径模板 `IDC_LOG_TEMPLATE`、浏览 `IDC_BROWSE_LOG`、文件已存在时覆盖 `IDC_LOG_OVERWRITE`、占位符说明 `%n/%Y/%m/%d/%t`）与“日志选项”分组（连接时开始日志记录 `IDC_LOG_AUTO`、开始记录时选择一个文件路径 `IDC_LOG_PROMPT`（仅勾选自动记录时可用）、添加时间戳 `IDC_LOG_TS`、包括终端代码 `IDC_LOG_RAW`）；对应 Profile 的 `log_template`/`log_overwrite`/`log_auto`/`log_prompt_path`/`log_timestamps`/`log_raw`。
+  - `IDD_PAGE_SSH_TUNNEL`（SSH 隧道）：标题“SSH 隧道”，仿 Xshell 的“X11转发”分组，包含“转发X11连接到(X):”复选框 `IDC_X11_FORWARD`、置灰的 `Xmanager(M)` 单选框 `IDC_X11_XMANAGER`、`X DISPLAY(D):` 单选框 `IDC_X11_DISPLAY_RADIO` 与地址输入框 `IDC_X11_DISPLAY`（默认 `localhost:0.0`）；对应 `Profile.forward_x11` / `Profile.x11_display`。未勾选时禁用 X DISPLAY 单选框与输入框；保存时若启用转发，用 `x11_parse_display` 校验地址格式并拒绝无效值。
 - **文件夹与说明**：连接页不显示文件夹输入框；新建会话的 `folder` 取 `SessionDlg.prefill_folder`（默认空串=根目录，从会话管理器文件夹头“新建会话...”进入时预填该文件夹），编辑既有会话时保留原 `folder`；保存前 trim 并 `xsh_normalize_folder`（`\` 转 `/`、去首尾 `/`），再经 `xsh_folder_is_valid` 校验（每段符合 `xsh_name_is_valid`、不含 `.`/`..`、总长 <128 字节），名称经 `xsh_name_is_valid` 校验（不能含 `< > : " / \ | ? *` 或控制字符、不以点/空格结尾、≤120 字符、非 Windows 保留设备名）；同一文件夹内重名由 `profile_add`/`profile_update` 拒绝并提示。`description` 写入 `.xsh` 的 `[CONNECTION] Description=`（`[SessionInfo] Description` 固定为 `PlexShell session file`）。
 - 页面内的控件事件（认证方式切换、浏览按钮等）由 `session_page_proc` 转发到主对话框过程处理；主对话框通过 `session_ctl` 跨子页面查找控件 ID。
 - 外观页的四个下拉框（`IDC_SESS_SCHEME`/`IDC_SESS_FONT`/`IDC_SESS_SIZE`/`IDC_SESS_CURSOR`）在 `CBN_SELCHANGE` 时由 `session_preview_appearance` 读取当前外观并调用 `App_PreviewProfileAppearance(&pv)`：遍历所有已打开窗格，把 `profile.id` 相同窗格的外观字段（配色/字体/字号/光标形状）更新为预览值并立即 `App_ApplyPaneAppearance`（重建字体、按新单元格尺寸重排与重绘），但暂不改写 `.xsh` 与 `g_app.cfg`；点击“取消”或关闭对话框时 `session_restore_appearance` 调用同一接口恢复为打开前的 `d->p` 外观，点击“确定”则由 `App_OnProfileUpdated(&np)` 写入配置并应用完整新配置。新建会话对话框（`index < 0`）没有已打开窗格，不触发预览。
@@ -677,7 +688,7 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 
 | 文件 | 路径 | 内容 |
 | --- | --- | --- |
-| `<folder>\<name>.xsh` | 会话目录（默认 `%APPDATA%\PlexShell\`，可用 `PLEXSHELL_DATA_DIR` 覆盖；可在 工具 → 选项 的“会话文件夹路径”指定，即 `settings.ini` 的 `[General] SessionDir`） | 每个会话一个 Xshell 兼容 INI 文件（CP936/ANSI，含无法表示的字符时写 UTF-8）；受管键沿用 Xshell 名称：`[CONNECTION]` Host/Port/Protocol/Description、`[CONNECTION:AUTHENTICATION]` UserName/Method/Password/Passphrase、`[TERMINAL]` Cols/Rows、`[TERMINAL:WINDOW]` FontFace/FontSize、`[LOGGING]` AutoStart/FilePath/Overwrite/Timestamp；`[SessionInfo] Version=0.1.0`、`Description=PlexShell session file`；`[PlexShell]` 只放 Xshell 无对应项的字段（Id、KeyPath、ColorScheme、CursorStyle、LogFormat、LogDir、LogRaw、LogPromptPath）。读写保留未知节/键/注释/原顺序；`Protocol` 非 SSH/TELNET（如 SERIAL）的文件跳过不加载也不修改 |
+| `<folder>\<name>.xsh` | 会话目录（默认 `%APPDATA%\PlexShell\`，可用 `PLEXSHELL_DATA_DIR` 覆盖；可在 工具 → 选项 的“会话文件夹路径”指定，即 `settings.ini` 的 `[General] SessionDir`） | 每个会话一个 Xshell 兼容 INI 文件（CP936/ANSI，含无法表示的字符时写 UTF-8）；受管键沿用 Xshell 名称：`[CONNECTION]` Host/Port/Protocol/Description、`[CONNECTION:AUTHENTICATION]` UserName/Method/Password/Passphrase、`[CONNECTION:SSH]` ForwardX11/Display/ForwardToXmanager、`[TERMINAL]` Cols/Rows、`[TERMINAL:WINDOW]` FontFace/FontSize、`[LOGGING]` AutoStart/FilePath/Overwrite/Timestamp；`[SessionInfo] Version=0.1.0`、`Description=PlexShell session file`；`[PlexShell]` 只放 Xshell 无对应项的字段（Id、KeyPath、ColorScheme、CursorStyle、LogFormat、LogDir、LogRaw、LogPromptPath）。读写保留未知节/键/注释/原顺序；`Protocol` 非 SSH/TELNET（如 SERIAL）的文件跳过不加载也不修改 |
 | `<folder>\folder.ini` | 会话目录下各文件夹 | 标记文件夹（`[State]` 中 `Expanded=1`）；不作为会话加载；删除文件夹时一并删除 |
 | `Links\*.xsh` | 会话目录下 `Links\` | 链接栏会话（即 `folder` 为 `Links` 的 `.xsh` 文件） |
 | `settings.ini` | 当前生效的会话目录（默认 `%APPDATA%\PlexShell\`；设置 `SessionDir` 指向其他目录后保存到该目录） | UTF-8 CRLF INI：`[General]`（Version、LastProfile、ScrollbackLines、CopyOnSelect、FontSize、FontFamily、ColorScheme、CursorStyle、LogDir、SessionDir、MouseMiddle、MouseRight、ShowStatusBar、ShowQuickCmd、ShowSessionsDialog、WindowMaximized、WordDelimiters）、`[Zmodem]`（Enabled、CloseOnDone、Dir、UploadDir）、`[KeyBinding.N]`（Combo、Type、Action、Param）、`[QuickCommand.N]`（Name、Text、Enter）、`[StartupSession.N]`（Id）、`[RestoreSession.N]`（Id、Name、Host、Port、Protocol、Username）；值中 `\` 与换行以 `\\`/`\n`/`\r` 转义，布尔用 1/0 |
@@ -746,14 +757,15 @@ cmake --build build
 
 ### 11.4 测试
 
-`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **642 项检查全部通过**：
+`tests/test_main.c` 通过 `PLEXSHELL_DATA_DIR` / `PLEXSHELL_KNOWN_HOSTS` 指向临时目录，当前 **684 项检查全部通过**：
 
 | 测试函数 | 覆盖内容 |
 | --- | --- |
 | `test_util` | `StrBuf`、`xmalloc`、UTF-8 编解码/清洗、时间格式化 |
 | `test_ini` | INI 解析/查询/设置/删除/序列化：节与键不区分大小写、重复键取最后、保留未知节/键/注释/顺序、raw 模式不 trim、`\r\n` 输出 |
 | `test_xsh_crypto_validation` | Xshell 兼容加密已知向量（SID 512 向量往返）、含中文密码加密往返、`xsh_name_is_valid`/`xsh_folder_is_valid`/`xsh_normalize_folder` 边界（非法字符、保留设备名、点结尾、`..` 段、长度上限、反斜杠归一化） |
-| `test_xsh_profile_roundtrip` | 读写真实结构 `.xsh` 夹具：未知节 `[Custom]` 保留、`[SessionInfo] Version/Description` 改写成 PlexShell 值、密码/口令往返、光标/日志/HTML/公钥路径、SERIAL 串口字段（波特率/数据位/停止位/校验/流控/COM 编号与 `\\.\pipe\` 命名管道）读写往返、非支持协议（RLOGIN）跳过、新模板写出与重新加载 |
+| `test_xsh_profile_roundtrip` | 读写真实结构 `.xsh` 夹具：未知节 `[Custom]` 保留、`[SessionInfo] Version/Description` 改写成 PlexShell 值、密码/口令往返、光标/日志/HTML/公钥路径、X11 转发字段（`ForwardX11`/`ForwardToXmanager=0`/`Display`）往返、SERIAL 串口字段（波特率/数据位/停止位/校验/流控/COM 编号与 `\\.\pipe\` 命名管道）读写往返、非支持协议（RLOGIN）跳过、新模板写出与重新加载 |
+| `test_x11_display` | `x11_parse_display`：`localhost:0.0`/`127.0.0.1:10.2`/`:1`/`unix:0`/`[::1]:2.1`/`host/unix:4` 解析、端口与屏幕号计算、空值/缺冒号/非法显示号或屏幕号/越界/未加括号 IPv6 拒绝；`profile_init_defaults` 默认 X11 关闭且显示地址为 `localhost:0.0` |
 | `test_config_secret` | 默认配置、Profile 增删改查、`.xsh` 文件落盘（`<folder>/<name>.xsh`，无明文、含 `Password=` 与 `[PlexShell]`）、`settings.ini` 存在、重载后文件夹与端口/密码保持、删除后文件消失 |
 | `test_config_folders_links` | 子目录文件夹（`office`/`office/sub`/`qn`）、同文件夹重名拒绝与跨文件夹允许、改名保留 id 并删除旧文件、`sessions_move_profile`、`sessions_create_folder`/`rename_folder`/`delete_folder`（`folder.ini`、非法名拒绝、非空拒绝）、`sessions_add_to_links` 移动 `.xsh` 到 `Links\` 与同名自动 ` (2)`、重载持久化、删除 `Links\` 文件 |
 | `test_settings_and_migration` | `settings.ini` 全字段往返（`[General]`/`[Zmodem]`/`[KeyBinding.N]`/`[QuickCommand.N]`/`[StartupSession.N]`）、设置随会话目录存放（`session_dir.txt` 指针、默认目录不再保留 `settings.ini`）、从默认目录 `settings.ini` 搬移到 `SessionDir` 与 `config_delete_settings_in_dir`、旧 `settings.json` 与 `sessions.json` 被忽略且不改写 |

@@ -10,6 +10,7 @@
 #include "ui/resource.h"
 #include "core/known_hosts.h"
 #include "core/logger.h"
+#include "core/x11.h"
 #include "core/zmodem.h"
 #include "term/term.h"
 #include <vterm_keycodes.h>
@@ -1179,6 +1180,7 @@ static void test_xsh_profile_roundtrip(void) {
         "[TERMINAL]\r\nCols=90\r\nRows=30\r\n"
         "[TERMINAL:WINDOW]\r\nFontFace=Courier New\r\nFontSize=11\r\n"
         "[LOGGING]\r\nAutoStart=1\r\nFilePath=log_%n.txt\r\nOverwrite=0\r\nTimestamp=1\r\n"
+        "[CONNECTION:SSH]\r\nForwardX11=1\r\nForwardToXmanager=1\r\nDisplay=192.0.2.50:2.1\r\n"
         "[Custom]\r\nKeepMe=Yes\r\n";
     write_file_utf8(path, fixture);
     Profile p;
@@ -1198,6 +1200,8 @@ static void test_xsh_profile_roundtrip(void) {
     CHECK_STR_EQ(p.log_template, "log_%n.txt");
     CHECK(!p.log_overwrite);
     CHECK(p.log_timestamps);
+    CHECK(p.forward_x11);
+    CHECK_STR_EQ(p.x11_display, "192.0.2.50:2.1");
     CHECK(p.xsh_utf8);
 
     profile_set_password(&p, "secret-pw", true);
@@ -1226,6 +1230,9 @@ static void test_xsh_profile_roundtrip(void) {
         CHECK(strstr(raw, "[PlexShell]") != NULL);
         CHECK(strstr(raw, "CursorStyle=2") != NULL);
         CHECK(strstr(raw, "LogFormat=html") != NULL);
+        CHECK(strstr(raw, "ForwardX11=1") != NULL);
+        CHECK(strstr(raw, "ForwardToXmanager=0") != NULL);
+        CHECK(strstr(raw, "Display=192.0.2.50:2.1") != NULL);
         free(raw);
     }
 
@@ -1248,6 +1255,8 @@ static void test_xsh_profile_roundtrip(void) {
     CHECK(q.cursor_style == 2);
     CHECK(q.log_format == PLEX_LOG_HTML);
     CHECK(!q.log_overwrite && q.log_timestamps && q.log_auto);
+    CHECK(q.forward_x11);
+    CHECK_STR_EQ(q.x11_display, "192.0.2.50:2.1");
 
     wchar_t serial[MAX_PATH];
     _snwprintf(serial, MAX_PATH, L"%ls\\Serial.xsh", dir);
@@ -1350,6 +1359,43 @@ static void test_xsh_profile_roundtrip(void) {
     CHECK(!added3 && strcmp(fr.id, fp.id) == 0);
     CHECK_STR_EQ(fr.host, "192.0.2.9");
     CHECK_STR_EQ(fr.name, "Fresh");
+}
+
+static void test_x11_display(void) {
+    X11Display xd;
+    char err[128] = "";
+    CHECK(x11_parse_display("localhost:0.0", &xd, err, sizeof err));
+    CHECK_STR_EQ(xd.host, "localhost");
+    CHECK(xd.port == 6000 && xd.screen == 0);
+    CHECK(x11_parse_display("127.0.0.1:10.2", &xd, err, sizeof err));
+    CHECK_STR_EQ(xd.host, "127.0.0.1");
+    CHECK(xd.port == 6010 && xd.screen == 2);
+    CHECK(x11_parse_display(":1", &xd, err, sizeof err));
+    CHECK_STR_EQ(xd.host, "localhost");
+    CHECK(xd.port == 6001 && xd.screen == 0);
+    CHECK(x11_parse_display("unix:0", &xd, err, sizeof err));
+    CHECK_STR_EQ(xd.host, "localhost");
+    CHECK(x11_parse_display("[::1]:2.1", &xd, err, sizeof err));
+    CHECK_STR_EQ(xd.host, "::1");
+    CHECK(xd.port == 6002 && xd.screen == 1);
+    CHECK(x11_parse_display("  myhost:3  ", &xd, err, sizeof err));
+    CHECK_STR_EQ(xd.host, "myhost");
+    CHECK(xd.port == 6003 && xd.screen == 0);
+    CHECK(x11_parse_display("host/unix:4", &xd, err, sizeof err));
+    CHECK_STR_EQ(xd.host, "host");
+    CHECK(xd.port == 6004);
+    CHECK(!x11_parse_display("", &xd, err, sizeof err) && err[0] != 0);
+    CHECK(!x11_parse_display("localhost", &xd, err, sizeof err));
+    CHECK(!x11_parse_display("localhost:", &xd, err, sizeof err));
+    CHECK(!x11_parse_display("localhost:abc", &xd, err, sizeof err));
+    CHECK(!x11_parse_display("localhost:0.x", &xd, err, sizeof err));
+    CHECK(!x11_parse_display("localhost:59536", &xd, err, sizeof err));
+    CHECK(!x11_parse_display("::1:0", &xd, err, sizeof err));
+
+    Profile p;
+    profile_init_defaults(&p);
+    CHECK(!p.forward_x11);
+    CHECK_STR_EQ(p.x11_display, "localhost:0.0");
 }
 
 static bool add_test_profile(Config *cfg, const char *name, const char *folder, const char *host) {
@@ -1760,6 +1806,7 @@ int main(void) {
     test_ini();
     test_xsh_crypto_validation();
     test_xsh_profile_roundtrip();
+    test_x11_display();
     test_config_folders_links();
     test_settings_and_migration();
     test_settings_find_binding_merge();

@@ -55,6 +55,9 @@ typedef struct {
     char font_family[64];
     int font_size;
     int cursor_style; /* 0 = block, 1 = underline, 2 = bar */
+    /* SSH X11 forwarding (CONNECTION:SSH ForwardX11 / Display, X DISPLAY mode). */
+    bool forward_x11;
+    char x11_display[128];
     /* Transient: source .xsh file was UTF-8 (not persisted in Profile itself). */
     bool xsh_utf8;
 } Profile;

@@ -58,6 +58,7 @@
 #define IDD_PAGE_LOG              206
 #define IDD_PAGE_APPEAR           208
 #define IDD_PAGE_SERIAL           207
+#define IDD_PAGE_SSH_TUNNEL       218
 #define IDD_QUICKCMD              209
 #define IDD_OPTIONS               210
 #define IDD_PAGE_OPT_GEN          211
@@ -193,6 +194,12 @@
 #define IDC_FIND_UP               525
 #define IDC_FIND_DOWN             526
 
+/* SSH tunnel (X11 forwarding) controls */
+#define IDC_X11_FORWARD           530
+#define IDC_X11_XMANAGER          531
+#define IDC_X11_DISPLAY_RADIO     532
+#define IDC_X11_DISPLAY           533
+
 /* Internal commands posted by the session manager panel */
 #define IDC_PANEL_DUPLICATE_INTERNAL 2000
 #define IDC_PANEL_DELETE_INTERNAL    2001
@@ -256,6 +263,9 @@
 #endif
 #ifndef WS_GROUP
 #define WS_GROUP                  0x00020000L
+#endif
+#ifndef WS_DISABLED
+#define WS_DISABLED               0x08000000L
 #endif
 #ifndef BS_OWNERDRAW
 #define BS_OWNERDRAW              0x0000000BL

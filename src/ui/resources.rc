@@ -88,6 +88,20 @@ BEGIN
     LTEXT           "串口无需主机、端口和用户名；端口也可直接输入 \\\\.\\pipe\\ 命名管道路径。", -1, 8, 106, 186, 16
 END
 
+IDD_PAGE_SSH_TUNNEL DIALOGEX 0, 0, 202, 130
+STYLE WS_CHILD | WS_CLIPSIBLINGS | DS_CONTROL
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    LTEXT           "SSH 隧道", -1, 2, 0, 120, 10
+    GROUPBOX        "X11转发", -1, 0, 14, 202, 78
+    CONTROL         "转发X11连接到(X):", IDC_X11_FORWARD, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 8, 27, 120, 10
+    CONTROL         "Xmanager(M)", IDC_X11_XMANAGER, "Button", BS_AUTORADIOBUTTON | WS_GROUP | WS_DISABLED, 20, 40, 110, 10
+    CONTROL         "X DISPLAY(D):", IDC_X11_DISPLAY_RADIO, "Button", BS_AUTORADIOBUTTON | WS_TABSTOP, 20, 53, 66, 10
+    EDITTEXT        IDC_X11_DISPLAY, 88, 50, 106, 14, ES_AUTOHSCROLL
+    LTEXT           "将远端 X11 程序（如 xeyes）显示到本机 X 服务器。", -1, 8, 69, 186, 12
+    LTEXT           "示例：localhost:0.0（Xming 默认）", -1, 8, 100, 186, 10
+END
+
 IDD_PAGE_TERM DIALOGEX 0, 0, 202, 130
 STYLE WS_CHILD | WS_CLIPSIBLINGS | DS_CONTROL
 FONT 9, "Microsoft YaHei UI"

@@ -1,6 +1,7 @@
 #include "ssh/session.h"
 #include "core/logger.h"
 #include "core/known_hosts.h"
+#include "core/x11.h"
 #include "core/zmodem.h"
 
 #include <libssh2.h>
@@ -21,17 +22,45 @@ typedef struct {
     size_t cap;
 } OutBuf;
 
+/* One forwarded X11 connection: an incoming SSH "x11" channel paired with a
+   local TCP connection to the X server (Xming etc.). All access happens under
+   SshShared.cs on the worker thread (the libssh2 X11 callback also runs while
+   that lock is held). */
+typedef struct X11Relay {
+    LIBSSH2_CHANNEL *channel;
+    SOCKET sock;
+    WSAEVENT ev;
+    OutBuf to_remote;
+    OutBuf to_local;
+    bool local_eof;
+    bool remote_eof;
+    bool eof_sent;
+    bool dead;
+    struct X11Relay *next;
+} X11Relay;
+
 /* Refcounted SSH transport shared by duplicated SSH channels. Every libssh2
    and socket operation on the connection is serialized by `cs`. */
 typedef struct SshShared {
     CRITICAL_SECTION cs;
     LIBSSH2_SESSION *ssh;
     SOCKET sock;
+    WSAEVENT sock_event;
     volatile LONG refs;
     volatile LONG dead;
     int dead_state;
     char dead_text[256];
     uint64_t last_keepalive;
+    /* X11 forwarding state shared by all channels on this SSH connection. */
+    char x11_display[128];
+    X11Relay *x11_relays;
+    volatile LONG x11_count;
+    /* Event handles retired from closed relays; kept open until the shared
+       connection is released so a worker waiting on a snapshot never touches
+       a closed/reused handle. */
+    WSAEVENT *retired_events;
+    size_t retired_count;
+    size_t retired_cap;
 } SshShared;
 
 struct Session {
@@ -251,10 +280,24 @@ static SshShared *shared_create(LIBSSH2_SESSION *ssh, SOCKET sock) {
     InitializeCriticalSection(&sh->cs);
     sh->ssh = ssh;
     sh->sock = sock;
+    sh->sock_event = WSA_INVALID_EVENT;
     sh->refs = 1;
     sh->last_keepalive = now_ms();
+    str_copy(sh->x11_display, sizeof sh->x11_display, PLEX_X11_DISPLAY_DEFAULT);
+    if (sock != INVALID_SOCKET) {
+        sh->sock_event = WSACreateEvent();
+        if (sh->sock_event == WSA_INVALID_EVENT ||
+            WSAEventSelect(sock, sh->sock_event, FD_READ | FD_WRITE | FD_CLOSE) != 0) {
+            if (sh->sock_event != WSA_INVALID_EVENT) {
+                WSACloseEvent(sh->sock_event);
+                sh->sock_event = WSA_INVALID_EVENT;
+            }
+        }
+    }
     return sh;
 }
+
+static void x11_free_all_locked(SshShared *sh);
 
 static void shared_mark_dead_locked(SshShared *sh, int state, const char *text) {
     if (!sh) return;
@@ -268,6 +311,7 @@ static void shared_release(SshShared *sh) {
     if (!sh) return;
     if (InterlockedDecrement(&sh->refs) > 0) return;
     EnterCriticalSection(&sh->cs);
+    x11_free_all_locked(sh);
     LIBSSH2_SESSION *ssh = sh->ssh;
     SOCKET sock = sh->sock;
     sh->ssh = NULL;
@@ -283,7 +327,14 @@ static void shared_release(SshShared *sh) {
         libssh2_session_disconnect_ex(ssh, SSH_DISCONNECT_BY_APPLICATION, "bye", "en");
         libssh2_session_free(ssh);
     }
-    if (sock != INVALID_SOCKET) closesocket(sock);
+    if (sock != INVALID_SOCKET) {
+        if (sh->sock_event != WSA_INVALID_EVENT) {
+            WSAEventSelect(sock, NULL, 0);
+            WSACloseEvent(sh->sock_event);
+            sh->sock_event = WSA_INVALID_EVENT;
+        }
+        closesocket(sock);
+    }
     LeaveCriticalSection(&sh->cs);
     DeleteCriticalSection(&sh->cs);
     free(sh);
@@ -860,6 +911,356 @@ static void ob_append(OutBuf *o, const char *data, size_t n) {
     }
     memcpy(o->data + o->len, data, n);
     o->len += n;
+}
+
+static void ob_clear(OutBuf *o) {
+    o->off = 0;
+    o->len = 0;
+}
+
+static void ob_free(OutBuf *o) {
+    free(o->data);
+    o->data = NULL;
+    o->off = 0;
+    o->len = 0;
+    o->cap = 0;
+}
+
+/* ---------------- X11 forwarding (X DISPLAY -> local X server) ---------------- */
+
+static SOCKET x11_connect_local(const char *display, char *err, size_t err_cap) {
+    X11Display xd;
+    char derr[128] = "";
+    if (!x11_parse_display(display && display[0] ? display : PLEX_X11_DISPLAY_DEFAULT, &xd, derr, sizeof derr)) {
+        str_copy(err, err_cap, derr[0] ? derr : "X DISPLAY 格式无效");
+        return INVALID_SOCKET;
+    }
+    char portstr[16];
+    snprintf(portstr, sizeof portstr, "%d", xd.port);
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_protocol = IPPROTO_TCP;
+    struct addrinfo *res = NULL;
+    /* Windows may resolve "localhost" to ::1 only (hosts file), while Xming
+       listens on IPv4 127.0.0.1; prefer the IPv4 loopback for localhost. */
+    const char *resolve_host = str_ieq(xd.host, "localhost") ? "127.0.0.1" : xd.host;
+    if (getaddrinfo(resolve_host, portstr, &hints, &res) != 0 || !res) {
+        snprintf(err, err_cap, "无法解析 X 服务器主机名 \"%s\"", xd.host);
+        return INVALID_SOCKET;
+    }
+    SOCKET result = INVALID_SOCKET;
+    uint64_t deadline = now_ms() + 600;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        SOCKET sock = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (sock == INVALID_SOCKET) continue;
+        u_long nb = 1;
+        ioctlsocket(sock, FIONBIO, &nb);
+        int cr = connect(sock, ai->ai_addr, (int)ai->ai_addrlen);
+        bool ok = cr == 0;
+        if (!ok) {
+            int e = WSAGetLastError();
+            if (e == WSAEWOULDBLOCK || e == WSAEINPROGRESS) {
+                while (now_ms() < deadline) {
+                    fd_set wfds, efds;
+                    FD_ZERO(&wfds);
+                    FD_ZERO(&efds);
+                    FD_SET(sock, &wfds);
+                    FD_SET(sock, &efds);
+                    struct timeval tv = {0, 50 * 1000};
+                    int sr = select(0, NULL, &wfds, &efds, &tv);
+                    if (sr > 0) {
+                        int soerr = 0;
+                        int slen = sizeof soerr;
+                        getsockopt(sock, SOL_SOCKET, SO_ERROR, (char *)&soerr, &slen);
+                        if (soerr == 0 && FD_ISSET(sock, &wfds)) ok = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (ok) {
+            BOOL nodelay = TRUE;
+            setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof nodelay);
+            result = sock;
+            break;
+        }
+        closesocket(sock);
+    }
+    freeaddrinfo(res);
+    if (result == INVALID_SOCKET) {
+        snprintf(err, err_cap, "无法连接本地 X 服务器 %s:%d", xd.host, xd.port);
+    }
+    return result;
+}
+
+static void x11_close_channel_locked(SshShared *sh, X11Relay *r) {
+    if (!r || !r->channel) return;
+    if (sh && sh->ssh) {
+        /* Serialized by sh->cs: briefly use blocking mode with a short timeout
+           so EOF/close packets get a chance to be sent before freeing. */
+        libssh2_session_set_timeout(sh->ssh, 500);
+        libssh2_session_set_blocking(sh->ssh, 1);
+        DWORD short_to = 500;
+        if (sh->sock != INVALID_SOCKET) {
+            setsockopt(sh->sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&short_to, sizeof short_to);
+            setsockopt(sh->sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&short_to, sizeof short_to);
+        }
+        if (!r->eof_sent) {
+            if (libssh2_channel_send_eof(r->channel) == 0) r->eof_sent = true;
+        }
+        libssh2_channel_close(r->channel);
+        libssh2_channel_free(r->channel);
+        r->channel = NULL;
+        if (!InterlockedCompareExchange(&sh->dead, 0, 0)) {
+            DWORD normal_to = 20000;
+            if (sh->sock != INVALID_SOCKET) {
+                setsockopt(sh->sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&normal_to, sizeof normal_to);
+                setsockopt(sh->sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&normal_to, sizeof normal_to);
+            }
+            libssh2_session_set_timeout(sh->ssh, 0);
+            libssh2_session_set_blocking(sh->ssh, 0);
+        }
+    } else {
+        libssh2_channel_free(r->channel);
+        r->channel = NULL;
+    }
+}
+
+static void x11_retire_event_locked(SshShared *sh, WSAEVENT ev) {
+    if (!sh || ev == WSA_INVALID_EVENT) return;
+    WSAResetEvent(ev);
+    if (sh->retired_count == sh->retired_cap) {
+        size_t ncap = sh->retired_cap ? sh->retired_cap * 2 : 16;
+        sh->retired_events = xrealloc(sh->retired_events, ncap * sizeof *sh->retired_events);
+        sh->retired_cap = ncap;
+    }
+    sh->retired_events[sh->retired_count++] = ev;
+}
+
+static void x11_relay_destroy_locked(SshShared *sh, X11Relay *r) {
+    if (!r) return;
+    if (r->sock != INVALID_SOCKET && r->ev != WSA_INVALID_EVENT) {
+        WSAEventSelect(r->sock, NULL, 0);
+    }
+    if (r->channel) x11_close_channel_locked(sh, r);
+    if (r->ev != WSA_INVALID_EVENT) {
+        x11_retire_event_locked(sh, r->ev);
+        r->ev = WSA_INVALID_EVENT;
+    }
+    if (r->sock != INVALID_SOCKET) {
+        closesocket(r->sock);
+        r->sock = INVALID_SOCKET;
+    }
+    ob_free(&r->to_remote);
+    ob_free(&r->to_local);
+    InterlockedDecrement(&sh->x11_count);
+    free(r);
+}
+
+static void x11_free_all_locked(SshShared *sh) {
+    if (!sh) return;
+    while (sh->x11_relays) {
+        X11Relay *r = sh->x11_relays;
+        sh->x11_relays = r->next;
+        r->next = NULL;
+        x11_relay_destroy_locked(sh, r);
+    }
+    InterlockedExchange(&sh->x11_count, 0);
+    for (size_t i = 0; i < sh->retired_count; i++) {
+        if (sh->retired_events[i] != WSA_INVALID_EVENT) WSACloseEvent(sh->retired_events[i]);
+    }
+    free(sh->retired_events);
+    sh->retired_events = NULL;
+    sh->retired_count = 0;
+    sh->retired_cap = 0;
+}
+
+static void x11_flush_to_remote_locked(X11Relay *r) {
+    while (!r->dead && r->to_remote.off < r->to_remote.len) {
+        ssize_t wn = libssh2_channel_write(r->channel, r->to_remote.data + r->to_remote.off,
+                                           r->to_remote.len - r->to_remote.off);
+        if (wn > 0) {
+            r->to_remote.off += (size_t)wn;
+        } else if (wn == LIBSSH2_ERROR_EAGAIN || wn == 0) {
+            break;
+        } else {
+            r->dead = true;
+        }
+    }
+    if (r->to_remote.off >= r->to_remote.len) ob_clear(&r->to_remote);
+}
+
+static void x11_pump_shared(SshShared *sh) {
+    if (!sh) return;
+    if (!InterlockedCompareExchange(&sh->x11_count, 0, 0)) return;
+    char buf[16384];
+    EnterCriticalSection(&sh->cs);
+    if (!sh->ssh || InterlockedCompareExchange(&sh->dead, 0, 0)) {
+        LeaveCriticalSection(&sh->cs);
+        return;
+    }
+    X11Relay **pp = &sh->x11_relays;
+    while (*pp) {
+        X11Relay *r = *pp;
+        if (!r->channel) {
+            *pp = r->next;
+            x11_relay_destroy_locked(sh, r);
+            continue;
+        }
+        /* 1. Flush local -> remote pending bytes. */
+        x11_flush_to_remote_locked(r);
+
+        /* 2. Read local X server data and send it to the remote channel. */
+        if (!r->dead && r->sock != INVALID_SOCKET && r->to_remote.len - r->to_remote.off < 65536) {
+            for (int k = 0; k < 4; k++) {
+                int n = recv(r->sock, buf, sizeof buf, 0);
+                if (n > 0) {
+                    ob_append(&r->to_remote, buf, (size_t)n);
+                    if (r->to_remote.len - r->to_remote.off >= 65536) break;
+                } else if (n == 0) {
+                    r->local_eof = true;
+                    break;
+                } else {
+                    int e = WSAGetLastError();
+                    if (e == WSAEWOULDBLOCK) break;
+                    if (e == WSAEINTR) continue;
+                    r->dead = true;
+                    break;
+                }
+            }
+            x11_flush_to_remote_locked(r);
+        }
+
+        /* 3. Read remote channel data and queue it for the local X server. */
+        if (!r->dead && !r->remote_eof && r->to_local.len - r->to_local.off < 65536) {
+            for (int k = 0; k < 4; k++) {
+                ssize_t n = libssh2_channel_read(r->channel, buf, sizeof buf);
+                if (n > 0) {
+                    ob_append(&r->to_local, buf, (size_t)n);
+                    if (r->to_local.len - r->to_local.off >= 65536) break;
+                } else if (n == 0) {
+                    r->remote_eof = true;
+                    break;
+                } else if (n == LIBSSH2_ERROR_EAGAIN) {
+                    break;
+                } else {
+                    r->dead = true;
+                    break;
+                }
+            }
+        }
+
+        /* 4. Flush remote -> local pending bytes. */
+        while (!r->dead && r->sock != INVALID_SOCKET && r->to_local.off < r->to_local.len) {
+            int wn = send(r->sock, r->to_local.data + r->to_local.off, (int)(r->to_local.len - r->to_local.off), 0);
+            if (wn > 0) {
+                r->to_local.off += (size_t)wn;
+            } else {
+                int e = WSAGetLastError();
+                if (e == WSAEWOULDBLOCK) break;
+                if (e == WSAEINTR) continue;
+                r->dead = true;
+                break;
+            }
+        }
+        if (r->to_local.off >= r->to_local.len) ob_clear(&r->to_local);
+
+        /* 5. Propagate EOF / finish the channel once both dirs drained. */
+        if (!r->dead) {
+            if (r->local_eof && !r->eof_sent && r->to_remote.off >= r->to_remote.len) {
+                int er = libssh2_channel_send_eof(r->channel);
+                if (er == 0 || er == LIBSSH2_ERROR_EAGAIN) {
+                    if (er == 0) r->eof_sent = true;
+                } else {
+                    r->dead = true;
+                }
+            }
+            if (r->remote_eof && r->to_local.off >= r->to_local.len) r->dead = true;
+        }
+
+        if (r->dead) {
+            *pp = r->next;
+            r->next = NULL;
+            x11_relay_destroy_locked(sh, r);
+            /* A blocking close may have processed another x11 channel open;
+               the new node was inserted at sh->x11_relays. Restart scanning
+               from the current link when it is the head. */
+            if (pp == &sh->x11_relays) pp = &sh->x11_relays;
+        } else {
+            pp = &r->next;
+        }
+    }
+    LeaveCriticalSection(&sh->cs);
+}
+
+static void x11_open_callback(LIBSSH2_SESSION *session, LIBSSH2_CHANNEL *channel, const char *shost, int sport,
+                              void **abstract) {
+    (void)session;
+    (void)shost;
+    (void)sport;
+    SshShared *sh = (abstract && *abstract) ? (SshShared *)*abstract : NULL;
+    if (!channel) return;
+    if (!sh) {
+        /* Early open before the shared connection was published: reject. */
+        libssh2_channel_free(channel);
+        return;
+    }
+    /* Invoked inside a libssh2 call while sh->cs is held. */
+    libssh2_channel_set_blocking(channel, 0);
+    char err[128] = "";
+    SOCKET sock = x11_connect_local(sh->x11_display, err, sizeof err);
+    X11Relay *r = xcalloc(1, sizeof *r);
+    r->channel = channel;
+    r->sock = sock;
+    r->ev = WSA_INVALID_EVENT;
+    if (sock != INVALID_SOCKET) {
+        r->ev = WSACreateEvent();
+        if (r->ev == WSA_INVALID_EVENT ||
+            WSAEventSelect(sock, r->ev, FD_READ | FD_WRITE | FD_CLOSE) != 0) {
+            if (r->ev != WSA_INVALID_EVENT) {
+                WSACloseEvent(r->ev);
+                r->ev = WSA_INVALID_EVENT;
+            }
+        }
+    }
+    r->dead = sock == INVALID_SOCKET;
+    r->next = sh->x11_relays;
+    sh->x11_relays = r;
+    InterlockedIncrement(&sh->x11_count);
+}
+
+/* Collect socket event handles under sh->cs for the worker wait. Event handles
+   stay valid until shared_release even after their relay is closed. */
+static DWORD shared_collect_wait_handles_locked(SshShared *sh, HANDLE *out, DWORD cap, bool *truncated) {
+    DWORD n = 0;
+    if (sh->sock_event != WSA_INVALID_EVENT && n < cap) out[n++] = (HANDLE)sh->sock_event;
+    for (X11Relay *r = sh->x11_relays; r; r = r->next) {
+        if (r->ev == WSA_INVALID_EVENT) continue;
+        if (n < cap) out[n++] = (HANDLE)r->ev;
+        else {
+            *truncated = true;
+            break;
+        }
+    }
+    return n;
+}
+
+static void shared_clear_net_events(SshShared *sh) {
+    if (!sh) return;
+    EnterCriticalSection(&sh->cs);
+    if (sh->sock_event != WSA_INVALID_EVENT && sh->sock != INVALID_SOCKET) {
+        WSANETWORKEVENTS ne;
+        WSAEnumNetworkEvents(sh->sock, sh->sock_event, &ne);
+    }
+    for (X11Relay *r = sh->x11_relays; r; r = r->next) {
+        if (r->sock != INVALID_SOCKET && r->ev != WSA_INVALID_EVENT) {
+            WSANETWORKEVENTS ne;
+            WSAEnumNetworkEvents(r->sock, r->ev, &ne);
+        }
+    }
+    LeaveCriticalSection(&sh->cs);
 }
 
 /* ---------------- Telnet ---------------- */
@@ -1988,6 +2389,24 @@ static LIBSSH2_CHANNEL *shared_open_channel(Session *s, SshShared *sh, char *err
         free(em);
         goto fail_free;
     }
+    if (s->profile.forward_x11) {
+        const char *disp = s->profile.x11_display[0] ? s->profile.x11_display : PLEX_X11_DISPLAY_DEFAULT;
+        X11Display xd;
+        char xerr[128] = "";
+        if (!x11_parse_display(disp, &xd, xerr, sizeof xerr)) {
+            *end_state = SS_FAILED;
+            snprintf(err, err_cap, "X11 转发配置无效: %s", xerr[0] ? xerr : "X DISPLAY 格式无效");
+            goto fail_free;
+        }
+        str_copy(sh->x11_display, sizeof sh->x11_display, disp);
+        if (libssh2_channel_x11_req_ex(channel, 0, NULL, NULL, xd.screen) != 0) {
+            char *em = ssh_errmsg(ssh);
+            *end_state = SS_FAILED;
+            snprintf(err, err_cap, "远端拒绝 X11 转发请求: %s", em ? em : "未知错误");
+            free(em);
+            goto fail_free;
+        }
+    }
     if (libssh2_channel_shell(channel) != 0) {
         char *em = ssh_errmsg(ssh);
         *end_state = SS_FAILED;
@@ -2084,6 +2503,7 @@ static unsigned __stdcall worker_main(void *arg) {
         goto cleanup;
     }
     libssh2_session_set_blocking(ssh, 1);
+    libssh2_session_callback_set2(ssh, LIBSSH2_CALLBACK_X11, (libssh2_cb_generic *)x11_open_callback);
     if (libssh2_session_handshake(ssh, sock) != 0) {
         if (is_cancelled(s)) {
             end_state = SS_DISCONNECTED;
@@ -2167,6 +2587,9 @@ static unsigned __stdcall worker_main(void *arg) {
         str_copy(end_text, sizeof end_text, "已断开连接");
         goto cleanup;
     }
+    /* Authentication callbacks may have stored Session* in abstract; clear it
+       until the shared transport is published (x11 callback uses SshShared). */
+    *libssh2_session_abstract(ssh) = NULL;
 
     set_state(s, SS_OPENING, NULL);
     channel = libssh2_channel_open_session(ssh);
@@ -2187,6 +2610,23 @@ static unsigned __stdcall worker_main(void *arg) {
         free(em);
         goto cleanup;
     }
+    if (s->profile.forward_x11) {
+        const char *disp = s->profile.x11_display[0] ? s->profile.x11_display : PLEX_X11_DISPLAY_DEFAULT;
+        X11Display xd;
+        char xerr[128] = "";
+        if (!x11_parse_display(disp, &xd, xerr, sizeof xerr)) {
+            end_state = SS_FAILED;
+            snprintf(end_text, sizeof end_text, "X11 转发配置无效: %s", xerr[0] ? xerr : "X DISPLAY 格式无效");
+            goto cleanup;
+        }
+        if (libssh2_channel_x11_req_ex(channel, 0, NULL, NULL, xd.screen) != 0) {
+            char *em = ssh_errmsg(ssh);
+            end_state = SS_FAILED;
+            snprintf(end_text, sizeof end_text, "远端拒绝 X11 转发请求: %s", em ? em : "未知错误");
+            free(em);
+            goto cleanup;
+        }
+    }
     if (libssh2_channel_shell(channel) != 0) {
         char *em = ssh_errmsg(ssh);
         end_state = SS_FAILED;
@@ -2198,6 +2638,8 @@ static unsigned __stdcall worker_main(void *arg) {
     libssh2_session_set_blocking(ssh, 0);
     libssh2_keepalive_config(ssh, 1, 30);
     sh = shared_create(ssh, sock);
+    if (s->profile.x11_display[0]) str_copy(sh->x11_display, sizeof sh->x11_display, s->profile.x11_display);
+    *libssh2_session_abstract(ssh) = sh;
     sock = INVALID_SOCKET;
     ssh = NULL;
     publish_sock(s, INVALID_SOCKET);
@@ -2414,6 +2856,7 @@ connected:
         }
 
         /* 4. Keepalive. */
+        x11_pump_shared(sh);
         if (now_ms() - last_keepalive >= 1000) {
             last_keepalive = now_ms();
             bool ka_dead = false;
@@ -2448,7 +2891,21 @@ connected:
 
         bool pending_out = out.off < out.len || rp || (s->zm && zmodem_role(s->zm) == 1);
         (void)progress;
-        WaitForSingleObject(s->wake_event, pending_out ? 2 : 12);
+        HANDLE waits[64];
+        DWORD nw = 0;
+        waits[nw++] = s->wake_event;
+        waits[nw++] = s->cancel_event;
+        bool truncated = false;
+        EnterCriticalSection(&sh->cs);
+        nw += shared_collect_wait_handles_locked(sh, waits + nw, 64 - nw, &truncated);
+        LONG shared_refs = sh->refs;
+        LeaveCriticalSection(&sh->cs);
+        DWORD wait_ms;
+        if (s->zm) wait_ms = 50;
+        else if (pending_out || truncated || shared_refs > 1) wait_ms = 5;
+        else wait_ms = 200;
+        WaitForMultipleObjects(nw, waits, FALSE, wait_ms);
+        shared_clear_net_events(sh);
     }
     end_state = SS_DISCONNECTED;
     if (end_text[0] == 0) str_copy(end_text, sizeof end_text, "已断开连接");

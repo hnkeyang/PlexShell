@@ -3,6 +3,7 @@
 #include "core/keymap.h"
 #include "core/logger.h"
 #include "core/util.h"
+#include "core/x11.h"
 #include "core/xsh.h"
 #include "ui/resource.h"
 
@@ -139,13 +140,14 @@ static void fill_scheme_combo(HWND combo, const char *scheme_id) {
 
 /* ---------------- session properties dialog ---------------- */
 
-#define SESSION_PAGE_COUNT 6
+#define SESSION_PAGE_COUNT 7
 #define SESSION_PAGE_CONN  0
 #define SESSION_PAGE_AUTH  1
 #define SESSION_PAGE_TERM  2
 #define SESSION_PAGE_APPEAR 3
 #define SESSION_PAGE_LOG   4
 #define SESSION_PAGE_SERIAL 5
+#define SESSION_PAGE_SSH_TUNNEL 6
 
 #define SESSION_RIGHT_X 120
 #define SESSION_RIGHT_Y 8
@@ -225,6 +227,13 @@ static void session_update_auth_controls(HWND dlg, int method) {
     EnableWindow(session_ctl(dlg, IDC_BROWSE_KEY), key);
     EnableWindow(session_ctl(dlg, IDC_PASSPHRASE), key);
     EnableWindow(session_ctl(dlg, IDC_REMEMBER_PASS), key);
+}
+
+static void session_update_x11_controls(HWND dlg) {
+    BOOL on = session_is_checked(dlg, IDC_X11_FORWARD);
+    EnableWindow(session_ctl(dlg, IDC_X11_DISPLAY_RADIO), on);
+    EnableWindow(session_ctl(dlg, IDC_X11_DISPLAY), on);
+    EnableWindow(session_ctl(dlg, IDC_X11_XMANAGER), FALSE);
 }
 
 static int serial_enum_available(wchar_t ports[][32], int max) {
@@ -356,7 +365,8 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                         SESSION_RIGHT_X + SESSION_RIGHT_W, SESSION_RIGHT_Y + SESSION_RIGHT_H };
             MapDialogRect(dlg, &pr);
             static const int page_res[SESSION_PAGE_COUNT] = {
-                IDD_PAGE_CONN, IDD_PAGE_AUTH, IDD_PAGE_TERM, IDD_PAGE_APPEAR, IDD_PAGE_LOG, IDD_PAGE_SERIAL
+                IDD_PAGE_CONN, IDD_PAGE_AUTH, IDD_PAGE_TERM, IDD_PAGE_APPEAR, IDD_PAGE_LOG, IDD_PAGE_SERIAL,
+                IDD_PAGE_SSH_TUNNEL
             };
             for (int i = 0; i < SESSION_PAGE_COUNT; i++) {
                 d->pages[i] = CreateDialogParamW(g_app.inst, MAKEINTRESOURCEW(page_res[i]),
@@ -480,6 +490,12 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             session_set_checked(dlg, IDC_LOG_RAW, d->p.log_raw);
             EnableWindow(session_ctl(dlg, IDC_LOG_PROMPT), d->p.log_auto ? TRUE : FALSE);
 
+            session_set_checked(dlg, IDC_X11_FORWARD, d->p.forward_x11);
+            session_set_text(dlg, IDC_X11_DISPLAY,
+                             d->p.x11_display[0] ? d->p.x11_display : PLEX_X11_DISPLAY_DEFAULT);
+            session_set_checked(dlg, IDC_X11_DISPLAY_RADIO, true);
+            session_update_x11_controls(dlg);
+
             session_update_auth_controls(dlg, am);
             session_update_proto_controls(dlg);
 
@@ -493,10 +509,13 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             HTREEITEM hConn = session_tree_add(tree, NULL, L"连接", SESSION_PAGE_CONN);
             session_tree_add(tree, hConn, L"用户身份验证", SESSION_PAGE_AUTH);
             session_tree_add(tree, hConn, L"串口", SESSION_PAGE_SERIAL);
+            HTREEITEM hSsh = session_tree_add(tree, hConn, L"SSH", SESSION_PAGE_SSH_TUNNEL);
+            session_tree_add(tree, hSsh, L"隧道", SESSION_PAGE_SSH_TUNNEL);
             session_tree_add(tree, NULL, L"终端", SESSION_PAGE_TERM);
             session_tree_add(tree, NULL, L"外观", SESSION_PAGE_APPEAR);
             session_tree_add(tree, NULL, L"日志记录", SESSION_PAGE_LOG);
             SendMessageW(tree, TVM_EXPAND, TVE_EXPAND, (LPARAM)hConn);
+            SendMessageW(tree, TVM_EXPAND, TVE_EXPAND, (LPARAM)hSsh);
             SendMessageW(tree, TVM_SELECTITEM, TVGN_CARET, (LPARAM)hConn);
             session_show_page(dlg, SESSION_PAGE_CONN);
 
@@ -559,6 +578,20 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                              session_is_checked(dlg, IDC_LOG_AUTO) ? TRUE : FALSE);
                 return TRUE;
             }
+            if (id == IDC_X11_FORWARD && code == BN_CLICKED) {
+                if (session_is_checked(dlg, IDC_X11_FORWARD)) {
+                    char disp[128] = "";
+                    session_get_text(dlg, IDC_X11_DISPLAY, disp, sizeof disp);
+                    trim_inplace(disp);
+                    if (!disp[0]) session_set_text(dlg, IDC_X11_DISPLAY, PLEX_X11_DISPLAY_DEFAULT);
+                }
+                session_update_x11_controls(dlg);
+                return TRUE;
+            }
+            if (id == IDC_X11_DISPLAY_RADIO && code == BN_CLICKED) {
+                session_update_x11_controls(dlg);
+                return TRUE;
+            }
             if (id == IDOK) {
                 Profile np = d->p;
                 session_get_text(dlg, IDC_NAME, np.name, sizeof np.name);
@@ -618,6 +651,11 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 np.log_format = logger_format_from_path(np.log_template);
                 np.log_dir[0] = 0;
 
+                np.forward_x11 = session_is_checked(dlg, IDC_X11_FORWARD) != 0;
+                session_get_text(dlg, IDC_X11_DISPLAY, np.x11_display, sizeof np.x11_display);
+                trim_inplace(np.x11_display);
+                if (!np.x11_display[0]) str_copy(np.x11_display, sizeof np.x11_display, PLEX_X11_DISPLAY_DEFAULT);
+
                 session_read_appearance(dlg, &np);
 
                 StrBuf err;
@@ -632,6 +670,13 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                     sb_append_str(&err, "公钥认证需要选择私钥文件。");
                 else if (!okc || cols < 20 || cols > 1000) sb_append_str(&err, "终端列数必须是 20-1000 之间的数字。");
                 else if (!okr || rows < 5 || rows > 300) sb_append_str(&err, "终端行数必须是 5-300 之间的数字。");
+                else if (np.protocol == PLEX_PROTO_SSH && np.forward_x11) {
+                    X11Display xd;
+                    char xerr[128] = "";
+                    if (!x11_parse_display(np.x11_display, &xd, xerr, sizeof xerr)) {
+                        sb_append_str(&err, xerr[0] ? xerr : "X DISPLAY 格式无效。");
+                    }
+                }
 
                 if (err.len == 0) {
                     xsh_name_is_valid(np.name, &err);

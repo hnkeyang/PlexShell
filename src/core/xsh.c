@@ -1,6 +1,7 @@
 #include "core/xsh.h"
 #include "core/ini.h"
 #include "core/style.h"
+#include "core/x11.h"
 
 #include <bcrypt.h>
 #include <wincrypt.h>
@@ -504,7 +505,7 @@ static const char *XSH_TEMPLATE =
     "TelnetOptNego=0\r\n"
     "[CONNECTION:SSH]\r\n"
     "LaunchAuthAgent=1\r\n"
-    "ForwardToXmanager=1\r\n"
+    "ForwardToXmanager=0\r\n"
     "Compression=0\r\n"
     "KeyExchange=\r\n"
     "KeyExchangeList=ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group-exchange-sha1,diffie-hellman-group14-sha1,diffie-hellman-group1-sha1\r\n"
@@ -894,6 +895,13 @@ int xsh_profile_load(const wchar_t *path, Profile *p, bool *id_added_out) {
     p->log_raw = field_bool(ini_get(doc, "PlexShell", "LogRaw"), false);
     p->log_prompt_path = field_bool(ini_get(doc, "PlexShell", "LogPromptPath"), false);
 
+    p->forward_x11 = field_bool(ini_get(doc, "CONNECTION:SSH", "ForwardX11"), false);
+    p->x11_display[0] = 0;
+    if ((v = ini_get(doc, "CONNECTION:SSH", "Display")) != NULL && v[0]) {
+        str_copy(p->x11_display, sizeof p->x11_display, v);
+    }
+    if (!p->x11_display[0]) str_copy(p->x11_display, sizeof p->x11_display, PLEX_X11_DISPLAY_DEFAULT);
+
     const char *id = ini_get(doc, "PlexShell", "Id");
     if (valid_id(id)) {
         str_copy(p->id, sizeof p->id, id);
@@ -990,6 +998,12 @@ bool xsh_profile_write(const wchar_t *path, const Profile *p, bool prefer_utf8, 
     ini_set(doc, "TERMINAL", "Cols", num);
     snprintf(num, sizeof num, "%d", p->rows > 0 ? p->rows : 32);
     ini_set(doc, "TERMINAL", "Rows", num);
+
+    /* Xshell's X11 forwarding fields (X DISPLAY mode; Xmanager is not used). */
+    ini_set(doc, "CONNECTION:SSH", "ForwardX11", p->forward_x11 ? "1" : "0");
+    ini_set(doc, "CONNECTION:SSH", "ForwardToXmanager", "0");
+    ini_set(doc, "CONNECTION:SSH", "Display",
+            p->x11_display[0] ? p->x11_display : PLEX_X11_DISPLAY_DEFAULT);
 
     ini_set(doc, "TERMINAL:WINDOW", "FontFace", p->font_family[0] ? p->font_family : "Consolas");
     snprintf(num, sizeof num, "%d", p->font_size > 0 ? p->font_size : 9);

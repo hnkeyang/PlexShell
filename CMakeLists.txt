@@ -34,6 +34,7 @@ add_library(plexcore STATIC
     src/core/known_hosts.c
     src/core/logger.c
     src/core/zmodem.c
+    src/core/x11.c
     src/term/term.c
 )
 target_include_directories(plexcore PUBLIC src)
