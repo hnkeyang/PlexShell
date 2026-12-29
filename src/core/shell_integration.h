@@ -24,6 +24,12 @@ typedef struct {
     size_t pos;
     int state; /* 0 idle, 1 matching command text, 2 skipping trailing newline */
     int nl;
+    /* Readline echoes a wrapped line as "<last char>\r<last char>" so the
+       character is repeated after the CR; drop that duplicate too. */
+    int wrap_pending;
+    unsigned char wrap_dup;
+    int hold_pending;
+    unsigned char hold_byte;
     uint64_t deadline_ms;
 } ShellIntroFilter;
 

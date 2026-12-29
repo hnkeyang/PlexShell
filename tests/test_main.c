@@ -580,6 +580,22 @@ static void test_shell_integration(void) {
     CHECK(!shell_intro_filter_active(&f));
     CHECK(out.len == 2 && memcmp(out.data, "$ ", 2) == 0);
 
+    /* Readline wraps long echoes as "<last char>\r<last char>" (real bash 5.3);
+       the repeated character after CR must not break the match. */
+    sb_clear(&out);
+    shell_intro_filter_begin(&f, cmd, 4000, 5000);
+    shell_intro_filter_feed(&f, "$ ", 2, &out);
+    for (size_t i = 0; i < strlen(cmd); i++) {
+        shell_intro_filter_feed(&f, cmd + i, 1, &out);
+        if (i == 69 || i == 151 || i == 233 || i == 315 || i == 397) {
+            char wrap[2] = { '\r', cmd[i] };
+            shell_intro_filter_feed(&f, wrap, 2, &out);
+        }
+    }
+    shell_intro_filter_feed(&f, "\r\n", 2, &out);
+    CHECK(!shell_intro_filter_active(&f));
+    CHECK(out.len == 2 && memcmp(out.data, "$ ", 2) == 0);
+
     /* Mismatch flushes the held prefix and resumes passthrough. */
     sb_clear(&out);
     shell_intro_filter_begin(&f, cmd, 3000, 5000);
