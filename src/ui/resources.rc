@@ -329,6 +329,19 @@ BEGIN
     PUSHBUTTON      "重置(T)", IDC_OPT_DELIM_RESET, 206, 145, 44, 14
 END
 
+IDD_PAGE_OPT_NOTIFY DIALOGEX 0, 0, 278, 232
+STYLE WS_CHILD | WS_CLIPSIBLINGS | DS_CONTROL
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    GROUPBOX        "命令执行完成提醒", -1, 4, 4, 270, 104
+    CONTROL         "通知窗口自动关闭(A)", IDC_OPT_NOTIFY_AUTO, "Button", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 12, 20, 130, 10
+    CONTROL         "通知窗口手动关闭（保持显示，直到点击关闭按钮）(M)", IDC_OPT_NOTIFY_MANUAL, "Button", BS_AUTORADIOBUTTON | WS_TABSTOP, 12, 34, 250, 10
+    LTEXT           "自动关闭时间(S):", -1, 12, 55, 68, 9
+    EDITTEXT        IDC_OPT_NOTIFY_SECONDS, 84, 51, 36, 13, ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "秒（1-300，默认 8 秒）", -1, 126, 55, 130, 9
+    LTEXT           "鼠标悬停在通知窗口上时暂停自动关闭计时；手动关闭时通知会一直显示，直到点击弹窗切换终端或点击右上角 × 关闭。", -1, 12, 72, 254, 26
+END
+
 IDD_KEYMAP DIALOGEX 0, 0, 452, 252
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPSIBLINGS
 CAPTION "自定义按键对应"

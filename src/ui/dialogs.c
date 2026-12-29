@@ -1924,7 +1924,8 @@ static bool show_keymap_dialog(HWND parent, KeyBinding *list, int *count);
 
 #define OPT_PAGE_GEN 0
 #define OPT_PAGE_KEYS 1
-#define OPT_PAGE_COUNT 2
+#define OPT_PAGE_NOTIFY 2
+#define OPT_PAGE_COUNT 3
 
 typedef struct {
     HWND pages[OPT_PAGE_COUNT];
@@ -1946,6 +1947,13 @@ static HWND opt_ctl(OptionsDlg *d, HWND dlg, int id) {
         }
     }
     return NULL;
+}
+
+static void opt_update_notify_controls(OptionsDlg *d, HWND dlg) {
+    HWND auto_btn = opt_ctl(d, dlg, IDC_OPT_NOTIFY_AUTO);
+    HWND sec = opt_ctl(d, dlg, IDC_OPT_NOTIFY_SECONDS);
+    bool auto_close = auto_btn && SendMessageW(auto_btn, BM_GETCHECK, 0, 0) == BST_CHECKED;
+    if (sec) EnableWindow(sec, auto_close);
 }
 
 static void opt_show_page(HWND dlg, int page) {
@@ -1997,7 +2005,7 @@ static INT_PTR CALLBACK options_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             center_dialog(dlg);
             RECT pr = {12, 24, 12 + 278, 24 + 232};
             MapDialogRect(dlg, &pr);
-            static const int page_res[OPT_PAGE_COUNT] = {IDD_PAGE_OPT_GEN, IDD_PAGE_OPT_KEYS};
+            static const int page_res[OPT_PAGE_COUNT] = {IDD_PAGE_OPT_GEN, IDD_PAGE_OPT_KEYS, IDD_PAGE_OPT_NOTIFY};
             for (int i = 0; i < OPT_PAGE_COUNT; i++) {
                 d->pages[i] = CreateDialogParamW(g_app.inst, MAKEINTRESOURCEW(page_res[i]), dlg, opt_page_proc, 0);
                 if (d->pages[i]) {
@@ -2014,6 +2022,8 @@ static INT_PTR CALLBACK options_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(tab, TCM_INSERTITEMW, 0, (LPARAM)&ti);
             ti.pszText = (LPWSTR)L"键盘和鼠标";
             SendMessageW(tab, TCM_INSERTITEMW, 1, (LPARAM)&ti);
+            ti.pszText = (LPWSTR)L"通知";
+            SendMessageW(tab, TCM_INSERTITEMW, 2, (LPARAM)&ti);
             SendMessageW(tab, TCM_SETCURSEL, 0, 0);
             opt_show_page(dlg, OPT_PAGE_GEN);
 
@@ -2030,6 +2040,22 @@ static INT_PTR CALLBACK options_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 bool ze = !g_app.cfg || g_app.cfg->zmodem_enabled;
                 SendMessageW(zchk, BM_SETCHECK, ze ? BST_CHECKED : BST_UNCHECKED, 0);
             }
+
+            bool notify_auto = !g_app.cfg || g_app.cfg->notify_auto_close;
+            int notify_sec = g_app.cfg ? g_app.cfg->notify_timeout_sec : 8;
+            if (notify_sec < 1 || notify_sec > 300) notify_sec = 8;
+            HWND nauto = opt_ctl(d, dlg, IDC_OPT_NOTIFY_AUTO);
+            HWND nman = opt_ctl(d, dlg, IDC_OPT_NOTIFY_MANUAL);
+            if (nauto) SendMessageW(nauto, BM_SETCHECK, notify_auto ? BST_CHECKED : BST_UNCHECKED, 0);
+            if (nman) SendMessageW(nman, BM_SETCHECK, notify_auto ? BST_UNCHECKED : BST_CHECKED, 0);
+            HWND nsec = opt_ctl(d, dlg, IDC_OPT_NOTIFY_SECONDS);
+            if (nsec) {
+                wchar_t sbuf[16];
+                _snwprintf(sbuf, 16, L"%d", notify_sec);
+                sbuf[15] = 0;
+                SetWindowTextW(nsec, sbuf);
+            }
+            opt_update_notify_controls(d, dlg);
 
             HWND mid = opt_ctl(d, dlg, IDC_OPT_MOUSE_MID);
             HWND right = opt_ctl(d, dlg, IDC_OPT_MOUSE_RIGHT);
@@ -2131,6 +2157,10 @@ static INT_PTR CALLBACK options_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 hwnd_set_utf8(opt_ctl(d, dlg, IDC_OPT_WORD_DELIM), PLEX_WORD_DELIM_DEFAULT);
                 return TRUE;
             }
+            if (id == IDC_OPT_NOTIFY_AUTO || id == IDC_OPT_NOTIFY_MANUAL) {
+                opt_update_notify_controls(d, dlg);
+                return TRUE;
+            }
             if (id == IDOK) {
                 Config *cfg = g_app.cfg;
                 if (!cfg) {
@@ -2188,6 +2218,17 @@ static INT_PTR CALLBACK options_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 config_default_zmodem_dir(zdef, sizeof zdef);
                 if (ztyped[0] && !str_ieq(ztyped, zdef)) str_copy(cfg->zmodem_dir, sizeof cfg->zmodem_dir, ztyped);
                 else cfg->zmodem_dir[0] = 0;
+
+                HWND nauto2 = opt_ctl(d, dlg, IDC_OPT_NOTIFY_AUTO);
+                cfg->notify_auto_close = nauto2 && SendMessageW(nauto2, BM_GETCHECK, 0, 0) == BST_CHECKED;
+                wchar_t nsecbuf[32] = L"";
+                HWND nsec2 = opt_ctl(d, dlg, IDC_OPT_NOTIFY_SECONDS);
+                if (nsec2) GetWindowTextW(nsec2, nsecbuf, 32);
+                wchar_t *nend = NULL;
+                long nval = wcstol(nsecbuf, &nend, 10);
+                if (nend == nsecbuf || nval < 1) nval = 8;
+                if (nval > 300) nval = 300;
+                cfg->notify_timeout_sec = (int)nval;
 
                 cfg->startup_count = 0;
                 for (int i = 0; i < d->startup_count && i < PLEX_MAX_STARTUP_SESSIONS; i++) {

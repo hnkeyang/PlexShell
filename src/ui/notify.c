@@ -10,7 +10,15 @@
 
 #define PLEX_TOAST_CLASS L"PlexToast"
 #define PLEX_TOAST_MAX 8
-#define PLEX_TOAST_TIMEOUT_MS 8000
+#define PLEX_TOAST_DEFAULT_SEC 8
+
+static int toast_auto_close_ms(void) {
+    if (!g_app.cfg || !g_app.cfg->notify_auto_close) return 0;
+    int sec = g_app.cfg->notify_timeout_sec;
+    if (sec < 1) sec = PLEX_TOAST_DEFAULT_SEC;
+    if (sec > 300) sec = 300;
+    return sec * 1000;
+}
 
 typedef struct Toast Toast;
 struct Toast {
@@ -215,8 +223,7 @@ static LRESULT CALLBACK toast_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 t->tracking = true;
                 t->hovered = true;
                 KillTimer(hwnd, 1);
-                InvalidateRect(hwnd, NULL, FALSE);
-            }
+                InvalidateRect(hwnd, NULL, FALSE);            }
             POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
             RECT crc;
             GetClientRect(hwnd, &crc);
@@ -233,7 +240,9 @@ static LRESULT CALLBACK toast_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 t->tracking = false;
                 t->hovered = false;
                 t->close_hovered = false;
-                SetTimer(hwnd, 1, PLEX_TOAST_TIMEOUT_MS, NULL);
+                int auto_ms = toast_auto_close_ms();
+                if (auto_ms > 0) SetTimer(hwnd, 1, (UINT)auto_ms, NULL);
+                else KillTimer(hwnd, 1);
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
@@ -315,7 +324,8 @@ void notify_command_done(Pane *pane, const wchar_t *title, int exit_code, uint64
         toast_destroy(t);
         return;
     }
-    SetTimer(t->hwnd, 1, PLEX_TOAST_TIMEOUT_MS, NULL);
+    int auto_ms = toast_auto_close_ms();
+    if (auto_ms > 0) SetTimer(t->hwnd, 1, (UINT)auto_ms, NULL);
     toast_reflow();
 }
 

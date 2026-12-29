@@ -154,6 +154,8 @@ typedef struct {
     bool zmodem_close_on_done; /* Auto-close the ZMODEM progress window on completion. */
     char zmodem_dir[512];        /* Empty means Documents\PlexShell\Downloads. */
     char zmodem_upload_dir[512]; /* Last used upload folder; empty means system default. */
+    bool notify_auto_close;      /* Command-completion toast auto-closes. */
+    int notify_timeout_sec;      /* Auto-close delay in seconds (1-300). */
     char last_profile[PLEX_PROFILE_ID_LEN];
     bool show_statusbar;
     bool show_quick_cmd;

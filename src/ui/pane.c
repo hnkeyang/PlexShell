@@ -2069,6 +2069,10 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
                         utf8_to_wide_buf(p->profile.host, title, 256);
                     }
                     notify_command_done(p, title, ev->state, ev->cmd_ms);
+                    if (p == App_ActivePane()) {
+                        App_UpdateMenuChecks();
+                        App_ToolbarRefresh();
+                    }
                 }
             }
             if (p == App_ActivePane()) App_StatusRefresh();

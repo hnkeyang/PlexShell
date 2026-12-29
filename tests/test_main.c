@@ -722,6 +722,8 @@ static void test_config_options(void) {
     CHECK(strchr(def->word_delimiters, '_') == NULL);
     CHECK(def->startup_count == 0);
     CHECK(def->session_dir[0] == 0);
+    CHECK(def->notify_auto_close);
+    CHECK(def->notify_timeout_sec == 8);
     free(def);
 
     wchar_t alt[MAX_PATH];
@@ -2235,6 +2237,8 @@ static void test_settings_and_migration(void) {
     cfg->mouse_right = 0;
     cfg->copy_on_select = true;
     cfg->zmodem_close_on_done = true;
+    cfg->notify_auto_close = false;
+    cfg->notify_timeout_sec = 15;
     cfg->zmodem_upload_dir[0] = 0;
     str_copy(cfg->zmodem_upload_dir, sizeof cfg->zmodem_upload_dir, "D:\\up");
     str_copy(cfg->word_delimiters, sizeof cfg->word_delimiters, ":");
@@ -2284,6 +2288,9 @@ static void test_settings_and_migration(void) {
         CHECK(strstr(ini, "[Zmodem]") != NULL);
         CHECK(strstr(ini, "CloseOnDone=1") != NULL);
         CHECK(strstr(ini, "UploadDir=D:\\\\up") != NULL);
+        CHECK(strstr(ini, "[Notify]") != NULL);
+        CHECK(strstr(ini, "AutoClose=0") != NULL);
+        CHECK(strstr(ini, "TimeoutSec=15") != NULL);
         CHECK(strstr(ini, "[KeyBinding.0]") != NULL);
         CHECK(strstr(ini, "Combo=Ctrl+Shift+K") != NULL);
         CHECK(strstr(ini, "Param=echo hi\\n") != NULL);
@@ -2303,6 +2310,7 @@ static void test_settings_and_migration(void) {
     CHECK_STR_EQ(back->session_dir, sdiru);
     CHECK(back->mouse_middle == 2 && back->mouse_right == 0);
     CHECK(back->copy_on_select && back->zmodem_close_on_done);
+    CHECK(!back->notify_auto_close && back->notify_timeout_sec == 15);
     CHECK_STR_EQ(back->zmodem_upload_dir, "D:\\up");
     CHECK_STR_EQ(back->word_delimiters, ":");
     CHECK(back->scrollback_lines == 5000);

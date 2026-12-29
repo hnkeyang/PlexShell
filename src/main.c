@@ -799,6 +799,7 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (p && p->session && session_connected(p->session)) {
                         p->cmd_notify_armed = !p->cmd_notify_armed;
                         App_UpdateMenuChecks();
+                        App_ToolbarRefresh();
                         App_StatusRefresh();
                     } else {
                         MessageBeep(MB_ICONWARNING);

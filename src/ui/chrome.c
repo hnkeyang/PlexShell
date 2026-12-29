@@ -136,6 +136,7 @@ static const ToolbarItem g_tb_items[] = {
     {IDM_EDIT_PASTE, L"粘贴", L"粘贴 (Shift+Insert / Ctrl+V)", false},
     {IDM_EDIT_FIND, L"查找", L"查找 (Ctrl+F)", false},
     {IDM_TOOLS_LOG, L"日志", L"日志记录 (Alt+L)", true},
+    {IDM_TOOLS_NOTIFY_DONE, L"提醒", L"命令执行完成后提醒", false},
     {IDM_TOOLS_DISCONNECT, L"断开", L"断开连接 (Alt+D)", false},
 };
 #define TB_COUNT ((int)(sizeof(g_tb_items) / sizeof(g_tb_items[0])))
@@ -166,6 +167,7 @@ static bool toolbar_enabled(int id) {
         case IDM_EDIT_COPY: return has && p->sel_active;
         case IDM_EDIT_PASTE: return conn;
         case IDM_TOOLS_LOG: return conn;
+        case IDM_TOOLS_NOTIFY_DONE: return conn || (p && p->cmd_notify_armed);
         case IDM_TOOLS_DISCONNECT: return p && p->session && p->state != SS_IDLE && p->state != SS_DISCONNECTED && p->state != SS_FAILED;
         case IDM_VIEW_SPLIT_H:
         case IDM_VIEW_SPLIT_V: return has;
@@ -335,6 +337,20 @@ static void draw_tool_icon16(HDC dc, int id, int x, int y, bool disabled, bool a
             tb_fill(dc, x + 5, y + 10, 6, 1, lc);
             tb_fill(dc, x + 5, y + 13, 4, 1, lc);
             if (active && !disabled) tb_fill(dc, x + 11, y + 1, 3, 3, red);
+            break;
+        }
+        case IDM_TOOLS_NOTIFY_DONE: {
+            COLORREF bell = disabled ? RGB(165, 165, 165) : (active ? RGB(205, 120, 15) : blue);
+            COLORREF bellfill = disabled ? RGB(212, 212, 212) : (active ? RGB(255, 208, 110) : lblue);
+            tb_fill(dc, x + 7, y + 1, 2, 2, bell);
+            tb_fill(dc, x + 6, y + 3, 4, 1, bell);
+            tb_fill(dc, x + 5, y + 4, 6, 1, bell);
+            tb_fill(dc, x + 4, y + 5, 8, 5, bellfill);
+            tb_fill(dc, x + 4, y + 5, 1, 5, bell);
+            tb_fill(dc, x + 11, y + 5, 1, 5, bell);
+            tb_fill(dc, x + 3, y + 10, 10, 2, bell);
+            tb_fill(dc, x + 7, y + 13, 2, 2, bell);
+            if (active && !disabled) tb_fill(dc, x + 1, y + 1, 3, 3, red);
             break;
         }
         case IDM_TOOLS_DISCONNECT:
@@ -614,31 +630,42 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 if (is_panel) checked = g_app.show_panel;
                 Pane *ap = App_ActivePane();
                 bool log_active = g_tb_items[i].id == IDM_TOOLS_LOG && ap && ap->logging && session_log_active(ap->session);
-                if (log_active) checked = true;
+                bool notify_active = g_tb_items[i].id == IDM_TOOLS_NOTIFY_DONE && ap && ap->cmd_notify_armed;
+                if (log_active || notify_active) checked = true;
                 COLORREF icon_bg = CLR_TOOLBAR_BG;
                 bool hover = g_tb_hover == i && en;
                 bool active_hover = is_panel ? (hover || g_tb_arrow_hover) : hover;
                 RECT br = r;
                 if (is_panel && !IsRectEmpty(&g_tb_arrow_rc)) br.right = g_tb_arrow_rc.right;
+                COLORREF active_border = log_active ? RGB(90, 170, 110)
+                                           : notify_active ? RGB(220, 160, 60)
+                                                           : CLR_HOVER_BORDER;
                 if (active_hover) {
                     icon_bg = CLR_HOVER_BG;
                     fill_col(dc, br.left, br.top, br.right - br.left, br.bottom - br.top, icon_bg);
-                    frame_col(dc, br.left, br.top, br.right - br.left, br.bottom - br.top,
-                              log_active ? RGB(90, 170, 110) : CLR_HOVER_BORDER, 1);
+                    frame_col(dc, br.left, br.top, br.right - br.left, br.bottom - br.top, active_border, 1);
                 } else if (checked) {
-                    icon_bg = log_active ? RGB(223, 242, 228) : RGB(226, 236, 248);
+                    icon_bg = log_active ? RGB(223, 242, 228)
+                                        : notify_active ? RGB(255, 244, 214)
+                                                        : RGB(226, 236, 248);
                     fill_col(dc, br.left, br.top, br.right - br.left, br.bottom - br.top, icon_bg);
                     frame_col(dc, br.left, br.top, br.right - br.left, br.bottom - br.top,
-                              log_active ? RGB(110, 185, 130) : RGB(180, 200, 225), 1);
+                              log_active ? RGB(110, 185, 130)
+                                         : notify_active ? RGB(225, 180, 90)
+                                                         : RGB(180, 200, 225),
+                              1);
                 }
                 bool has_label = g_tb_items[i].label && g_tb_items[i].label[0];
                 int ix = has_label ? r.left + 4 : r.left + (r.right - r.left - isz) / 2;
                 draw_tool_icon_scaled(dc, g_tb_items[i].id, ix,
-                                      r.top + (r.bottom - r.top - isz) / 2, isz, !en, log_active, icon_bg);
+                                      r.top + (r.bottom - r.top - isz) / 2, isz, !en,
+                                      log_active || notify_active, icon_bg);
                 if (has_label) {
                     RECT tr = {r.left + 4 + isz + 3, r.top, r.right - 4, r.bottom};
                     draw_text_rect(dc, g_tb_items[i].label, tr,
-                                   !en ? CLR_TEXT_DIS : (log_active ? RGB(25, 110, 55) : CLR_TEXT),
+                                   !en ? CLR_TEXT_DIS
+                                       : (log_active ? RGB(25, 110, 55)
+                                                     : notify_active ? RGB(145, 90, 10) : CLR_TEXT),
                                    DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS, false);
                 }
             }

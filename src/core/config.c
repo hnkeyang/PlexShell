@@ -308,6 +308,8 @@ void config_defaults(Config *cfg) {
     cfg->zmodem_close_on_done = false;
     cfg->zmodem_dir[0] = 0;
     cfg->zmodem_upload_dir[0] = 0;
+    cfg->notify_auto_close = true;
+    cfg->notify_timeout_sec = 8;
     cfg->startup_count = 0;
     cfg->mouse_middle = 0;
     cfg->mouse_right = 1;
@@ -456,6 +458,9 @@ static bool write_settings_ini(const Config *cfg, const wchar_t *path) {
     ini_set(d, "Zmodem", "Dir", cfg->zmodem_dir);
     ini_set(d, "Zmodem", "UploadDir", cfg->zmodem_upload_dir);
 
+    ini_set_bool(d, "Notify", "AutoClose", cfg->notify_auto_close);
+    ini_set_int(d, "Notify", "TimeoutSec", cfg->notify_timeout_sec);
+
     for (int i = 0; i < cfg->keybind_count && i < PLEX_MAX_KEYBINDS; i++) {
         const KeyBinding *kb = &cfg->keybinds[i];
         if (!kb->combo[0]) continue;
@@ -545,6 +550,11 @@ static void load_settings_ini(Config *cfg, const IniDoc *d) {
     cfg->zmodem_close_on_done = ini_bool(d, "Zmodem", "CloseOnDone", cfg->zmodem_close_on_done);
     ini_to_buf(d, "Zmodem", "Dir", cfg->zmodem_dir, sizeof cfg->zmodem_dir, "");
     ini_to_buf(d, "Zmodem", "UploadDir", cfg->zmodem_upload_dir, sizeof cfg->zmodem_upload_dir, "");
+
+    cfg->notify_auto_close = ini_bool(d, "Notify", "AutoClose", cfg->notify_auto_close);
+    cfg->notify_timeout_sec = ini_int(d, "Notify", "TimeoutSec", cfg->notify_timeout_sec);
+    if (cfg->notify_timeout_sec < 1) cfg->notify_timeout_sec = 8;
+    if (cfg->notify_timeout_sec > 300) cfg->notify_timeout_sec = 300;
 
     cfg->keybind_count = 0;
     for (int n = 0; n < PLEX_MAX_KEYBINDS; n++) {

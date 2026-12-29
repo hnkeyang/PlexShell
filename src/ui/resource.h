@@ -68,6 +68,7 @@
 #define IDD_OPTIONS               210
 #define IDD_PAGE_OPT_GEN          211
 #define IDD_PAGE_OPT_KEYS         212
+#define IDD_PAGE_OPT_NOTIFY       223
 #define IDD_KEYMAP                213
 #define IDD_KEYMAP_EDIT           214
 #define IDD_STARTUP_PICK          215
@@ -150,6 +151,9 @@
 #define IDC_OPT_ZMODEM_ENABLE     433
 #define IDC_OPT_ZMODEM_DIR        434
 #define IDC_OPT_ZMODEM_BROWSE     435
+#define IDC_OPT_NOTIFY_AUTO       436
+#define IDC_OPT_NOTIFY_MANUAL     437
+#define IDC_OPT_NOTIFY_SECONDS    438
 
 /* ZMODEM progress window controls */
 #define IDC_ZM_OPEN               470
