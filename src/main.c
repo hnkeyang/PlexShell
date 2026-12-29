@@ -1,4 +1,5 @@
 #include "ui/app.h"
+#include "ui/notify.h"
 #include "core/config.h"
 #include "core/keymap.h"
 #include "core/util.h"
@@ -399,6 +400,7 @@ static HMENU build_menu(void) {
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)view, L"查看(&V)");
 
     AppendMenuW(tools, MF_STRING, IDM_TOOLS_LOG, L"日志记录(&L)\tAlt+L");
+    AppendMenuW(tools, MF_STRING, IDM_TOOLS_NOTIFY_DONE, L"命令执行完成后提醒(&N)");
     AppendMenuW(tools, MF_STRING, IDM_TOOLS_DISCONNECT, L"断开连接(&D)\tAlt+D");
     AppendMenuW(tools, MF_STRING, IDM_TOOLS_RECONNECT, L"重新连接(&R)\tAlt+R");
     AppendMenuW(tools, MF_SEPARATOR, 0, NULL);
@@ -793,6 +795,16 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case IDM_TOOLS_LOG:
                     if (p) App_ToggleLog(p, true);
                     break;
+                case IDM_TOOLS_NOTIFY_DONE:
+                    if (p && p->session && session_connected(p->session)) {
+                        p->cmd_notify_armed = !p->cmd_notify_armed;
+                        App_UpdateMenuChecks();
+                        App_StatusRefresh();
+                    } else {
+                        MessageBeep(MB_ICONWARNING);
+                    }
+                    focus_active_pane();
+                    break;
                 case IDM_TOOLS_DISCONNECT:
                     if (p) App_DisconnectPane(p);
                     focus_active_pane();
@@ -902,6 +914,7 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_DESTROY:
             g_app.closing = true;
+            notify_shutdown();
             dialogs_find_close();
             if (g_app.cfg) {
                 g_app.cfg->restore_count = 0;

@@ -58,6 +58,16 @@ void term_encode_unichar(Term *t, uint32_t cp, int mods, StrBuf *out);
 bool term_take_title(Term *t, char *out, size_t cap);
 bool term_take_bell(Term *t);
 
+/* Passive shell integration (OSC 133) command events. */
+#define TERM_CMD_EVENT_START 1
+#define TERM_CMD_EVENT_DONE 2
+typedef struct {
+    int kind;          /* TERM_CMD_EVENT_START / TERM_CMD_EVENT_DONE */
+    int exit_code;     /* command exit status for DONE, -1 when unknown */
+    uint64_t duration_ms;
+} TermCmdEvent;
+bool term_take_cmd_event(Term *t, TermCmdEvent *out);
+
 /* Copy a range in unified absolute coordinates. Returns UTF-8 with CRLF between lines. */
 void term_copy_range(Term *t, int abs_start, int start_col, int abs_end, int end_col, StrBuf *out);
 /* Inclusive physical-line range of the logical line containing abs_line (follows soft wraps). */

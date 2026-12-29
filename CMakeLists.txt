@@ -36,6 +36,7 @@ add_library(plexcore STATIC
     src/core/zmodem.c
     src/core/x11.c
     src/core/login_script.c
+    src/core/shell_integration.c
     src/term/term.c
 )
 target_include_directories(plexcore PUBLIC src)
@@ -54,6 +55,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/main.c")
         src/ui/chrome.c
         src/ui/render.c
         src/ui/dialogs.c
+        src/ui/notify.c
         src/ui/resources.rc
     )
     target_include_directories(PlexShell PRIVATE src src/ui)

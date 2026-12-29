@@ -66,6 +66,9 @@ struct Pane {
     wchar_t remote_title[256];
     bool zmodem_active;
     wchar_t zmodem_status[160];
+    /* One-shot command-completion reminder (OSC 133 passive). */
+    bool cmd_notify_armed;
+    bool cmd_running;
     HWND zmodem_dlg;
     bool zmodem_dlg_receiving;
     bool zmodem_dlg_finished;
@@ -250,6 +253,7 @@ void App_RefreshChrome(void);
 void App_OnPaneFocused(Pane *p);
 void App_SetActiveTab(int index);
 void App_SetActiveTabInGroup(Group *g, int index);
+void App_ActivatePane(Pane *p);
 Tab *App_NewEmptyTab(void);
 Tab *App_NewEmptyTabInGroup(Group *g);
 Tab *App_NewTabWithProfile(const Profile *profile, bool connect);

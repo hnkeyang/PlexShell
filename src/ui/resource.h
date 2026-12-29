@@ -30,6 +30,7 @@
 #define IDM_TOOLS_DISCONNECT      1031
 #define IDM_TOOLS_RECONNECT       1032
 #define IDM_TOOLS_OPTIONS         1033
+#define IDM_TOOLS_NOTIFY_DONE     1034
 
 #define IDM_TAB_NEW               1040
 #define IDM_TAB_CLOSE             1041

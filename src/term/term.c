@@ -37,6 +37,16 @@ struct Term {
     bool title_dirty;
     StrBuf outbuf;
     bool bell;
+
+    /* OSC 133 shell integration: scanner state and pending command events. */
+    int osc_state;
+    char osc_buf[96];
+    size_t osc_len;
+    TermCmdEvent cmd_events[16];
+    int cmd_event_head;
+    int cmd_event_count;
+    bool cmd_running;
+    uint64_t cmd_start_ms;
 };
 
 static uint32_t vcol_to_rgb(Term *t, const VTermColor *c, bool is_fg) {
@@ -275,9 +285,114 @@ void term_destroy(Term *t) {
     free(t);
 }
 
+static void term_osc_finish(Term *t);
+
+static void term_scan_osc(Term *t, const unsigned char *data, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        unsigned char b = data[i];
+        switch (t->osc_state) {
+            case 0:
+                if (b == 0x1b) t->osc_state = 1;
+                else if (b == 0x9d) {
+                    t->osc_state = 2;
+                    t->osc_len = 0;
+                }
+                break;
+            case 1:
+                if (b == ']') {
+                    t->osc_state = 2;
+                    t->osc_len = 0;
+                } else if (b != 0x1b) {
+                    t->osc_state = 0;
+                }
+                break;
+            case 2:
+                if (b == 0x07 || b == 0x9c) {
+                    term_osc_finish(t);
+                    t->osc_state = 0;
+                } else if (b == 0x1b) {
+                    t->osc_state = 3;
+                } else if (b == 0x18 || b == 0x1a) {
+                    t->osc_state = 0;
+                    t->osc_len = 0;
+                } else if (t->osc_len + 1 < sizeof t->osc_buf) {
+                    t->osc_buf[t->osc_len++] = (char)b;
+                }
+                break;
+            case 3:
+                if (b == '\\') {
+                    term_osc_finish(t);
+                    t->osc_state = 0;
+                } else if (b == 0x1b) {
+                    t->osc_state = 1;
+                    t->osc_len = 0;
+                } else {
+                    t->osc_state = 0;
+                    t->osc_len = 0;
+                }
+                break;
+            default:
+                t->osc_state = 0;
+                break;
+        }
+    }
+}
+
+static void term_push_cmd_event(Term *t, int kind, int exit_code, uint64_t duration_ms) {
+    if (t->cmd_event_count >= (int)(sizeof t->cmd_events / sizeof t->cmd_events[0])) {
+        t->cmd_event_head = (t->cmd_event_head + 1) % (int)(sizeof t->cmd_events / sizeof t->cmd_events[0]);
+        t->cmd_event_count--;
+    }
+    int idx = (t->cmd_event_head + t->cmd_event_count) % (int)(sizeof t->cmd_events / sizeof t->cmd_events[0]);
+    t->cmd_events[idx].kind = kind;
+    t->cmd_events[idx].exit_code = exit_code;
+    t->cmd_events[idx].duration_ms = duration_ms;
+    t->cmd_event_count++;
+}
+
+static void term_osc_finish(Term *t) {
+    t->osc_buf[t->osc_len] = 0;
+    if (t->osc_len >= 5 && memcmp(t->osc_buf, "133;", 4) == 0) {
+        const char *p = t->osc_buf + 4;
+        if (p[0] == 'C' && (p[1] == 0 || p[1] == ';')) {
+            if (!t->cmd_running) {
+                t->cmd_running = true;
+                t->cmd_start_ms = now_ms();
+                term_push_cmd_event(t, TERM_CMD_EVENT_START, 0, 0);
+            }
+        } else if (p[0] == 'D' && (p[1] == 0 || p[1] == ';')) {
+            if (t->cmd_running) {
+                int code = -1;
+                if (p[1] == ';') {
+                    const char *q = p + 2;
+                    bool neg = false;
+                    if (*q == '-') {
+                        neg = true;
+                        q++;
+                    }
+                    if (*q >= '0' && *q <= '9') {
+                        long v = 0;
+                        while (*q >= '0' && *q <= '9') {
+                            if (v < 100000000L) v = v * 10 + (*q - '0');
+                            q++;
+                        }
+                        code = (int)(neg ? -v : v);
+                    }
+                }
+                uint64_t now = now_ms();
+                uint64_t dur = now >= t->cmd_start_ms ? now - t->cmd_start_ms : 0;
+                t->cmd_running = false;
+                term_push_cmd_event(t, TERM_CMD_EVENT_DONE, code, dur);
+            }
+        }
+    }
+    t->osc_len = 0;
+}
+
 void term_feed(Term *t, const char *data, size_t len) {
     if (!t || !data || !len) return;
     EnterCriticalSection(&t->cs);
+    term_scan_osc(t, (const unsigned char *)data, len);
     size_t off = 0;
     while (off < len) {
         size_t chunk = len - off;
@@ -526,6 +641,19 @@ bool term_take_bell(Term *t) {
     t->bell = false;
     LeaveCriticalSection(&t->cs);
     return b;
+}
+
+bool term_take_cmd_event(Term *t, TermCmdEvent *out) {
+    if (!t || !out) return false;
+    EnterCriticalSection(&t->cs);
+    bool have = t->cmd_event_count > 0;
+    if (have) {
+        *out = t->cmd_events[t->cmd_event_head];
+        t->cmd_event_head = (t->cmd_event_head + 1) % (int)(sizeof t->cmd_events / sizeof t->cmd_events[0]);
+        t->cmd_event_count--;
+    }
+    LeaveCriticalSection(&t->cs);
+    return have;
 }
 
 int term_mouse_mode(Term *t) {

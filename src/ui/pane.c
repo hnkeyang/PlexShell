@@ -1,4 +1,5 @@
 #include "ui/app.h"
+#include "ui/notify.h"
 #include "core/keymap.h"
 #include "core/style.h"
 #include "core/util.h"
@@ -1796,6 +1797,8 @@ void pane_open_context_menu(Pane *p, int screen_x, int screen_y, HWND from_hwnd)
     AppendMenuW(m, MF_STRING, IDM_VIEW_CLOSE_PANE, L"关闭窗格(&W)");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING | (conn ? 0 : MF_GRAYED), IDM_TOOLS_LOG, p->logging ? L"停止日志记录(&L)" : L"开始日志记录(&L)");
+    AppendMenuW(m, MF_STRING | ((conn || p->cmd_notify_armed) ? 0 : MF_GRAYED) | (p->cmd_notify_armed ? MF_CHECKED : 0),
+                IDM_TOOLS_NOTIFY_DONE, L"命令执行完成后提醒(&N)");
     AppendMenuW(m, MF_STRING | (busy ? 0 : MF_GRAYED), IDM_TOOLS_DISCONNECT, L"断开连接(&D)");
     AppendMenuW(m, MF_STRING | (p->has_profile ? 0 : MF_GRAYED), IDM_TOOLS_RECONNECT, L"重新连接(&R)");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
@@ -1875,6 +1878,8 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
             if (ev->state == SS_CONNECTED && prev != SS_CONNECTED) {
                 p->zmodem_active = false;
                 p->zmodem_status[0] = 0;
+                p->cmd_notify_armed = false;
+                p->cmd_running = false;
                 p->scroll_offset = 0;
                 p->sb_base = 0;
                 p->sel_active = false;
@@ -1890,6 +1895,8 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
             if (ev->state == SS_DISCONNECTED || ev->state == SS_FAILED) {
                 p->zmodem_active = false;
                 p->zmodem_status[0] = 0;
+                p->cmd_notify_armed = false;
+                p->cmd_running = false;
                 p->logging = p->session && session_log_active(p->session);
                 if (!p->logging) p->log_path[0] = 0;
                 p->mouse_report_down = false;
@@ -2044,6 +2051,27 @@ static void pane_handle_event(Pane *p, SessionEvent *ev) {
             break;
         case SEV_BELL:
             MessageBeep(MB_OK);
+            break;
+        case SEV_CMD:
+            if (ev->code == PLEX_CMD_EV_START) {
+                p->cmd_running = true;
+            } else if (ev->code == PLEX_CMD_EV_DONE) {
+                p->cmd_running = false;
+                if (p->cmd_notify_armed) {
+                    p->cmd_notify_armed = false;
+                    wchar_t title[256] = L"";
+                    if (p->tab && p->tab->title[0]) {
+                        wcsncpy(title, p->tab->title, 255);
+                        title[255] = 0;
+                    } else if (p->profile.name[0]) {
+                        utf8_to_wide_buf(p->profile.name, title, 256);
+                    } else if (p->profile.host[0]) {
+                        utf8_to_wide_buf(p->profile.host, title, 256);
+                    }
+                    notify_command_done(p, title, ev->state, ev->cmd_ms);
+                }
+            }
+            if (p == App_ActivePane()) App_StatusRefresh();
             break;
         case SEV_LOG:
             App_OnSessionLog(p, ev->state != 0, ev->state != 0 ? ev->text : NULL, ev->state != 0 ? NULL : ev->text);
@@ -2725,6 +2753,7 @@ Pane *pane_create(Tab *tab, HWND parent, int pane_id) {
 
 void pane_destroy(Pane *p) {
     if (!p) return;
+    notify_pane_destroyed(p);
     dialogs_find_close_for_pane(p);
     dialogs_zmodem_close(p);
     if (p->session) {

@@ -13,6 +13,7 @@
 #include "core/x11.h"
 #include "core/zmodem.h"
 #include "core/login_script.h"
+#include "core/shell_integration.h"
 #include "term/term.h"
 #include <vterm_keycodes.h>
 
@@ -486,6 +487,130 @@ static void test_term_search(void) {
     CHECK(l0 == fs.total_lines - 2 && c0 == 0 && c1 == 1);
     term_frame_free(&fs);
     term_destroy(ts);
+}
+
+static void test_term_osc133(void) {
+    Term *t = term_create(6, 40, 100);
+    TermCmdEvent ev;
+    FEED(t, "\x1b]133;A\x07$ \x1b]133;B\x07");
+    CHECK(!term_take_cmd_event(t, &ev));
+    FEED(t, "echo hi\r\n\x1b]133;C\x07");
+    CHECK(term_take_cmd_event(t, &ev));
+    CHECK(ev.kind == TERM_CMD_EVENT_START);
+    FEED(t, "hi\r\n");
+    FEED(t, "\x1b]133;D;0\x07");
+    CHECK(term_take_cmd_event(t, &ev));
+    CHECK(ev.kind == TERM_CMD_EVENT_DONE && ev.exit_code == 0);
+    CHECK(!term_take_cmd_event(t, &ev));
+
+    /* Split ST terminator and non-zero exit code. */
+    FEED(t, "\x1b]133;A\x1b");
+    FEED(t, "\\\x1b]133;B\x07\x1b]133;C\x1b");
+    FEED(t, "\\");
+    CHECK(term_take_cmd_event(t, &ev));
+    CHECK(ev.kind == TERM_CMD_EVENT_START);
+    FEED(t, "\x1b]133;D;130\x1b\\");
+    CHECK(term_take_cmd_event(t, &ev));
+    CHECK(ev.kind == TERM_CMD_EVENT_DONE && ev.exit_code == 130);
+    CHECK(ev.duration_ms <= 10000);
+    CHECK(!term_take_cmd_event(t, &ev));
+
+    /* D without a preceding C is ignored; other OSC sequences do not emit events. */
+    FEED(t, "\x1b]133;D;1\x07\x1b]0;window title\x07");
+    CHECK(!term_take_cmd_event(t, &ev));
+
+    /* Duplicate C while running does not enqueue another START. */
+    FEED(t, "\x1b]133;C\x07\x1b]133;C\x07");
+    CHECK(term_take_cmd_event(t, &ev));
+    CHECK(ev.kind == TERM_CMD_EVENT_START);
+    CHECK(!term_take_cmd_event(t, &ev));
+    FEED(t, "\x1b]133;D\x07");
+    CHECK(term_take_cmd_event(t, &ev));
+    CHECK(ev.kind == TERM_CMD_EVENT_DONE && ev.exit_code < 0);
+    term_destroy(t);
+}
+
+static void test_shell_integration(void) {
+    CHECK(strlen(PLEX_SHELL_INTEGRATION_CMD) < 768);
+    CHECK(strstr(PLEX_SHELL_INTEGRATION_CMD, "PROMPT_COMMAND=") != NULL);
+    CHECK(strstr(PLEX_SHELL_INTEGRATION_CMD, "PS0=") != NULL);
+    CHECK(strstr(PLEX_SHELL_INTEGRATION_CMD, "precmd_functions+=") != NULL);
+    CHECK(strstr(PLEX_SHELL_INTEGRATION_CMD, "preexec_functions+=") != NULL);
+    CHECK(strstr(PLEX_SHELL_INTEGRATION_CMD, "133;D;%d") != NULL);
+    CHECK(strstr(PLEX_SHELL_INTEGRATION_CMD, "133;C") != NULL);
+    CHECK(strstr(PLEX_SHELL_INTEGRATION_CMD, "printf '\\r\\033[K'") != NULL);
+
+    const char *cmd = PLEX_SHELL_INTEGRATION_CMD;
+    ShellIntroFilter f;
+    StrBuf out;
+    sb_init(&out);
+
+    /* Echoed bootstrap split across chunks (prompt, leading space, CRLF) is hidden. */
+    shell_intro_filter_reset(&f);
+    shell_intro_filter_begin(&f, cmd, 1000, 5000);
+    CHECK(shell_intro_filter_active(&f));
+    shell_intro_filter_feed(&f, "$  ", 3, &out);
+    size_t half = strlen(cmd) / 2;
+    shell_intro_filter_feed(&f, cmd, half, &out);
+    shell_intro_filter_feed(&f, cmd + half, strlen(cmd) - half, &out);
+    CHECK(shell_intro_filter_active(&f));
+    shell_intro_filter_feed(&f, "\r\n", 2, &out);
+    CHECK(!shell_intro_filter_active(&f));
+    CHECK(out.len == 3 && memcmp(out.data, "$  ", 3) == 0);
+
+    /* Byte-at-a-time echo is still fully suppressed. */
+    sb_clear(&out);
+    shell_intro_filter_begin(&f, cmd, 2000, 5000);
+    shell_intro_filter_feed(&f, "$ ", 2, &out);
+    for (size_t i = 0; i < strlen(cmd); i++) shell_intro_filter_feed(&f, cmd + i, 1, &out);
+    shell_intro_filter_feed(&f, "\r", 1, &out);
+    shell_intro_filter_feed(&f, "\n", 1, &out);
+    CHECK(!shell_intro_filter_active(&f));
+    CHECK(out.len == 2 && memcmp(out.data, "$ ", 2) == 0);
+
+    /* Line-editor wrap CR/LF inside the echoed command is still suppressed. */
+    sb_clear(&out);
+    shell_intro_filter_begin(&f, cmd, 4000, 5000);
+    shell_intro_filter_feed(&f, "$ ", 2, &out);
+    for (size_t i = 0; i < strlen(cmd); i++) {
+        shell_intro_filter_feed(&f, cmd + i, 1, &out);
+        if (i == 40 || i == 120) shell_intro_filter_feed(&f, "\r\n", 2, &out);
+    }
+    shell_intro_filter_feed(&f, "\r\n", 2, &out);
+    CHECK(!shell_intro_filter_active(&f));
+    CHECK(out.len == 2 && memcmp(out.data, "$ ", 2) == 0);
+
+    /* Mismatch flushes the held prefix and resumes passthrough. */
+    sb_clear(&out);
+    shell_intro_filter_begin(&f, cmd, 3000, 5000);
+    shell_intro_filter_feed(&f, "i", 1, &out);
+    CHECK(shell_intro_filter_partial(&f));
+    CHECK(out.len == 0);
+    shell_intro_filter_feed(&f, "x", 1, &out);
+    CHECK(!shell_intro_filter_partial(&f));
+    CHECK(out.len == 2 && memcmp(out.data, "ix", 2) == 0);
+    shell_intro_filter_feed(&f, "123\r\n", 5, &out);
+    CHECK(out.len == 7 && memcmp(out.data, "ix123\r\n", 7) == 0);
+
+    /* Timeout expiration and manual flush release withheld bytes. */
+    CHECK(!shell_intro_filter_expired(&f, 7999));
+    CHECK(shell_intro_filter_expired(&f, 8000));
+    sb_clear(&out);
+    shell_intro_filter_begin(&f, cmd, 9000, 5000);
+    shell_intro_filter_feed(&f, cmd, 3, &out);
+    CHECK(shell_intro_filter_partial(&f) && out.len == 0);
+    shell_intro_filter_flush(&f, &out);
+    CHECK(!shell_intro_filter_active(&f));
+    CHECK(out.len == 3 && memcmp(out.data, cmd, 3) == 0);
+
+    /* A non-newline byte after a complete match ends filtering without being eaten. */
+    sb_clear(&out);
+    shell_intro_filter_begin(&f, cmd, 10000, 5000);
+    shell_intro_filter_feed(&f, cmd, strlen(cmd), &out);
+    shell_intro_filter_feed(&f, "Z", 1, &out);
+    CHECK(!shell_intro_filter_active(&f));
+    CHECK(out.len == 1 && out.data[0] == 'Z');
+    sb_free(&out);
 }
 
 static void test_keymap(void) {
@@ -2276,6 +2401,8 @@ int main(void) {
     test_known_hosts();
     test_logger();
     test_term();
+    test_term_osc133();
+    test_shell_integration();
     test_term_search();
     test_keymap();
     test_config_options();

@@ -806,6 +806,21 @@ void App_SetActiveTab(int index) {
     App_SetActiveTabInGroup(App_ActiveGroup(), index);
 }
 
+void App_ActivatePane(Pane *p) {
+    if (!p || !p->tab || !p->tab->group) return;
+    Group *g = p->tab->group;
+    int gi = group_index_of(g);
+    int ti = tab_index_in_group(g, p->tab);
+    if (gi < 0 || ti < 0) return;
+    if (g_app.main && IsWindow(g_app.main)) {
+        if (IsIconic(g_app.main)) ShowWindow(g_app.main, SW_RESTORE);
+        else ShowWindow(g_app.main, SW_SHOW);
+        SetForegroundWindow(g_app.main);
+    }
+    p->tab->active = p;
+    App_SetActiveTabInGroup(g, ti);
+}
+
 static Tab *tab_create_in_group_at(Group *g, int insert_index) {
     if (!g || g->tab_count >= PLEX_MAX_TABS) return NULL;
     Tab *tab = xcalloc(1, sizeof *tab);

@@ -206,6 +206,7 @@ const KeymapAction *keymap_actions(int *count) {
         {IDM_TOOLS_DISCONNECT, "工具", "断开连接"},
         {IDM_TOOLS_RECONNECT, "工具", "重新连接"},
         {IDM_TOOLS_OPTIONS, "工具", "选项"},
+        {IDM_TOOLS_NOTIFY_DONE, "工具", "命令执行完成后提醒"},
         {IDM_QUICKCMD_BASE + 0, "快速命令", "触发快速命令 1"},
         {IDM_QUICKCMD_BASE + 1, "快速命令", "触发快速命令 2"},
         {IDM_QUICKCMD_BASE + 2, "快速命令", "触发快速命令 3"},

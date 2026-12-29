@@ -4,6 +4,7 @@
 #include "core/x11.h"
 #include "core/zmodem.h"
 #include "core/login_script.h"
+#include "core/shell_integration.h"
 
 #include <libssh2.h>
 #include <process.h>
@@ -193,6 +194,16 @@ struct Session {
     const char *login_script_pos;
     bool login_script_active;
     uint64_t login_script_next_ms;
+
+    /* One-time OSC 133 shell integration bootstrap for interactive SSH shells
+       (worker thread only, except sii_user_input which UI sets under cs). */
+    bool sii_allowed;
+    bool sii_sent;
+    uint64_t sii_connect_ms;
+    uint64_t sii_last_out_ms;
+    volatile LONG sii_user_input;
+    ShellIntroFilter sii_filter;
+    StrBuf sii_clean;
 };
 
 static INIT_ONCE g_net_once = INIT_ONCE_STATIC_INIT;
@@ -221,6 +232,23 @@ static void post_event(Session *s, int type, int state, int code, const char *te
     if (!PostMessageW(s->notify, PLEX_WM_SESSION_EVENT, 0, (LPARAM)ev)) {
         free(ev);
     }
+}
+
+static void post_cmd_event(Session *s, const TermCmdEvent *ce) {
+    if (!s->notify || !ce) return;
+    SessionEvent *ev = xcalloc(1, sizeof *ev);
+    ev->type = SEV_CMD;
+    ev->code = ce->kind == TERM_CMD_EVENT_DONE ? PLEX_CMD_EV_DONE : PLEX_CMD_EV_START;
+    ev->state = ce->exit_code;
+    ev->cmd_ms = ce->duration_ms;
+    if (!PostMessageW(s->notify, PLEX_WM_SESSION_EVENT, 0, (LPARAM)ev)) {
+        free(ev);
+    }
+}
+
+static void post_term_cmd_events(Session *s) {
+    TermCmdEvent ce;
+    while (term_take_cmd_event(s->term, &ce)) post_cmd_event(s, &ce);
 }
 
 static void post_zmodem_event(Session *s, int code, int state, const char *text, const char *name, uint64_t done,
@@ -434,6 +462,8 @@ static Session *session_alloc(const Profile *profile, const Config *cfg, HWND no
     int rows = profile->rows > 0 ? profile->rows : 24;
     s->term = term_create(rows, cols, sb);
     s->logger = logger_create();
+    shell_intro_filter_reset(&s->sii_filter);
+    sb_init(&s->sii_clean);
     return s;
 }
 
@@ -485,6 +515,12 @@ void session_start(Session *s) {
     ResetEvent(s->wake_event);
     InterlockedExchange(&s->connected, 0);
     InterlockedExchange(&s->update_pending, 0);
+    InterlockedExchange(&s->sii_user_input, 0);
+    s->sii_allowed = false;
+    s->sii_sent = false;
+    s->sii_connect_ms = 0;
+    s->sii_last_out_ms = 0;
+    shell_intro_filter_reset(&s->sii_filter);
     EnterCriticalSection(&s->cs);
     s->input_len = 0;
     s->resize_pending = false;
@@ -528,6 +564,7 @@ void session_destroy(Session *s) {
     term_destroy(s->term);
     logger_destroy(s->logger);
     free(s->input);
+    sb_free(&s->sii_clean);
     if (s->wake_event) CloseHandle(s->wake_event);
     if (s->cancel_event) CloseHandle(s->cancel_event);
     if (s->prompt_event) CloseHandle(s->prompt_event);
@@ -539,6 +576,7 @@ void session_destroy(Session *s) {
 void session_send(Session *s, const char *data, size_t len) {
     if (!s || !data || !len) return;
     if (!InterlockedCompareExchange(&s->connected, 0, 0)) return;
+    InterlockedExchange(&s->sii_user_input, 1);
     EnterCriticalSection(&s->cs);
     if (s->input_len + len > s->input_cap) {
         size_t ncap = s->input_cap ? s->input_cap : 4096;
@@ -2765,6 +2803,7 @@ static void tel_emit(Session *s, const char *data, size_t n, OutBuf *out, StrBuf
     char title[512];
     if (term_take_title(s->term, title, sizeof title)) post_event(s, SEV_TITLE, 0, 0, title);
     if (term_take_bell(s->term)) post_event(s, SEV_BELL, 0, 0, NULL);
+    post_term_cmd_events(s);
     sb_clear(tmp);
     term_drain_output(s->term, tmp);
     if (tmp->len) ob_append(out, tmp->data, tmp->len);
@@ -3548,18 +3587,40 @@ static void zm_check_fin_timeout(Session *s) {
 
 static void ssh_emit_term(Session *s, const char *data, size_t len, StrBuf *tmp, OutBuf *out) {
     if (!len) return;
+    s->sii_last_out_ms = now_ms();
+    if (shell_intro_filter_active(&s->sii_filter)) {
+        sb_clear(&s->sii_clean);
+        shell_intro_filter_feed(&s->sii_filter, data, len, &s->sii_clean);
+        if (s->sii_clean.len == 0) return;
+        data = s->sii_clean.data;
+        len = s->sii_clean.len;
+    }
     login_script_feed(s, data, len, out);
     logger_feed(s->logger, data, len);
     term_feed(s->term, data, len);
     char title[512];
     if (term_take_title(s->term, title, sizeof title)) post_event(s, SEV_TITLE, 0, 0, title);
     if (term_take_bell(s->term)) post_event(s, SEV_BELL, 0, 0, NULL);
+    post_term_cmd_events(s);
     term_drain_output(s->term, tmp);
     if (tmp->len) {
         ob_append(out, tmp->data, tmp->len);
         sb_clear(tmp);
     }
     mark_dirty(s);
+}
+
+/* Release withheld bytes if a partial echo match stalls or the filter times out. */
+static void sii_pump_timeout(Session *s, StrBuf *tmp, OutBuf *out) {
+    if (!shell_intro_filter_active(&s->sii_filter)) return;
+    uint64_t now = now_ms();
+    bool expired = shell_intro_filter_expired(&s->sii_filter, now);
+    bool stale = shell_intro_filter_partial(&s->sii_filter) && s->sii_last_out_ms &&
+                 now - s->sii_last_out_ms >= 80;
+    if (!expired && !stale) return;
+    sb_clear(&s->sii_clean);
+    shell_intro_filter_flush(&s->sii_filter, &s->sii_clean);
+    if (s->sii_clean.len) ssh_emit_term(s, s->sii_clean.data, s->sii_clean.len, tmp, out);
 }
 
 static void zm_send_cancel_now(Session *s, OutBuf *out) {
@@ -4130,6 +4191,11 @@ static unsigned __stdcall worker_main(void *arg) {
     login_script_begin(s);
 
 connected:
+    s->sii_allowed = true;
+    s->sii_sent = false;
+    s->sii_connect_ms = now_ms();
+    s->sii_last_out_ms = 0;
+    shell_intro_filter_reset(&s->sii_filter);
     fwd_apply_profile_rules(s, sh);
     ZmodemIo zio;
     zio.s = s;
@@ -4237,6 +4303,7 @@ connected:
         }
         zm_check_fin_timeout(s);
         zm_flush_stale_scan(s, &tmp, &out);
+        sii_pump_timeout(s, &tmp, &out);
 
         /* 2. Queue resize requests. */
         bool rp = false;
@@ -4286,6 +4353,27 @@ connected:
             zmodem_abort(s->zm, "已取消 ZMODEM 传输");
             zm_settle_finished(s);
             progress = true;
+        }
+
+        /* 2b. One-time OSC 133 shell integration bootstrap for interactive SSH shells. */
+        if (s->sii_allowed && !s->sii_sent && !s->login_script_active && !s->zm) {
+            uint64_t now = now_ms();
+            bool user_typed = InterlockedCompareExchange(&s->sii_user_input, 0, 0) != 0;
+            if (user_typed) {
+                s->sii_sent = true;
+            } else {
+                bool idle = s->sii_last_out_ms ? (now >= s->sii_last_out_ms + 180)
+                                               : (now >= s->sii_connect_ms + 1500);
+                if (idle && now >= s->sii_connect_ms + 180) {
+                    size_t clen = strlen(PLEX_SHELL_INTEGRATION_CMD);
+                    ob_append(&out, " ", 1);
+                    ob_append(&out, PLEX_SHELL_INTEGRATION_CMD, clen);
+                    ob_append(&out, "\r", 1);
+                    shell_intro_filter_begin(&s->sii_filter, PLEX_SHELL_INTEGRATION_CMD, now, 5000);
+                    s->sii_sent = true;
+                    progress = true;
+                }
+            }
         }
         zm_poll_upload_req(s, &out);
         login_script_tick(s, &out);
@@ -4387,6 +4475,7 @@ connected:
         if (s->zm) wait_ms = 50;
         else if (pending_out || truncated || shared_refs > 1 || fwd_active) wait_ms = 5;
         else if (s->zm_scan_state != 0) wait_ms = 10;
+        else if ((s->sii_allowed && !s->sii_sent) || shell_intro_filter_active(&s->sii_filter)) wait_ms = 20;
         else if (s->login_script_active) wait_ms = 20;
         else wait_ms = 200;
         WaitForMultipleObjects(nw, waits, FALSE, wait_ms);

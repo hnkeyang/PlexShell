@@ -26,8 +26,12 @@ typedef enum {
     SEV_TERM,
     SEV_LOG,
     SEV_NOTICE,
-    SEV_ZMODEM
+    SEV_ZMODEM,
+    SEV_CMD
 } SessionEventType;
+
+#define PLEX_CMD_EV_START 0
+#define PLEX_CMD_EV_DONE 1
 
 #define PLEX_ZMODEM_EV_START 0
 #define PLEX_ZMODEM_EV_PROGRESS 1
@@ -54,6 +58,8 @@ typedef struct {
     uint64_t zm_speed;
     char zm_name[512]; /* current file base name (UTF-8) */
     char zm_dir[1024]; /* download destination directory (UTF-8) */
+    /* SEV_CMD: command runtime in milliseconds. */
+    uint64_t cmd_ms;
 } SessionEvent;
 
 typedef struct {

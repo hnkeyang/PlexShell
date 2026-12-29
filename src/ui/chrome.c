@@ -1484,6 +1484,11 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             HMENU m = CreatePopupMenu();
             AppendMenuW(m, MF_STRING | (can_dup ? 0 : MF_GRAYED), IDM_TAB_DUPLICATE, L"复制(&D)");
             AppendMenuW(m, MF_STRING | (can_chan ? 0 : MF_GRAYED), IDM_TAB_DUPLICATE_CHANNEL, L"复制 SSH Channel(&H)");
+            AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+            bool can_notify = p && p->session && session_connected(p->session);
+            AppendMenuW(m, MF_STRING | ((can_notify || (p && p->cmd_notify_armed)) ? 0 : MF_GRAYED) |
+                               (p && p->cmd_notify_armed ? MF_CHECKED : 0),
+                        IDM_TOOLS_NOTIFY_DONE, L"命令执行完成后提醒(&N)");
             POINT sp = pt;
             ClientToScreen(hwnd, &sp);
             SetForegroundWindow(hwnd);
@@ -2606,7 +2611,10 @@ static LRESULT CALLBACK status_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
             const wchar_t *hint = L"PlexShell 0.1";
             COLORREF hintcol = RGB(130, 130, 130);
-            if (p && p->zmodem_status[0]) {
+            if (p && p->cmd_notify_armed) {
+                hint = p->cmd_running ? L"命令执行中，完成后提醒" : L"已启用命令完成提醒，等待命令执行";
+                hintcol = RGB(30, 110, 200);
+            } else if (p && p->zmodem_status[0]) {
                 hint = p->zmodem_status;
                 if (p->zmodem_active) hintcol = RGB(30, 110, 200);
                 else if (wcsstr(p->zmodem_status, L"完成")) hintcol = RGB(30, 140, 70);
@@ -3322,5 +3330,10 @@ void chrome_update_menu_checks(App *app) {
         Pane *p = App_ActivePane();
         bool la = p && p->logging && session_log_active(p->session);
         CheckMenuItem(app->menu_tools, IDM_TOOLS_LOG, MF_BYCOMMAND | (la ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(app->menu_tools, IDM_TOOLS_NOTIFY_DONE,
+                      MF_BYCOMMAND | (p && p->cmd_notify_armed ? MF_CHECKED : MF_UNCHECKED));
+        bool conn = p && p->session && session_connected(p->session);
+        EnableMenuItem(app->menu_tools, IDM_TOOLS_NOTIFY_DONE,
+                       MF_BYCOMMAND | ((conn || (p && p->cmd_notify_armed)) ? MF_ENABLED : MF_GRAYED));
     }
 }
