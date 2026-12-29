@@ -528,6 +528,15 @@ static void test_term_osc133(void) {
     CHECK(term_take_cmd_event(t, &ev));
     CHECK(ev.kind == TERM_CMD_EVENT_DONE && ev.exit_code < 0);
     term_destroy(t);
+
+    Term *p = term_create(6, 40, 100);
+    FEED(p, "root@host:~# ");
+    CHECK(term_cursor_line_has_text(p));
+    FEED(p, "ls\r\n");
+    CHECK(!term_cursor_line_has_text(p));
+    FEED(p, "$ ");
+    CHECK(term_cursor_line_has_text(p));
+    term_destroy(p);
 }
 
 static void test_shell_integration(void) {
@@ -555,8 +564,19 @@ static void test_shell_integration(void) {
     shell_intro_filter_feed(&f, cmd + half, strlen(cmd) - half, &out);
     CHECK(shell_intro_filter_active(&f));
     shell_intro_filter_feed(&f, "\r\n", 2, &out);
-    CHECK(!shell_intro_filter_active(&f));
+    CHECK(shell_intro_filter_active(&f) && !shell_intro_filter_partial(&f));
     CHECK(out.len == 3 && memcmp(out.data, "$  ", 3) == 0);
+
+    /* Input queued before the prompt is ready is echoed by the tty and then
+       again by readline; both copies must be hidden. */
+    sb_clear(&out);
+    shell_intro_filter_begin(&f, cmd, 1500, 5000);
+    shell_intro_filter_feed(&f, "$ ", 2, &out);
+    shell_intro_filter_feed(&f, cmd, strlen(cmd), &out);
+    shell_intro_filter_feed(&f, "\r\n$ ", 4, &out);
+    shell_intro_filter_feed(&f, cmd, strlen(cmd), &out);
+    shell_intro_filter_feed(&f, "\r\n", 2, &out);
+    CHECK(out.len == 4 && memcmp(out.data, "$ $ ", 4) == 0);
 
     /* Byte-at-a-time echo is still fully suppressed. */
     sb_clear(&out);
@@ -565,7 +585,7 @@ static void test_shell_integration(void) {
     for (size_t i = 0; i < strlen(cmd); i++) shell_intro_filter_feed(&f, cmd + i, 1, &out);
     shell_intro_filter_feed(&f, "\r", 1, &out);
     shell_intro_filter_feed(&f, "\n", 1, &out);
-    CHECK(!shell_intro_filter_active(&f));
+    CHECK(shell_intro_filter_active(&f) && !shell_intro_filter_partial(&f));
     CHECK(out.len == 2 && memcmp(out.data, "$ ", 2) == 0);
 
     /* Line-editor wrap CR/LF inside the echoed command is still suppressed. */
@@ -577,7 +597,7 @@ static void test_shell_integration(void) {
         if (i == 40 || i == 120) shell_intro_filter_feed(&f, "\r\n", 2, &out);
     }
     shell_intro_filter_feed(&f, "\r\n", 2, &out);
-    CHECK(!shell_intro_filter_active(&f));
+    CHECK(shell_intro_filter_active(&f) && !shell_intro_filter_partial(&f));
     CHECK(out.len == 2 && memcmp(out.data, "$ ", 2) == 0);
 
     /* Readline wraps long echoes as "<last char>\r<last char>" (real bash 5.3);
@@ -593,7 +613,7 @@ static void test_shell_integration(void) {
         }
     }
     shell_intro_filter_feed(&f, "\r\n", 2, &out);
-    CHECK(!shell_intro_filter_active(&f));
+    CHECK(shell_intro_filter_active(&f) && !shell_intro_filter_partial(&f));
     CHECK(out.len == 2 && memcmp(out.data, "$ ", 2) == 0);
 
     /* Mismatch flushes the held prefix and resumes passthrough. */
@@ -619,12 +639,13 @@ static void test_shell_integration(void) {
     CHECK(!shell_intro_filter_active(&f));
     CHECK(out.len == 3 && memcmp(out.data, cmd, 3) == 0);
 
-    /* A non-newline byte after a complete match ends filtering without being eaten. */
+    /* A non-newline byte after a complete match is passed through while still
+       watching for a duplicate echo. */
     sb_clear(&out);
     shell_intro_filter_begin(&f, cmd, 10000, 5000);
     shell_intro_filter_feed(&f, cmd, strlen(cmd), &out);
     shell_intro_filter_feed(&f, "Z", 1, &out);
-    CHECK(!shell_intro_filter_active(&f));
+    CHECK(shell_intro_filter_active(&f) && !shell_intro_filter_partial(&f));
     CHECK(out.len == 1 && out.data[0] == 'Z');
     sb_free(&out);
 }

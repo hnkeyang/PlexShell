@@ -423,6 +423,30 @@ void term_resize(Term *t, int rows, int cols) {
     LeaveCriticalSection(&t->cs);
 }
 
+bool term_cursor_line_has_text(Term *t) {
+    if (!t) return false;
+    EnterCriticalSection(&t->cs);
+    bool has = false;
+    if (!t->alt_screen && t->rows > 0 && t->cols > 0) {
+        VTermPos pos;
+        vterm_state_get_cursorpos(t->state, &pos);
+        if (pos.col > 0 && pos.row >= 0 && pos.row < t->rows) {
+            int end = pos.col < t->cols ? pos.col : t->cols;
+            for (int c = 0; c < end; c++) {
+                VTermScreenCell vc;
+                memset(&vc, 0, sizeof vc);
+                VTermPos p = {pos.row, c};
+                if (vterm_screen_get_cell(t->screen, p, &vc) && vc.chars[0] > ' ') {
+                    has = true;
+                    break;
+                }
+            }
+        }
+    }
+    LeaveCriticalSection(&t->cs);
+    return has;
+}
+
 void term_get_size(Term *t, int *rows, int *cols) {
     if (!t) {
         if (rows) *rows = 0;

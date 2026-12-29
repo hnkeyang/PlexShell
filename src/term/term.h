@@ -38,6 +38,9 @@ Term *term_create(int rows, int cols, int scrollback_lines);
 void term_destroy(Term *t);
 
 void term_feed(Term *t, const char *data, size_t len);
+/* True when the live-screen cursor sits after visible text on its line
+   (used to tell that an interactive shell prompt has been drawn). */
+bool term_cursor_line_has_text(Term *t);
 void term_apply_theme(Term *t);
 void term_apply_theme_of(Term *t, const PlexTheme *theme);
 void term_resize(Term *t, int rows, int cols);

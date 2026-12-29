@@ -3616,7 +3616,7 @@ static void sii_pump_timeout(Session *s, StrBuf *tmp, OutBuf *out) {
     uint64_t now = now_ms();
     bool expired = shell_intro_filter_expired(&s->sii_filter, now);
     bool stale = shell_intro_filter_partial(&s->sii_filter) && s->sii_last_out_ms &&
-                 now - s->sii_last_out_ms >= 80;
+                 now - s->sii_last_out_ms >= 250;
     if (!expired && !stale) return;
     sb_clear(&s->sii_clean);
     shell_intro_filter_flush(&s->sii_filter, &s->sii_clean);
@@ -4362,9 +4362,17 @@ connected:
             if (user_typed) {
                 s->sii_sent = true;
             } else {
-                bool idle = s->sii_last_out_ms ? (now >= s->sii_last_out_ms + 180)
-                                               : (now >= s->sii_connect_ms + 1500);
-                if (idle && now >= s->sii_connect_ms + 180) {
+                /* Wait for the shell prompt to appear so we do not inject while
+                   the remote shell is still loading (its input queue would be
+                   echoed by the tty and then again by the line editor). */
+                bool prompt_ready = term_cursor_line_has_text(s->term);
+                bool idle_prompt = s->sii_last_out_ms &&
+                                   now >= s->sii_last_out_ms + 180 &&
+                                   now >= s->sii_connect_ms + 180;
+                bool idle_fallback = s->sii_last_out_ms
+                                         ? now >= s->sii_last_out_ms + 2500
+                                         : now >= s->sii_connect_ms + 3000;
+                if ((prompt_ready && idle_prompt) || idle_fallback) {
                     size_t clen = strlen(PLEX_SHELL_INTEGRATION_CMD);
                     ob_append(&out, " ", 1);
                     ob_append(&out, PLEX_SHELL_INTEGRATION_CMD, clen);

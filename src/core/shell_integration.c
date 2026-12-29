@@ -134,19 +134,35 @@ void shell_intro_filter_feed(ShellIntroFilter *f, const char *data, size_t len, 
                 }
                 if (out) sb_append_c(out, (char)c);
             } else if (f->state == 2) {
+                /* After one echo ends, keep watching for another copy until the
+                   deadline (input queued before the shell line editor starts is
+                   echoed once by the tty and again by readline/zle). */
                 if (c == '\r') {
                     f->nl++;
-                    if (f->nl >= 2) f->state = 0;
+                    if (f->nl >= 2) {
+                        f->state = 1;
+                        f->pos = 0;
+                        f->nl = 0;
+                        f->wrap_pending = 0;
+                        f->hold_pending = 0;
+                    }
                     continue;
                 }
                 if (c == '\n') {
-                    f->state = 0;
+                    f->state = 1;
+                    f->pos = 0;
                     f->nl = 0;
+                    f->wrap_pending = 0;
+                    f->hold_pending = 0;
                     continue;
                 }
-                f->state = 0;
+                f->state = 1;
+                f->pos = 0;
                 f->nl = 0;
-                if (out) sb_append_c(out, (char)c);
+                f->wrap_pending = 0;
+                f->hold_pending = 0;
+                reprocess = true;
+                continue;
             } else {
                 if (out) sb_append_c(out, (char)c);
             }
