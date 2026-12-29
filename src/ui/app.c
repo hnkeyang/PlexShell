@@ -740,6 +740,8 @@ void App_MoveLinkSession(int from_pos, int to_pos) {
         for (int i = from_pos; i > to_pos; i--) cfg->profiles[slots[i]] = cfg->profiles[slots[i - 1]];
     }
     cfg->profiles[slots[to_pos]] = saved;
+    config_sync_link_order(cfg);
+    config_save(cfg);
     App_PanelRebuild();
     App_RefreshChrome();
 }

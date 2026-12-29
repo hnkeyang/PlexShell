@@ -481,6 +481,12 @@ static bool write_settings_ini(const Config *cfg, const wchar_t *path) {
         snprintf(sec, sizeof sec, "StartupSession.%d", i);
         ini_set(d, sec, "Id", cfg->startup_sessions[i]);
     }
+    for (int i = 0; i < cfg->link_order_count && i < PLEX_MAX_PROFILES; i++) {
+        if (!cfg->link_order[i][0]) continue;
+        char sec[48];
+        snprintf(sec, sizeof sec, "LinksBar.%d", i);
+        ini_set(d, sec, "Id", cfg->link_order[i]);
+    }
     for (int i = 0; i < cfg->restore_count && i < PLEX_MAX_RESTORE_SESSIONS; i++) {
         const RestoreSession *rs = &cfg->restore_sessions[i];
         char sec[48];
@@ -578,6 +584,16 @@ static void load_settings_ini(Config *cfg, const IniDoc *d) {
         ini_to_buf(d, sec, "Id", id, sizeof id, "");
         if (!id[0]) continue;
         str_copy(cfg->startup_sessions[cfg->startup_count++], PLEX_PROFILE_ID_LEN, id);
+    }
+    cfg->link_order_count = 0;
+    for (int n = 0; n < PLEX_MAX_PROFILES; n++) {
+        char sec[48];
+        snprintf(sec, sizeof sec, "LinksBar.%d", n);
+        if (!ini_has_section(d, sec)) break;
+        char id[PLEX_PROFILE_ID_LEN];
+        ini_to_buf(d, sec, "Id", id, sizeof id, "");
+        if (!id[0]) continue;
+        str_copy(cfg->link_order[cfg->link_order_count++], PLEX_PROFILE_ID_LEN, id);
     }
     cfg->restore_count = 0;
     for (int n = 0; n < PLEX_MAX_RESTORE_SESSIONS; n++) {
@@ -815,6 +831,91 @@ static int cmp_profile(const void *a, const void *b) {
     return ci_cmp(pa->name, pb->name);
 }
 
+static bool profile_is_link(const Profile *p) {
+    return p && str_ieq(p->folder, "Links") && p->id[0];
+}
+
+void config_sync_link_order(Config *cfg) {
+    if (!cfg) return;
+    int out = 0;
+    for (int i = 0; i < cfg->profile_count && out < PLEX_MAX_PROFILES; i++) {
+        if (!profile_is_link(&cfg->profiles[i])) continue;
+        str_copy(cfg->link_order[out++], PLEX_PROFILE_ID_LEN, cfg->profiles[i].id);
+    }
+    cfg->link_order_count = out;
+}
+
+/* Restore a persisted links-bar order after profiles were sorted by name.
+   Unknown links keep their relative order and are appended at the end. */
+static void config_apply_link_order(Config *cfg) {
+    if (!cfg) return;
+    int slots[PLEX_MAX_PROFILES];
+    int n = 0;
+    for (int i = 0; i < cfg->profile_count && n < PLEX_MAX_PROFILES; i++) {
+        if (profile_is_link(&cfg->profiles[i])) slots[n++] = i;
+    }
+    if (n <= 0) {
+        cfg->link_order_count = 0;
+        return;
+    }
+    int *src = xcalloc((size_t)n, sizeof(int));
+    unsigned char *taken = xcalloc((size_t)n, 1);
+    if (!src || !taken) {
+        free(src);
+        free(taken);
+        config_sync_link_order(cfg);
+        return;
+    }
+    int next = 0;
+    for (int k = 0; k < cfg->link_order_count; k++) {
+        if (!cfg->link_order[k][0]) continue;
+        for (int j = 0; j < n; j++) {
+            if (!taken[j] && strcmp(cfg->profiles[slots[j]].id, cfg->link_order[k]) == 0) {
+                taken[j] = 1;
+                src[next++] = j;
+                break;
+            }
+        }
+    }
+    for (int j = 0; j < n; j++) {
+        if (!taken[j]) src[next++] = j;
+    }
+    bool identity = true;
+    for (int j = 0; j < n; j++) {
+        if (src[j] != j) {
+            identity = false;
+            break;
+        }
+    }
+    if (!identity) {
+        unsigned char *done = xcalloc((size_t)n, 1);
+        Profile *tmp = xcalloc(1, sizeof(Profile));
+        if (done && tmp) {
+            for (int start = 0; start < n; start++) {
+                if (done[start]) continue;
+                memcpy(tmp, &cfg->profiles[slots[start]], sizeof(Profile));
+                int cur = start;
+                for (;;) {
+                    int from = src[cur];
+                    if (from == start) {
+                        memcpy(&cfg->profiles[slots[cur]], tmp, sizeof(Profile));
+                        done[cur] = 1;
+                        break;
+                    }
+                    memcpy(&cfg->profiles[slots[cur]], &cfg->profiles[slots[from]], sizeof(Profile));
+                    done[cur] = 1;
+                    cur = from;
+                }
+            }
+        }
+        free(done);
+        free(tmp);
+    }
+    free(src);
+    free(taken);
+    config_sync_link_order(cfg);
+}
+
 static bool has_folder_ci(const Config *cfg, const char *rel) {
     for (int i = 0; i < cfg->session_folder_count; i++) {
         if (str_ieq(cfg->session_folders[i], rel)) return true;
@@ -1014,6 +1115,7 @@ bool config_load_sessions_from_dir(Config *cfg, const char *dir_utf8) {
     if (cfg->profile_count > 1) {
         qsort(cfg->profiles, (size_t)cfg->profile_count, sizeof(Profile), cmp_profile);
     }
+    config_apply_link_order(cfg);
     free(root);
     return true;
 }
@@ -1127,6 +1229,7 @@ bool profile_add(Config *cfg, Profile *p, StrBuf *err) {
     if (cfg->profile_count > 1) {
         qsort(cfg->profiles, (size_t)cfg->profile_count, sizeof(Profile), cmp_profile);
     }
+    config_apply_link_order(cfg);
     return true;
 }
 
@@ -1181,6 +1284,7 @@ bool profile_update(Config *cfg, int index, const Profile *p, StrBuf *err) {
     if (cfg->profile_count > 1) {
         qsort(cfg->profiles, (size_t)cfg->profile_count, sizeof(Profile), cmp_profile);
     }
+    config_apply_link_order(cfg);
     return true;
 }
 
@@ -1200,6 +1304,7 @@ bool profile_delete(Config *cfg, int index) {
     }
     cfg->profile_count--;
     memset(&cfg->profiles[cfg->profile_count], 0, sizeof(Profile));
+    config_apply_link_order(cfg);
     return true;
 }
 
@@ -1369,6 +1474,7 @@ bool sessions_rename_folder(Config *cfg, const char *old_rel, const char *new_na
     if (cfg->profile_count > 1) {
         qsort(cfg->profiles, (size_t)cfg->profile_count, sizeof(Profile), cmp_profile);
     }
+    config_apply_link_order(cfg);
     return true;
 }
 

@@ -170,6 +170,9 @@ typedef struct {
     int keybind_count;
     QuickCmd quick_cmds[PLEX_MAX_QUICK_CMDS];
     int quick_cmd_count;
+    /* Links bar display order (profile ids); persisted in settings.ini. */
+    char link_order[PLEX_MAX_PROFILES][PLEX_PROFILE_ID_LEN];
+    int link_order_count;
 } Config;
 
 wchar_t *plex_local_dir(void);
@@ -206,6 +209,9 @@ bool sessions_rename_folder(Config *cfg, const char *old_rel, const char *new_na
 bool sessions_delete_folder(Config *cfg, const char *rel, StrBuf *err);
 bool sessions_move_profile(Config *cfg, int index, const char *new_folder, StrBuf *err);
 bool sessions_add_to_links(Config *cfg, int index, StrBuf *err);
+
+/* Persist the current links-bar profile order into cfg->link_order. */
+void config_sync_link_order(Config *cfg);
 
 char *make_id(void);
 const char *auth_method_key(int m);

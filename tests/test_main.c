@@ -2029,6 +2029,58 @@ static void test_config_folders_links(void) {
     free(cfg);
 }
 
+static void test_links_order_persist(void) {
+    wchar_t sdir[MAX_PATH];
+    _snwprintf(sdir, MAX_PATH, L"%ls\\sess_links_order", g_tmp);
+    char sdiru[512];
+    dir_to_utf8(sdir, sdiru, sizeof sdiru);
+    Config *cfg = xcalloc(1, sizeof(Config));
+    config_defaults(cfg);
+    str_copy(cfg->session_dir, sizeof cfg->session_dir, sdiru);
+    CHECK(config_load_sessions_from_dir(cfg, sdiru));
+    CHECK(add_test_profile(cfg, "Alpha", "Links", "10.0.0.1"));
+    CHECK(add_test_profile(cfg, "Beta", "Links", "10.0.0.2"));
+    CHECK(add_test_profile(cfg, "Gamma", "Links", "10.0.0.3"));
+    CHECK(add_test_profile(cfg, "Other", "", "10.0.0.4"));
+    CHECK(cfg->link_order_count == 3);
+    char ida[PLEX_PROFILE_ID_LEN], idb[PLEX_PROFILE_ID_LEN], idg[PLEX_PROFILE_ID_LEN];
+    int ia = config_find_profile_by_name_in_folder(cfg, "Alpha", "Links");
+    int ib = config_find_profile_by_name_in_folder(cfg, "Beta", "Links");
+    int ig = config_find_profile_by_name_in_folder(cfg, "Gamma", "Links");
+    CHECK(ia >= 0 && ib >= 0 && ig >= 0);
+    str_copy(ida, sizeof ida, cfg->profiles[ia].id);
+    str_copy(idb, sizeof idb, cfg->profiles[ib].id);
+    str_copy(idg, sizeof idg, cfg->profiles[ig].id);
+    CHECK_STR_EQ(cfg->link_order[0], ida);
+
+    /* Move Gamma to the front like dragging it on the links bar. */
+    int slots[PLEX_MAX_PROFILES];
+    int n = 0;
+    for (int i = 0; i < cfg->profile_count; i++) {
+        if (str_ieq(cfg->profiles[i].folder, "Links")) slots[n++] = i;
+    }
+    CHECK(n == 3);
+    Profile saved = cfg->profiles[slots[2]];
+    for (int i = 2; i > 0; i--) cfg->profiles[slots[i]] = cfg->profiles[slots[i - 1]];
+    cfg->profiles[slots[0]] = saved;
+    config_sync_link_order(cfg);
+    CHECK(config_save(cfg));
+
+    Config *back = xcalloc(1, sizeof(Config));
+    CHECK(config_load(back));
+    CHECK(back->link_order_count == 3);
+    CHECK_STR_EQ(back->link_order[0], idg);
+    CHECK_STR_EQ(back->link_order[1], ida);
+    CHECK_STR_EQ(back->link_order[2], idb);
+    int ba = config_find_profile_by_name_in_folder(back, "Alpha", "Links");
+    int bb = config_find_profile_by_name_in_folder(back, "Beta", "Links");
+    int bg = config_find_profile_by_name_in_folder(back, "Gamma", "Links");
+    CHECK(bg >= 0 && ba >= 0 && bb >= 0);
+    CHECK(bg < ba && ba < bb);
+    free(cfg);
+    free(back);
+}
+
 static void test_settings_and_migration(void) {
     wchar_t sdir[MAX_PATH];
     _snwprintf(sdir, MAX_PATH, L"%ls\\sess_settings", g_tmp);
@@ -2235,6 +2287,7 @@ int main(void) {
     test_proxy_xsh();
     test_login_script();
     test_config_folders_links();
+    test_links_order_persist();
     test_settings_and_migration();
     test_settings_find_binding_merge();
     test_zmodem();
