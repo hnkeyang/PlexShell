@@ -285,6 +285,7 @@ void profile_init_defaults(Profile *p) {
     p->proxy_enabled = false;
     p->proxy_type = PLEX_PROXY_SOCKS5;
     p->proxy_port = 1080;
+    p->cmd_detect_mode = PLEX_CMD_DETECT_PROMPT;
 }
 
 void profile_copy(Profile *dst, const Profile *src) {
@@ -310,6 +311,8 @@ void config_defaults(Config *cfg) {
     cfg->zmodem_upload_dir[0] = 0;
     cfg->notify_auto_close = true;
     cfg->notify_timeout_sec = 8;
+    cfg->notify_prompt_delay_sec = 2;
+    cfg->prompt_regexes[0] = 0;
     cfg->startup_count = 0;
     cfg->mouse_middle = 0;
     cfg->mouse_right = 1;
@@ -460,6 +463,8 @@ static bool write_settings_ini(const Config *cfg, const wchar_t *path) {
 
     ini_set_bool(d, "Notify", "AutoClose", cfg->notify_auto_close);
     ini_set_int(d, "Notify", "TimeoutSec", cfg->notify_timeout_sec);
+    ini_set_int(d, "Notify", "PromptDelaySec", cfg->notify_prompt_delay_sec);
+    ini_set(d, "Notify", "PromptRegexes", cfg->prompt_regexes);
 
     for (int i = 0; i < cfg->keybind_count && i < PLEX_MAX_KEYBINDS; i++) {
         const KeyBinding *kb = &cfg->keybinds[i];
@@ -555,6 +560,11 @@ static void load_settings_ini(Config *cfg, const IniDoc *d) {
     cfg->notify_timeout_sec = ini_int(d, "Notify", "TimeoutSec", cfg->notify_timeout_sec);
     if (cfg->notify_timeout_sec < 1) cfg->notify_timeout_sec = 8;
     if (cfg->notify_timeout_sec > 300) cfg->notify_timeout_sec = 300;
+    cfg->notify_prompt_delay_sec = ini_int(d, "Notify", "PromptDelaySec", cfg->notify_prompt_delay_sec);
+    if (cfg->notify_prompt_delay_sec < 0) cfg->notify_prompt_delay_sec = 0;
+    if (cfg->notify_prompt_delay_sec > 30) cfg->notify_prompt_delay_sec = 30;
+    ini_to_buf(d, "Notify", "PromptRegexes", cfg->prompt_regexes, sizeof cfg->prompt_regexes,
+               cfg->prompt_regexes);
 
     cfg->keybind_count = 0;
     for (int n = 0; n < PLEX_MAX_KEYBINDS; n++) {

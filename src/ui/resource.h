@@ -129,6 +129,10 @@
 #define IDC_PROMPT_TEXT           360
 #define IDC_PROMPT_EDIT           361
 
+/* Session command-completion detection controls */
+#define IDC_SESS_CMDMODE_PROMPT   370
+#define IDC_SESS_CMDMODE_OSC      371
+
 /* Quick command dialog controls */
 #define IDC_QC_NAME               400
 #define IDC_QC_TEXT               401
@@ -154,6 +158,8 @@
 #define IDC_OPT_NOTIFY_AUTO       436
 #define IDC_OPT_NOTIFY_MANUAL     437
 #define IDC_OPT_NOTIFY_SECONDS    438
+#define IDC_OPT_NOTIFY_PROMPT_DELAY 446
+#define IDC_OPT_NOTIFY_PROMPT_REGEX 447
 
 /* ZMODEM progress window controls */
 #define IDC_ZM_OPEN               470

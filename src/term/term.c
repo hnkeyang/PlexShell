@@ -1197,6 +1197,77 @@ static int re_match_here(const RePattern *pat, const SearchTok *toks, int n, int
     return -1;
 }
 
+struct PlexPromptMatcher {
+    RePattern *pats;
+    int count;
+};
+
+PlexPromptMatcher *term_prompt_matcher_create(const char *const *patterns, int count) {
+    if (!patterns || count <= 0) return NULL;
+    PlexPromptMatcher *m = xcalloc(1, sizeof *m);
+    m->pats = xcalloc((size_t)count, sizeof(RePattern));
+    for (int i = 0; i < count; i++) {
+        if (!patterns[i] || !patterns[i][0]) continue;
+        RePattern pat;
+        if (!re_parse(patterns[i], false, &pat)) continue;
+        if (pat.nbranch <= 0 || pat.br[0].count == 0) continue;
+        m->pats[m->count++] = pat;
+    }
+    if (m->count == 0) {
+        free(m->pats);
+        free(m);
+        return NULL;
+    }
+    return m;
+}
+
+void term_prompt_matcher_destroy(PlexPromptMatcher *m) {
+    if (!m) return;
+    free(m->pats);
+    free(m);
+}
+
+bool term_prompt_line_match(Term *t, const PlexPromptMatcher *m) {
+    if (!t || !m || m->count == 0) return false;
+    bool matched = false;
+    EnterCriticalSection(&t->cs);
+    if (!t->alt_screen && t->rows > 0 && t->cols > 0) {
+        VTermPos pos;
+        vterm_state_get_cursorpos(t->state, &pos);
+        if (pos.row >= 0 && pos.row < t->rows) {
+            SearchTok *toks = xmalloc((size_t)t->cols * sizeof(SearchTok));
+            int n = 0;
+            for (int c = 0; c < t->cols; c++) {
+                VTermScreenCell vc;
+                memset(&vc, 0, sizeof vc);
+                VTermPos p = {pos.row, c};
+                if (!vterm_screen_get_cell(t->screen, p, &vc)) break;
+                if (vc.width <= 0 || vc.chars[0] == 0xFFFFFFFFu) continue;
+                uint32_t cp = vc.chars[0];
+                if (cp == 0) cp = ' ';
+                toks[n].cp = cp;
+                toks[n].line = pos.row;
+                toks[n].col = c;
+                toks[n].w = 1;
+                n++;
+            }
+            while (n > 0 && (toks[n - 1].cp == ' ' || toks[n - 1].cp == '\t')) n--;
+            if (n > 0) {
+                for (int i = 0; i < m->count; i++) {
+                    int end = re_match_here(&m->pats[i], toks, n, 0);
+                    if (end == n) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            free(toks);
+        }
+    }
+    LeaveCriticalSection(&t->cs);
+    return matched;
+}
+
 typedef struct {
     const SearchTok *toks;
     int n;

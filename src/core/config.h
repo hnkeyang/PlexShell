@@ -26,6 +26,9 @@
 #define PLEX_MAX_EXPECT_SEND 32
 #define PLEX_EXPECT_LEN 128
 #define PLEX_SEND_LEN 256
+#define PLEX_CMD_DETECT_PROMPT 0
+#define PLEX_CMD_DETECT_OSC133 1
+#define PLEX_PROMPT_REGEX_LEN 2048
 
 typedef struct {
     char expect[PLEX_EXPECT_LEN];
@@ -101,6 +104,9 @@ typedef struct {
     int expect_send_count;
     bool use_init_script;
     char script_path[512];
+    /* Command completion detection: prompt regex match (default) or injected
+       OSC 133 shell integration script. */
+    int cmd_detect_mode; /* PLEX_CMD_DETECT_PROMPT / PLEX_CMD_DETECT_OSC133 */
     /* Transient: source .xsh file was UTF-8 (not persisted in Profile itself). */
     bool xsh_utf8;
 } Profile;
@@ -156,6 +162,8 @@ typedef struct {
     char zmodem_upload_dir[512]; /* Last used upload folder; empty means system default. */
     bool notify_auto_close;      /* Command-completion toast auto-closes. */
     int notify_timeout_sec;      /* Auto-close delay in seconds (1-300). */
+    int notify_prompt_delay_sec; /* Prompt match confirmation delay (0-30). */
+    char prompt_regexes[PLEX_PROMPT_REGEX_LEN]; /* Custom prompt regexes, one per line. */
     char last_profile[PLEX_PROFILE_ID_LEN];
     bool show_statusbar;
     bool show_quick_cmd;

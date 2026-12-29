@@ -777,6 +777,10 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             snprintf(num, sizeof num, "%d", d->p.rows > 0 ? d->p.rows : 32);
             session_set_text(dlg, IDC_ROWS, num);
 
+            bool osc_detect = d->p.cmd_detect_mode == PLEX_CMD_DETECT_OSC133;
+            session_set_checked(dlg, IDC_SESS_CMDMODE_PROMPT, !osc_detect);
+            session_set_checked(dlg, IDC_SESS_CMDMODE_OSC, osc_detect);
+
             HWND proto = session_ctl(dlg, IDC_PROTO);
             SendMessageW(proto, CB_ADDSTRING, 0, (LPARAM)L"SSH");
             SendMessageW(proto, CB_ADDSTRING, 0, (LPARAM)L"Telnet");
@@ -1258,6 +1262,8 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 unsigned rows = GetDlgItemInt(d->pages[SESSION_PAGE_TERM], IDC_ROWS, &okr, FALSE);
                 np.cols = okc ? (int)cols : 0;
                 np.rows = okr ? (int)rows : 0;
+                np.cmd_detect_mode =
+                    session_is_checked(dlg, IDC_SESS_CMDMODE_OSC) ? PLEX_CMD_DETECT_OSC133 : PLEX_CMD_DETECT_PROMPT;
                 int am = (int)SendMessageW(session_ctl(dlg, IDC_AUTH), CB_GETCURSEL, 0, 0);
                 np.auth_method = am < 0 ? 0 : am;
                 session_get_text(dlg, IDC_KEYFILE, np.key_path, sizeof np.key_path);
@@ -1899,12 +1905,45 @@ static void hwnd_get_utf8(HWND h, char *out, size_t cap) {
     if (!out || cap == 0) return;
     out[0] = 0;
     if (!h) return;
-    wchar_t buf[1024];
+    int wlen = GetWindowTextLengthW(h);
+    if (wlen <= 0) return;
+    wchar_t *buf = xmalloc(((size_t)wlen + 1) * sizeof(wchar_t));
     buf[0] = 0;
-    GetWindowTextW(h, buf, (int)(sizeof buf / sizeof buf[0]));
+    GetWindowTextW(h, buf, wlen + 1);
     char *u = wide_to_utf8(buf);
     str_copy(out, cap, u ? u : "");
     free(u);
+    free(buf);
+}
+
+static void hwnd_set_utf8_multiline(HWND h, const char *text) {
+    if (!h) return;
+    StrBuf sb;
+    sb_init(&sb);
+    for (const char *p = text ? text : ""; *p; p++) {
+        if (*p == '\r') continue;
+        if (*p == '\n') sb_append_str(&sb, "\r\n");
+        else sb_append_c(&sb, *p);
+    }
+    wchar_t *w = utf8_to_wide(sb.data ? sb.data : "");
+    SetWindowTextW(h, w ? w : L"");
+    free(w);
+    sb_free(&sb);
+}
+
+static void hwnd_get_utf8_multiline(HWND h, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    hwnd_get_utf8(h, out, cap);
+    char *dst = out;
+    for (char *src = out; *src; src++) {
+        if (*src == '\r') {
+            if (src[1] == '\n') continue;
+            *dst++ = '\n';
+        } else {
+            *dst++ = *src;
+        }
+    }
+    *dst = 0;
 }
 
 static bool text_contains_ci(const char *hay, const char *needle) {
@@ -2055,6 +2094,17 @@ static INT_PTR CALLBACK options_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 sbuf[15] = 0;
                 SetWindowTextW(nsec, sbuf);
             }
+            int prompt_delay = g_app.cfg ? g_app.cfg->notify_prompt_delay_sec : 2;
+            if (prompt_delay < 0 || prompt_delay > 30) prompt_delay = 2;
+            HWND pdelay = opt_ctl(d, dlg, IDC_OPT_NOTIFY_PROMPT_DELAY);
+            if (pdelay) {
+                wchar_t dbuf[16];
+                _snwprintf(dbuf, 16, L"%d", prompt_delay);
+                dbuf[15] = 0;
+                SetWindowTextW(pdelay, dbuf);
+            }
+            hwnd_set_utf8_multiline(opt_ctl(d, dlg, IDC_OPT_NOTIFY_PROMPT_REGEX),
+                                    g_app.cfg ? g_app.cfg->prompt_regexes : "");
             opt_update_notify_controls(d, dlg);
 
             HWND mid = opt_ctl(d, dlg, IDC_OPT_MOUSE_MID);
@@ -2229,6 +2279,17 @@ static INT_PTR CALLBACK options_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                 if (nend == nsecbuf || nval < 1) nval = 8;
                 if (nval > 300) nval = 300;
                 cfg->notify_timeout_sec = (int)nval;
+
+                wchar_t pdelaybuf[32] = L"";
+                HWND pdelay2 = opt_ctl(d, dlg, IDC_OPT_NOTIFY_PROMPT_DELAY);
+                if (pdelay2) GetWindowTextW(pdelay2, pdelaybuf, 32);
+                wchar_t *pend = NULL;
+                long pval = wcstol(pdelaybuf, &pend, 10);
+                if (pend == pdelaybuf || pval < 0) pval = 2;
+                if (pval > 30) pval = 30;
+                cfg->notify_prompt_delay_sec = (int)pval;
+                hwnd_get_utf8_multiline(opt_ctl(d, dlg, IDC_OPT_NOTIFY_PROMPT_REGEX), cfg->prompt_regexes,
+                                        sizeof cfg->prompt_regexes);
 
                 cfg->startup_count = 0;
                 for (int i = 0; i < d->startup_count && i < PLEX_MAX_STARTUP_SESSIONS; i++) {

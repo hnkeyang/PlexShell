@@ -178,7 +178,7 @@ BEGIN
     PUSHBUTTON      "取消", IDCANCEL, 190, 130, 50, 14
 END
 
-IDD_PAGE_TERM DIALOGEX 0, 0, 202, 130
+IDD_PAGE_TERM DIALOGEX 0, 0, 202, 150
 STYLE WS_CHILD | WS_CLIPSIBLINGS | DS_CONTROL
 FONT 9, "Microsoft YaHei UI"
 BEGIN
@@ -190,6 +190,10 @@ BEGIN
     LTEXT           "行(R):", -1, 112, 41, 28, 9
     EDITTEXT        IDC_ROWS, 148, 38, 44, 12, ES_AUTOHSCROLL | ES_NUMBER
     LTEXT           "连接时向远端请求的 PTY 尺寸（默认 120 列 × 32 行）。", -1, 8, 56, 186, 12
+    GROUPBOX        "命令执行完成检测", -1, 0, 82, 202, 64
+    CONTROL         "提示符匹配（正则，默认）", IDC_SESS_CMDMODE_PROMPT, "Button", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 8, 96, 180, 10
+    CONTROL         "注入 Shell Integration 脚本（OSC 133）", IDC_SESS_CMDMODE_OSC, "Button", BS_AUTORADIOBUTTON | WS_TABSTOP, 8, 110, 186, 10
+    LTEXT           "提示符规则与延迟确认时间在 工具 → 选项 → 通知 中配置。", -1, 8, 124, 188, 18
 END
 
 IDD_PAGE_LOG DIALOGEX 0, 0, 202, 130
@@ -340,6 +344,13 @@ BEGIN
     EDITTEXT        IDC_OPT_NOTIFY_SECONDS, 84, 51, 36, 13, ES_AUTOHSCROLL | ES_NUMBER
     LTEXT           "秒（1-300，默认 8 秒）", -1, 126, 55, 130, 9
     LTEXT           "鼠标悬停在通知窗口上时暂停自动关闭计时；手动关闭时通知会一直显示，直到点击弹窗切换终端或点击右上角 × 关闭。", -1, 12, 72, 254, 26
+    GROUPBOX        "提示符匹配（默认检测方式）", -1, 4, 112, 270, 116
+    LTEXT           "匹配到提示符后延迟确认(D):", -1, 12, 126, 112, 9
+    EDITTEXT        IDC_OPT_NOTIFY_PROMPT_DELAY, 128, 122, 28, 13, ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "秒（0-30，默认 2 秒；期间无新输出即判定命令完成）", -1, 160, 126, 110, 18
+    LTEXT           "自定义正则（每行一个，匹配整行提示符）：", -1, 12, 146, 254, 9
+    EDITTEXT        IDC_OPT_NOTIFY_PROMPT_REGEX, 12, 158, 254, 44, ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "内置常见提示符规则始终启用（如 user@host:~#、[user@host dir]$、Windows 路径与 PowerShell 提示符等）。", -1, 12, 206, 254, 18
 END
 
 IDD_KEYMAP DIALOGEX 0, 0, 452, 252

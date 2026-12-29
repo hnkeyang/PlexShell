@@ -14,6 +14,8 @@
 #include "core/zmodem.h"
 #include "core/login_script.h"
 #include "core/shell_integration.h"
+#include "core/prompt_detect.h"
+#include "core/prompt_match.h"
 #include "term/term.h"
 #include <vterm_keycodes.h>
 
@@ -650,6 +652,166 @@ static void test_shell_integration(void) {
     sb_free(&out);
 }
 
+static void test_prompt_detect(void) {
+    PromptDetect d;
+    PromptDetectEvent ev;
+    unsigned wait = 0;
+
+    /* Prompt match waits for the confirmation delay with no new output. */
+    prompt_detect_init(&d, 2);
+    ev = prompt_detect_input(&d, "ls\r", 3, 1000);
+    CHECK(ev.start && !ev.done);
+    CHECK(d.running && !d.prompt_pending);
+    ev = prompt_detect_output(&d, false, 1100);
+    CHECK(!ev.done && !d.prompt_pending);
+    ev = prompt_detect_output(&d, true, 1500);
+    CHECK(!ev.done && d.prompt_pending);
+    CHECK(!prompt_detect_tick(&d, 0).done);
+    ev = prompt_detect_tick(&d, 3499);
+    CHECK(!ev.done && d.running);
+    CHECK(prompt_detect_wait_ms(&d, 3499, &wait) && wait == 1);
+    CHECK(prompt_detect_wait_ms(&d, 2000, &wait) && wait == 1500);
+    ev = prompt_detect_tick(&d, 3500);
+    CHECK(ev.done && !ev.start && ev.done_ms == 500);
+    CHECK(!d.running && !d.prompt_pending);
+    CHECK(!prompt_detect_wait_ms(&d, 3600, &wait));
+
+    /* New output resets or cancels a pending prompt match. */
+    prompt_detect_reset(&d);
+    ev = prompt_detect_input(&d, "sleep 1\n", 8, 0);
+    CHECK(ev.start);
+    prompt_detect_output(&d, true, 500);
+    CHECK(d.prompt_pending);
+    prompt_detect_output(&d, false, 1600);
+    CHECK(!d.prompt_pending);
+    CHECK(!prompt_detect_tick(&d, 9000).done);
+    prompt_detect_output(&d, true, 2000);
+    CHECK(d.prompt_pending);
+    prompt_detect_output(&d, true, 2500);
+    CHECK(d.prompt_pending);
+    CHECK(!prompt_detect_tick(&d, 4499).done);
+    ev = prompt_detect_tick(&d, 4500);
+    CHECK(ev.done && ev.done_ms == 2500);
+    /* The same tick does not report the command twice. */
+    CHECK(!prompt_detect_tick(&d, 5000).done);
+
+    /* Typing at a matched prompt completes the old command right away and a
+       following Enter starts the next command. */
+    prompt_detect_reset(&d);
+    prompt_detect_input(&d, "echo a\r", 7, 0);
+    prompt_detect_output(&d, true, 100);
+    ev = prompt_detect_input(&d, "pwd\r", 4, 500);
+    CHECK(ev.done && ev.start && ev.done_ms == 100);
+    CHECK(d.running && !d.prompt_pending);
+    prompt_detect_output(&d, true, 700);
+    ev = prompt_detect_tick(&d, 2700);
+    CHECK(ev.done && !ev.start && ev.done_ms == 200);
+
+    /* Blank Enter, control keys and arrow-key escape sequences do not start
+       a command; Ctrl+U clears typed text. */
+    prompt_detect_reset(&d);
+    ev = prompt_detect_input(&d, "\r\n", 2, 0);
+    CHECK(!ev.start && !d.running);
+    ev = prompt_detect_input(&d, "\x1b[A\x1b[B\r", 7, 10);
+    CHECK(!ev.start && !d.running);
+    ev = prompt_detect_input(&d, "abc\x15\r", 5, 20);
+    CHECK(!ev.start && !d.running);
+    ev = prompt_detect_input(&d, "abc\x03\r", 5, 30);
+    CHECK(!ev.start && !d.running);
+    ev = prompt_detect_input(&d, "\n", 1, 40);
+    CHECK(!ev.start && !d.running);
+
+    /* A pending prompt followed by a blank Enter finishes without starting a
+       new command; CRLF is treated as a single newline. */
+    prompt_detect_reset(&d);
+    prompt_detect_input(&d, "top\r\n", 5, 0);
+    CHECK(d.running && !d.prompt_pending);
+    prompt_detect_output(&d, true, 200);
+    ev = prompt_detect_input(&d, "\r\n", 2, 400);
+    CHECK(ev.done && !ev.start && ev.done_ms == 200);
+    CHECK(!d.running);
+
+    /* Zero delay completes on the next tick. */
+    prompt_detect_reset(&d);
+    prompt_detect_set_delay(&d, 0);
+    ev = prompt_detect_input(&d, "x\r", 2, 100);
+    CHECK(ev.start);
+    prompt_detect_output(&d, true, 150);
+    ev = prompt_detect_tick(&d, 150);
+    CHECK(ev.done && ev.done_ms == 50);
+    prompt_detect_set_delay(&d, 99);
+    CHECK(d.delay_ms == 30000);
+    prompt_detect_set_delay(&d, -5);
+    CHECK(d.delay_ms == 0);
+}
+
+static void test_prompt_match(void) {
+    Config *cfg = xcalloc(1, sizeof(Config));
+    config_defaults(cfg);
+    PlexPromptMatcher *m = prompt_matcher_for_config(cfg);
+    CHECK(m != NULL);
+    Term *t = term_create(6, 80, 100);
+
+    FEED(t, "root@host:~# ");
+    CHECK(term_prompt_line_match(t, m));
+    FEED(t, "ls\r\n");
+    CHECK(!term_prompt_line_match(t, m));
+    FEED(t, "user@host:/var/log$ ");
+    CHECK(term_prompt_line_match(t, m));
+    FEED(t, "\r\n[user@host ~]$ ");
+    CHECK(term_prompt_line_match(t, m));
+    FEED(t, "\r\n[root@host ~] # ");
+    CHECK(term_prompt_line_match(t, m));
+    FEED(t, "\r\nC:\\Users\\alice> ");
+    CHECK(term_prompt_line_match(t, m));
+    FEED(t, "\r\nPS C:\\Users\\alice> ");
+    CHECK(term_prompt_line_match(t, m));
+    FEED(t, "\r\n(venv) PS C:\\Users\\alice> ");
+    CHECK(term_prompt_line_match(t, m));
+    FEED(t, "\r\n(venv) user@host:~$ ");
+    CHECK(term_prompt_line_match(t, m));
+    FEED(t, "\r\n# ");
+    CHECK(term_prompt_line_match(t, m));
+    FEED(t, "\r\nhello world");
+    CHECK(!term_prompt_line_match(t, m));
+    FEED(t, "\r\nroot@host:~# part-of-command");
+    CHECK(!term_prompt_line_match(t, m));
+    FEED(t, "\r\nplain output >");
+    CHECK(!term_prompt_line_match(t, m));
+
+    /* ANSI-colored prompts match on the visible text only. */
+    FEED(t, "\r\n\x1b[32mroot@host\x1b[0m:\x1b[34m~\x1b[0m# ");
+    CHECK(term_prompt_line_match(t, m));
+    term_prompt_matcher_destroy(m);
+
+    /* Custom regexes are trimmed per line, blank/invalid lines are ignored,
+       and match the whole cursor line. */
+    str_copy(cfg->prompt_regexes, sizeof cfg->prompt_regexes,
+             "  ^my-prompt>\\s*$  \r\n\r\nbroken[\r\n^CUSTOM>$");
+    m = prompt_matcher_for_config(cfg);
+    CHECK(m != NULL);
+    FEED(t, "\r\nmy-prompt> ");
+    CHECK(term_prompt_line_match(t, m));
+    FEED(t, "\r\nCUSTOM>");
+    CHECK(term_prompt_line_match(t, m));
+    FEED(t, "\r\nxxCUSTOM>");
+    CHECK(!term_prompt_line_match(t, m));
+    FEED(t, "\r\nCUSTOM> extra");
+    CHECK(!term_prompt_line_match(t, m));
+    term_prompt_matcher_destroy(m);
+    term_destroy(t);
+
+    /* Built-ins remain available with a NULL config. */
+    m = prompt_matcher_for_config(NULL);
+    CHECK(m != NULL);
+    Term *t2 = term_create(4, 60, 100);
+    FEED(t2, "admin@box:~% ");
+    CHECK(term_prompt_line_match(t2, m));
+    term_prompt_matcher_destroy(m);
+    term_destroy(t2);
+    free(cfg);
+}
+
 static void test_keymap(void) {
     int vk = 0;
     bool ctrl = false, shift = false, alt = false;
@@ -745,6 +907,8 @@ static void test_config_options(void) {
     CHECK(def->session_dir[0] == 0);
     CHECK(def->notify_auto_close);
     CHECK(def->notify_timeout_sec == 8);
+    CHECK(def->notify_prompt_delay_sec == 2);
+    CHECK(def->prompt_regexes[0] == 0);
     free(def);
 
     wchar_t alt[MAX_PATH];
@@ -1367,6 +1531,7 @@ static void test_xsh_profile_roundtrip(void) {
     CHECK(p.log_timestamps);
     CHECK(p.forward_x11);
     CHECK_STR_EQ(p.x11_display, "192.0.2.50:2.1");
+    CHECK(p.cmd_detect_mode == PLEX_CMD_DETECT_PROMPT);
     CHECK(p.xsh_utf8);
 
     profile_set_password(&p, "secret-pw", true);
@@ -1375,6 +1540,7 @@ static void test_xsh_profile_roundtrip(void) {
     profile_set_passphrase(&p, "key-pass", true);
     str_copy(p.color_scheme, sizeof p.color_scheme, "classic");
     p.cursor_style = 2;
+    p.cmd_detect_mode = PLEX_CMD_DETECT_OSC133;
     p.log_format = PLEX_LOG_HTML;
     StrBuf err;
     sb_init(&err);
@@ -1394,6 +1560,7 @@ static void test_xsh_profile_roundtrip(void) {
         CHECK(strstr(raw, "Description=测试说明") != NULL);
         CHECK(strstr(raw, "[PlexShell]") != NULL);
         CHECK(strstr(raw, "CursorStyle=2") != NULL);
+        CHECK(strstr(raw, "CmdDetectMode=osc133") != NULL);
         CHECK(strstr(raw, "LogFormat=html") != NULL);
         CHECK(strstr(raw, "ForwardX11=1") != NULL);
         CHECK(strstr(raw, "ForwardToXmanager=0") != NULL);
@@ -1418,6 +1585,7 @@ static void test_xsh_profile_roundtrip(void) {
     CHECK(q.xsh_utf8);
     CHECK_STR_EQ(q.color_scheme, "classic");
     CHECK(q.cursor_style == 2);
+    CHECK(q.cmd_detect_mode == PLEX_CMD_DETECT_OSC133);
     CHECK(q.log_format == PLEX_LOG_HTML);
     CHECK(!q.log_overwrite && q.log_timestamps && q.log_auto);
     CHECK(q.forward_x11);
@@ -2260,6 +2428,8 @@ static void test_settings_and_migration(void) {
     cfg->zmodem_close_on_done = true;
     cfg->notify_auto_close = false;
     cfg->notify_timeout_sec = 15;
+    cfg->notify_prompt_delay_sec = 5;
+    str_copy(cfg->prompt_regexes, sizeof cfg->prompt_regexes, "^my-prompt>\\s*$\n^CUSTOM>$");
     cfg->zmodem_upload_dir[0] = 0;
     str_copy(cfg->zmodem_upload_dir, sizeof cfg->zmodem_upload_dir, "D:\\up");
     str_copy(cfg->word_delimiters, sizeof cfg->word_delimiters, ":");
@@ -2312,6 +2482,8 @@ static void test_settings_and_migration(void) {
         CHECK(strstr(ini, "[Notify]") != NULL);
         CHECK(strstr(ini, "AutoClose=0") != NULL);
         CHECK(strstr(ini, "TimeoutSec=15") != NULL);
+        CHECK(strstr(ini, "PromptDelaySec=5") != NULL);
+        CHECK(strstr(ini, "PromptRegexes=") != NULL);
         CHECK(strstr(ini, "[KeyBinding.0]") != NULL);
         CHECK(strstr(ini, "Combo=Ctrl+Shift+K") != NULL);
         CHECK(strstr(ini, "Param=echo hi\\n") != NULL);
@@ -2332,6 +2504,8 @@ static void test_settings_and_migration(void) {
     CHECK(back->mouse_middle == 2 && back->mouse_right == 0);
     CHECK(back->copy_on_select && back->zmodem_close_on_done);
     CHECK(!back->notify_auto_close && back->notify_timeout_sec == 15);
+    CHECK(back->notify_prompt_delay_sec == 5);
+    CHECK_STR_EQ(back->prompt_regexes, "^my-prompt>\\s*$\n^CUSTOM>$");
     CHECK_STR_EQ(back->zmodem_upload_dir, "D:\\up");
     CHECK_STR_EQ(back->word_delimiters, ":");
     CHECK(back->scrollback_lines == 5000);
@@ -2448,6 +2622,8 @@ int main(void) {
     test_term();
     test_term_osc133();
     test_shell_integration();
+    test_prompt_detect();
+    test_prompt_match();
     test_term_search();
     test_keymap();
     test_config_options();

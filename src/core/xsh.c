@@ -912,6 +912,9 @@ int xsh_profile_load(const wchar_t *path, Profile *p, bool *id_added_out) {
     }
     int cs = parse_int_field(ini_get(doc, "PlexShell", "CursorStyle"), 0);
     p->cursor_style = (cs < 0 || cs > 2) ? 0 : cs;
+    v = ini_get(doc, "PlexShell", "CmdDetectMode");
+    if (v && (str_ieq(v, "osc133") || strcmp(v, "1") == 0)) p->cmd_detect_mode = PLEX_CMD_DETECT_OSC133;
+    else p->cmd_detect_mode = PLEX_CMD_DETECT_PROMPT;
 
     p->log_auto = field_bool(ini_get(doc, "LOGGING", "AutoStart"), false);
     if ((v = ini_get(doc, "LOGGING", "FilePath")) != NULL && v[0]) {
@@ -1252,6 +1255,8 @@ bool xsh_profile_write(const wchar_t *path, const Profile *p, bool prefer_utf8, 
     }
     if (p->log_format == PLEX_LOG_HTML) ini_set(doc, "PlexShell", "LogFormat", "html");
     else ini_remove(doc, "PlexShell", "LogFormat");
+    if (p->cmd_detect_mode == PLEX_CMD_DETECT_OSC133) ini_set(doc, "PlexShell", "CmdDetectMode", "osc133");
+    else ini_remove(doc, "PlexShell", "CmdDetectMode");
     set_or_remove(doc, "PlexShell", "LogDir", p->log_dir);
     if (p->log_raw) ini_set(doc, "PlexShell", "LogRaw", "1");
     else ini_remove(doc, "PlexShell", "LogRaw");

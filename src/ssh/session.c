@@ -5,6 +5,8 @@
 #include "core/zmodem.h"
 #include "core/login_script.h"
 #include "core/shell_integration.h"
+#include "core/prompt_detect.h"
+#include "core/prompt_match.h"
 
 #include <libssh2.h>
 #include <process.h>
@@ -204,6 +206,10 @@ struct Session {
     volatile LONG sii_user_input;
     ShellIntroFilter sii_filter;
     StrBuf sii_clean;
+
+    /* Prompt-regex command detection (worker thread only). */
+    PromptDetect pcmd;
+    PlexPromptMatcher *prompt_matcher;
 };
 
 static INIT_ONCE g_net_once = INIT_ONCE_STATIC_INIT;
@@ -234,21 +240,57 @@ static void post_event(Session *s, int type, int state, int code, const char *te
     }
 }
 
-static void post_cmd_event(Session *s, const TermCmdEvent *ce) {
-    if (!s->notify || !ce) return;
+static void post_cmd_state(Session *s, int code, int state, uint64_t cmd_ms) {
+    if (!s->notify) return;
     SessionEvent *ev = xcalloc(1, sizeof *ev);
     ev->type = SEV_CMD;
-    ev->code = ce->kind == TERM_CMD_EVENT_DONE ? PLEX_CMD_EV_DONE : PLEX_CMD_EV_START;
-    ev->state = ce->exit_code;
-    ev->cmd_ms = ce->duration_ms;
+    ev->code = code;
+    ev->state = state;
+    ev->cmd_ms = cmd_ms;
     if (!PostMessageW(s->notify, PLEX_WM_SESSION_EVENT, 0, (LPARAM)ev)) {
         free(ev);
     }
 }
 
+static void post_cmd_event(Session *s, const TermCmdEvent *ce) {
+    if (!s->notify || !ce) return;
+    post_cmd_state(s, ce->kind == TERM_CMD_EVENT_DONE ? PLEX_CMD_EV_DONE : PLEX_CMD_EV_START, ce->exit_code,
+                   ce->duration_ms);
+}
+
 static void post_term_cmd_events(Session *s) {
     TermCmdEvent ce;
-    while (term_take_cmd_event(s->term, &ce)) post_cmd_event(s, &ce);
+    while (term_take_cmd_event(s->term, &ce)) {
+        if (s->profile.cmd_detect_mode == PLEX_CMD_DETECT_OSC133) post_cmd_event(s, &ce);
+    }
+}
+
+static bool pcmd_enabled(const Session *s) {
+    return s->profile.cmd_detect_mode != PLEX_CMD_DETECT_OSC133;
+}
+
+static void pcmd_emit(Session *s, const PromptDetectEvent *pe) {
+    if (pe->done) post_cmd_state(s, PLEX_CMD_EV_DONE, -1, pe->done_ms);
+    if (pe->start) post_cmd_state(s, PLEX_CMD_EV_START, 0, 0);
+}
+
+static void pcmd_on_input(Session *s, const char *data, size_t len) {
+    if (!pcmd_enabled(s) || !data || !len) return;
+    PromptDetectEvent pe = prompt_detect_input(&s->pcmd, data, len, now_ms());
+    pcmd_emit(s, &pe);
+}
+
+static void pcmd_on_output(Session *s) {
+    if (!pcmd_enabled(s) || !s->pcmd.running || !s->prompt_matcher) return;
+    bool match = term_prompt_line_match(s->term, s->prompt_matcher);
+    PromptDetectEvent pe = prompt_detect_output(&s->pcmd, match, now_ms());
+    pcmd_emit(s, &pe);
+}
+
+static void pcmd_tick(Session *s) {
+    if (!pcmd_enabled(s)) return;
+    PromptDetectEvent pe = prompt_detect_tick(&s->pcmd, now_ms());
+    pcmd_emit(s, &pe);
 }
 
 static void post_zmodem_event(Session *s, int code, int state, const char *text, const char *name, uint64_t done,
@@ -464,6 +506,8 @@ static Session *session_alloc(const Profile *profile, const Config *cfg, HWND no
     s->logger = logger_create();
     shell_intro_filter_reset(&s->sii_filter);
     sb_init(&s->sii_clean);
+    prompt_detect_init(&s->pcmd, cfg ? cfg->notify_prompt_delay_sec : 2);
+    if (pcmd_enabled(s)) s->prompt_matcher = prompt_matcher_for_config(cfg);
     return s;
 }
 
@@ -521,6 +565,7 @@ void session_start(Session *s) {
     s->sii_connect_ms = 0;
     s->sii_last_out_ms = 0;
     shell_intro_filter_reset(&s->sii_filter);
+    prompt_detect_reset(&s->pcmd);
     EnterCriticalSection(&s->cs);
     s->input_len = 0;
     s->resize_pending = false;
@@ -565,6 +610,7 @@ void session_destroy(Session *s) {
     logger_destroy(s->logger);
     free(s->input);
     sb_free(&s->sii_clean);
+    term_prompt_matcher_destroy(s->prompt_matcher);
     if (s->wake_event) CloseHandle(s->wake_event);
     if (s->cancel_event) CloseHandle(s->cancel_event);
     if (s->prompt_event) CloseHandle(s->prompt_event);
@@ -2804,6 +2850,7 @@ static void tel_emit(Session *s, const char *data, size_t n, OutBuf *out, StrBuf
     if (term_take_title(s->term, title, sizeof title)) post_event(s, SEV_TITLE, 0, 0, title);
     if (term_take_bell(s->term)) post_event(s, SEV_BELL, 0, 0, NULL);
     post_term_cmd_events(s);
+    pcmd_on_output(s);
     sb_clear(tmp);
     term_drain_output(s->term, tmp);
     if (tmp->len) ob_append(out, tmp->data, tmp->len);
@@ -3038,6 +3085,7 @@ static void run_telnet(Session *s, SOCKET sock, int *end_state, char *end_text, 
                 if (memchr(s->input, 0x03, s->input_len)) zm_abort_req = true;
                 s->input_len = 0;
             } else {
+                pcmd_on_input(s, s->input, s->input_len);
                 tel_append(&out, (const unsigned char *)s->input, s->input_len);
                 s->input_len = 0;
             }
@@ -3049,6 +3097,7 @@ static void run_telnet(Session *s, SOCKET sock, int *end_state, char *end_text, 
         }
         zm_poll_upload_req(s, &out);
         login_script_tick(s, &out);
+        pcmd_tick(s);
 
         while (out.off < out.len) {
             size_t rem = out.len - out.off;
@@ -3361,6 +3410,7 @@ static void run_serial(Session *s, int *end_state, char *end_text, size_t end_ca
                 if (memchr(s->input, 0x03, s->input_len)) zm_abort_req = true;
                 s->input_len = 0;
             } else {
+                pcmd_on_input(s, s->input, s->input_len);
                 ob_append(&out, s->input, s->input_len);
                 s->input_len = 0;
             }
@@ -3372,6 +3422,7 @@ static void run_serial(Session *s, int *end_state, char *end_text, size_t end_ca
         }
         zm_poll_upload_req(s, &out);
         login_script_tick(s, &out);
+        pcmd_tick(s);
 
         if (out.len > out.off) {
             DWORD werr = 0;
@@ -3602,6 +3653,7 @@ static void ssh_emit_term(Session *s, const char *data, size_t len, StrBuf *tmp,
     if (term_take_title(s->term, title, sizeof title)) post_event(s, SEV_TITLE, 0, 0, title);
     if (term_take_bell(s->term)) post_event(s, SEV_BELL, 0, 0, NULL);
     post_term_cmd_events(s);
+    pcmd_on_output(s);
     term_drain_output(s->term, tmp);
     if (tmp->len) {
         ob_append(out, tmp->data, tmp->len);
@@ -4191,11 +4243,12 @@ static unsigned __stdcall worker_main(void *arg) {
     login_script_begin(s);
 
 connected:
-    s->sii_allowed = true;
+    s->sii_allowed = s->profile.cmd_detect_mode == PLEX_CMD_DETECT_OSC133;
     s->sii_sent = false;
     s->sii_connect_ms = now_ms();
     s->sii_last_out_ms = 0;
     shell_intro_filter_reset(&s->sii_filter);
+    prompt_detect_reset(&s->pcmd);
     fwd_apply_profile_rules(s, sh);
     ZmodemIo zio;
     zio.s = s;
@@ -4343,6 +4396,7 @@ connected:
                 if (memchr(s->input, 0x03, s->input_len)) zm_abort_req = true;
                 s->input_len = 0;
             } else {
+                pcmd_on_input(s, s->input, s->input_len);
                 ob_append(&out, s->input, s->input_len);
                 s->input_len = 0;
                 progress = true;
@@ -4385,6 +4439,7 @@ connected:
         }
         zm_poll_upload_req(s, &out);
         login_script_tick(s, &out);
+        pcmd_tick(s);
         while (out.off < out.len) {
             ssize_t wn = 0;
             int wr = 0; /* 0 = EAGAIN/would block, 1 = wrote data, 2 = fatal */
@@ -4486,6 +4541,8 @@ connected:
         else if ((s->sii_allowed && !s->sii_sent) || shell_intro_filter_active(&s->sii_filter)) wait_ms = 20;
         else if (s->login_script_active) wait_ms = 20;
         else wait_ms = 200;
+        unsigned pcmd_wait = 0;
+        if (prompt_detect_wait_ms(&s->pcmd, now_ms(), &pcmd_wait) && pcmd_wait < wait_ms) wait_ms = pcmd_wait;
         WaitForMultipleObjects(nw, waits, FALSE, wait_ms);
         shared_clear_net_events(sh);
     }

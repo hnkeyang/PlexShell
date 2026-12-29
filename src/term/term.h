@@ -41,6 +41,13 @@ void term_feed(Term *t, const char *data, size_t len);
 /* True when the live-screen cursor sits after visible text on its line
    (used to tell that an interactive shell prompt has been drawn). */
 bool term_cursor_line_has_text(Term *t);
+
+/* Compiled set of prompt regexes matched against the full trimmed cursor
+   line of the live screen (used by prompt-matching command detection). */
+typedef struct PlexPromptMatcher PlexPromptMatcher;
+PlexPromptMatcher *term_prompt_matcher_create(const char *const *patterns, int count);
+void term_prompt_matcher_destroy(PlexPromptMatcher *m);
+bool term_prompt_line_match(Term *t, const PlexPromptMatcher *m);
 void term_apply_theme(Term *t);
 void term_apply_theme_of(Term *t, const PlexTheme *theme);
 void term_resize(Term *t, int rows, int cols);
