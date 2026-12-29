@@ -164,6 +164,7 @@ struct Session {
     int zm_scan_state;
     unsigned char zm_scan_buf[32];
     size_t zm_scan_len;
+    uint64_t zm_scan_since; /* when the current scan buffer became pending */
     uint64_t zm_suppress_until;
     char zm_dir[1024]; /* download destination directory (UTF-8) */
     bool zm_done_posted;
@@ -2748,6 +2749,8 @@ typedef struct {
 } ZmodemIo;
 
 static void zm_reset_scan(Session *s);
+static void zm_flush_stale_scan(Session *s, StrBuf *tmp, OutBuf *out);
+static void ssh_emit_term(Session *s, const char *data, size_t len, StrBuf *tmp, OutBuf *out);
 static void zm_finish_and_notify(Session *s);
 static bool zm_settle_finished(Session *s);
 static void zm_check_fin_timeout(Session *s);
@@ -2971,6 +2974,7 @@ static void run_telnet(Session *s, SOCKET sock, int *end_state, char *end_text, 
             zm_settle_finished(s);
         }
         zm_check_fin_timeout(s);
+        zm_flush_stale_scan(s, &tmp, &out);
 
         bool rp = false;
         int rcols = 0, rrows = 0;
@@ -3309,6 +3313,7 @@ static void run_serial(Session *s, int *end_state, char *end_text, size_t end_ca
             zm_settle_finished(s);
         }
         zm_check_fin_timeout(s);
+        zm_flush_stale_scan(s, &tmp, &out);
 
         bool zm_abort_req = false;
         EnterCriticalSection(&s->cs);
@@ -3462,6 +3467,30 @@ static void zm_post_done(Session *s, Zmodem *z) {
 static void zm_reset_scan(Session *s) {
     s->zm_scan_state = 0;
     s->zm_scan_len = 0;
+    s->zm_scan_since = 0;
+}
+
+/* A held ZMODEM candidate (for example a lone '*') must not stay buffered
+   forever: once no follow-up bytes arrive within the short hold window, send
+   it to the terminal so ordinary text appears immediately. */
+#define PLEX_ZM_SCAN_HOLD_MS 100
+
+static void zm_flush_stale_scan(Session *s, StrBuf *tmp, OutBuf *out) {
+    if (!s || s->zm || s->zm_scan_state == 0 || s->zm_scan_len == 0) {
+        if (s && !s->zm) s->zm_scan_since = 0;
+        return;
+    }
+    uint64_t now = now_ms();
+    if (!s->zm_scan_since) {
+        s->zm_scan_since = now;
+        return;
+    }
+    if (now - s->zm_scan_since < PLEX_ZM_SCAN_HOLD_MS) return;
+    unsigned char held[sizeof s->zm_scan_buf];
+    size_t held_len = s->zm_scan_len;
+    memcpy(held, s->zm_scan_buf, held_len);
+    zm_reset_scan(s);
+    ssh_emit_term(s, (const char *)held, held_len, tmp, out);
 }
 
 static void zm_notify_done_once(Session *s) {
@@ -3755,6 +3784,7 @@ static void zm_process_stream(Session *s, const unsigned char *data, size_t len,
                 s->zm_scan_len = 0;
             }
             s->zm_scan_state = 0;
+            s->zm_scan_since = 0;
             if (b == '*') {
                 s->zm_scan_buf[0] = b;
                 s->zm_scan_len = 1;
@@ -3764,6 +3794,11 @@ static void zm_process_stream(Session *s, const unsigned char *data, size_t len,
             }
             i++;
         }
+    }
+    if (s->zm_scan_state != 0 && s->zm_scan_len > 0) {
+        if (!s->zm_scan_since) s->zm_scan_since = now_ms();
+    } else {
+        s->zm_scan_since = 0;
     }
 }
 
@@ -4201,6 +4236,7 @@ connected:
             zm_settle_finished(s);
         }
         zm_check_fin_timeout(s);
+        zm_flush_stale_scan(s, &tmp, &out);
 
         /* 2. Queue resize requests. */
         bool rp = false;
@@ -4350,6 +4386,7 @@ connected:
         DWORD wait_ms;
         if (s->zm) wait_ms = 50;
         else if (pending_out || truncated || shared_refs > 1 || fwd_active) wait_ms = 5;
+        else if (s->zm_scan_state != 0) wait_ms = 10;
         else if (s->login_script_active) wait_ms = 20;
         else wait_ms = 200;
         WaitForMultipleObjects(nw, waits, FALSE, wait_ms);
