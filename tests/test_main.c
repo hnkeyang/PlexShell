@@ -18,6 +18,7 @@
 #include "core/prompt_match.h"
 #include "core/encoding.h"
 #include "core/xftp.h"
+#include "core/ping.h"
 #include "core/style.h"
 #include "term/term.h"
 #include <vterm_keycodes.h>
@@ -2888,6 +2889,71 @@ static void test_xftp_session(void) {
     }
 }
 
+typedef struct {
+    StrBuf sb;
+    int calls;
+} PingCapture;
+
+static void ping_capture_cb(void *ctx, const char *text) {
+    PingCapture *c = (PingCapture *)ctx;
+    c->calls++;
+    sb_append_str(&c->sb, text);
+}
+
+static void test_ping_args(void) {
+    PingOptions o;
+    char err[320] = "";
+    CHECK(ping_parse_args("192.168.1.1", &o, err, sizeof err));
+    CHECK_STR_EQ(o.host, "192.168.1.1");
+    CHECK(o.count == PLEX_PING_DEFAULT_COUNT && o.timeout_ms == PLEX_PING_DEFAULT_TIMEOUT_MS);
+    CHECK(ping_parse_args("  -n 2   192.168.1.1 ", &o, err, sizeof err));
+    CHECK(o.count == 2);
+    CHECK_STR_EQ(o.host, "192.168.1.1");
+    CHECK(ping_parse_args("-c 3 -w 500 example.com", &o, err, sizeof err));
+    CHECK(o.count == 3 && o.timeout_ms == 500);
+    CHECK_STR_EQ(o.host, "example.com");
+    CHECK(ping_parse_args("/n 1 /4 host", &o, err, sizeof err));
+    CHECK(o.count == 1 && strcmp(o.host, "host") == 0);
+    CHECK(!ping_parse_args("", &o, err, sizeof err));
+    CHECK(strstr(err, "用法") != NULL);
+    CHECK(!ping_parse_args("-n 0 host", &o, err, sizeof err));
+    CHECK(strstr(err, "次数") != NULL);
+    CHECK(!ping_parse_args("-n 999 host", &o, err, sizeof err));
+    CHECK(!ping_parse_args("-w 50 host", &o, err, sizeof err));
+    CHECK(!ping_parse_args("-x host", &o, err, sizeof err));
+    CHECK(!ping_parse_args("a b", &o, err, sizeof err));
+    CHECK(!ping_parse_args("-6 ::1", &o, err, sizeof err));
+
+    PingCapture cap;
+    memset(&cap, 0, sizeof cap);
+    sb_init(&cap.sb);
+    PingOptions lo;
+    CHECK(ping_parse_args("-n 1 -w 1000 127.0.0.1", &lo, err, sizeof err));
+    bool reached = ping_run(&lo, NULL, ping_capture_cb, &cap);
+    CHECK(reached);
+    CHECK(cap.calls > 0);
+    CHECK(cap.sb.data != NULL);
+    if (cap.sb.data) {
+        CHECK(strstr(cap.sb.data, "正在 Ping 127.0.0.1 [127.0.0.1]") != NULL);
+        CHECK(strstr(cap.sb.data, "已发送 = 1") != NULL);
+        CHECK(strstr(cap.sb.data, "已接收 = 1") != NULL);
+        CHECK(strstr(cap.sb.data, "丢失 = 0 (0% 丢失)") != NULL);
+    }
+    sb_free(&cap.sb);
+
+    /* A pre-signaled cancel event stops before sending any request. */
+    PingCapture cap2;
+    memset(&cap2, 0, sizeof cap2);
+    sb_init(&cap2.sb);
+    HANDLE ev = CreateEventW(NULL, TRUE, TRUE, NULL);
+    CHECK(ev != NULL);
+    CHECK(ping_parse_args("-n 3 -w 100 127.0.0.1", &lo, err, sizeof err));
+    CHECK(!ping_run(&lo, ev, ping_capture_cb, &cap2));
+    CHECK(cap2.sb.data && strstr(cap2.sb.data, "已发送 = 0") != NULL);
+    sb_free(&cap2.sb);
+    if (ev) CloseHandle(ev);
+}
+
 int main(void) {
     init_tmp();
     test_util();
@@ -2917,6 +2983,7 @@ int main(void) {
     test_font_size_presets();
     test_theme_presets();
     test_xftp_session();
+    test_ping_args();
     test_zmodem();
     printf("plex_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

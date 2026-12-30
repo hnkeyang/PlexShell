@@ -15,6 +15,7 @@
    handler has returned (destroying the pane synchronously from WM_KEYDOWN/WM_CHAR
    leaves the pane window proc touching freed memory). */
 #define PLEX_WM_LOCAL_EXIT (WM_APP + 12)
+#define PLEX_WM_LOCAL_PING (WM_APP + 13)
 
 typedef struct Renderer Renderer;
 typedef struct Pane Pane;
@@ -91,6 +92,10 @@ struct Pane {
     char local_hist_saved[512];
     bool local_need_greet;
     bool local_exit_pending;
+    bool local_ping_running;
+    unsigned local_ping_gen;
+    HANDLE local_ping_thread;
+    HANDLE local_ping_cancel;
 
     /* Password retry prompt shown in the local shell after a failed password auth. */
     bool pw_retry;

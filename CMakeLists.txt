@@ -41,12 +41,13 @@ add_library(plexcore STATIC
     src/core/prompt_detect.c
     src/core/prompt_match.c
     src/core/xftp.c
+    src/core/ping.c
     src/term/term.c
 )
 target_include_directories(plexcore PUBLIC src)
 target_compile_definitions(plexcore PUBLIC ${PLEX_COMMON_DEFS})
 target_compile_options(plexcore PRIVATE ${PLEX_WARNINGS})
-target_link_libraries(plexcore PUBLIC deps crypt32 bcrypt shell32 ole32 uuid user32 advapi32)
+target_link_libraries(plexcore PUBLIC deps crypt32 bcrypt shell32 ole32 uuid user32 advapi32 iphlpapi)
 
 # ---------------- application ----------------
 set(CMAKE_RC_FLAGS "${CMAKE_RC_FLAGS} -c 65001")

@@ -1,6 +1,7 @@
 #include "ui/app.h"
 #include "ui/notify.h"
 #include "core/keymap.h"
+#include "core/ping.h"
 #include "core/style.h"
 #include "core/util.h"
 #include "term/term.h"
@@ -294,6 +295,118 @@ static void sb_append_padded(StrBuf *sb, const char *s, int width) {
     sb_append_str(sb, "  ");
 }
 
+/* ---------------- local shell ping (ICMP, worker thread) ---------------- */
+
+typedef struct {
+    unsigned gen;
+    bool done;
+    char *text;
+} LocalPingMsg;
+
+typedef struct {
+    HWND hwnd;
+    HANDLE cancel;
+    unsigned gen;
+    PingOptions opts;
+} LocalPingJob;
+
+typedef struct {
+    HWND hwnd;
+    unsigned gen;
+} LocalPingPost;
+
+static void local_ping_post(HWND hwnd, unsigned gen, bool done, char *text) {
+    if (!hwnd) {
+        free(text);
+        return;
+    }
+    LocalPingMsg *m = xcalloc(1, sizeof *m);
+    if (!m) {
+        free(text);
+        return;
+    }
+    m->gen = gen;
+    m->done = done;
+    m->text = text;
+    if (!PostMessageW(hwnd, PLEX_WM_LOCAL_PING, 0, (LPARAM)m)) {
+        free(m->text);
+        free(m);
+    }
+}
+
+static void local_ping_line_cb(void *ctx, const char *text) {
+    LocalPingPost *pp = (LocalPingPost *)ctx;
+    if (!pp || !text) return;
+    size_t n = strlen(text);
+    char *copy = xmalloc(n + 1);
+    if (!copy) return;
+    memcpy(copy, text, n + 1);
+    local_ping_post(pp->hwnd, pp->gen, false, copy);
+}
+
+static DWORD WINAPI local_ping_thread_proc(LPVOID arg) {
+    LocalPingJob *job = (LocalPingJob *)arg;
+    if (!job) return 0;
+    LocalPingPost pp = {job->hwnd, job->gen};
+    ping_run(&job->opts, job->cancel, local_ping_line_cb, &pp);
+    if (job->cancel) CloseHandle(job->cancel);
+    job->cancel = NULL;
+    local_ping_post(job->hwnd, job->gen, true, NULL);
+    free(job);
+    return 0;
+}
+
+static void local_ping_abort(Pane *p) {
+    if (!p) return;
+    if (!p->local_ping_running && !p->local_ping_thread) return;
+    p->local_ping_gen++;
+    if (p->local_ping_cancel) SetEvent(p->local_ping_cancel);
+    p->local_ping_cancel = NULL; /* owned and closed by the worker thread */
+    if (p->local_ping_thread) {
+        CloseHandle(p->local_ping_thread);
+        p->local_ping_thread = NULL;
+    }
+    p->local_ping_running = false;
+}
+
+static bool local_cmd_ping(Pane *p, const char *args) {
+    PingOptions opts;
+    char err[320] = "";
+    if (!ping_parse_args(args, &opts, err, sizeof err)) {
+        local_puts(p, err);
+        local_puts(p, "\r\n");
+        return false;
+    }
+    if (p->local_ping_running) return false;
+    HANDLE cancel = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!cancel) {
+        local_puts(p, "无法启动 ping。\r\n");
+        return false;
+    }
+    LocalPingJob *job = xcalloc(1, sizeof *job);
+    if (!job) {
+        CloseHandle(cancel);
+        local_puts(p, "无法启动 ping。\r\n");
+        return false;
+    }
+    job->hwnd = p->hwnd;
+    job->cancel = cancel;
+    job->gen = p->local_ping_gen;
+    job->opts = opts;
+    DWORD tid = 0;
+    HANDLE thread = CreateThread(NULL, 0, local_ping_thread_proc, job, 0, &tid);
+    if (!thread) {
+        free(job);
+        CloseHandle(cancel);
+        local_puts(p, "无法启动 ping。\r\n");
+        return false;
+    }
+    p->local_ping_thread = thread;
+    p->local_ping_cancel = cancel;
+    p->local_ping_running = true;
+    return true;
+}
+
 static void local_cmd_help(Pane *p) {
     local_puts(p,
                "可用命令:\r\n"
@@ -301,6 +414,7 @@ static void local_cmd_help(Pane *p) {
                "  ssh <host> [port]   直接连接主机（未指定的端口/用户名/密码等沿用名为 default 的会话，\r\n"
                "                      例如 ssh 192.168.23.6 或 ssh user@192.168.23.6 22）\r\n"
                "  telnet <host> [port] 使用 Telnet 协议连接主机（默认端口 23）\r\n"
+               "  ping [-n 次数] <host> 测试主机是否可达（ICMP，默认 4 次；-w 可设超时毫秒）\r\n"
                "  open <名称|序号>    连接已保存的会话\r\n"
                "  clear               清除屏幕\r\n"
                "  new                 新建会话属性\r\n"
@@ -530,7 +644,7 @@ static void local_request_exit(Pane *p) {
 }
 
 static void local_execute(Pane *p) {
-    if (!p || !p->local_term || p->local_exit_pending) return;
+    if (!p || !p->local_term || p->local_exit_pending || p->local_ping_running) return;
     char line[1024];
     memcpy(line, p->local_line, (size_t)p->local_len);
     line[p->local_len] = 0;
@@ -554,6 +668,8 @@ static void local_execute(Pane *p) {
             started = local_cmd_ssh(p, s);
         } else if (str_ieq(cmd, "telnet")) {
             started = local_cmd_telnet(p, s);
+        } else if (str_ieq(cmd, "ping")) {
+            started = local_cmd_ping(p, s);
         } else if (str_ieq(cmd, "open")) {
             started = local_cmd_open(p, s);
         } else if (str_ieq(cmd, "clear") || str_ieq(cmd, "cls")) {
@@ -640,6 +756,24 @@ static void local_delete(Pane *p) {
 
 static bool local_on_keydown(Pane *p, WPARAM vk) {
     if (p->local_exit_pending) return true;
+    if (p->local_ping_running) {
+        switch (vk) {
+            case VK_RETURN:
+            case VK_BACK:
+            case VK_DELETE:
+            case VK_LEFT:
+            case VK_RIGHT:
+            case VK_HOME:
+            case VK_END:
+            case VK_UP:
+            case VK_DOWN:
+            case VK_TAB:
+            case VK_ESCAPE:
+                return true;
+            default:
+                return false;
+        }
+    }
     if (p->pw_retry) {
         switch (vk) {
             case VK_RETURN:
@@ -711,6 +845,10 @@ static bool local_on_keydown(Pane *p, WPARAM vk) {
 
 static void local_on_char(Pane *p, wchar_t ch) {
     if (ch == 0 || p->local_exit_pending) return;
+    if (p->local_ping_running) {
+        if (ch == 0x03 && p->local_ping_cancel) SetEvent(p->local_ping_cancel);
+        return;
+    }
     if (p->pw_retry) {
         if (ch >= 1 && ch < 0x20) {
             switch (ch) {
@@ -1340,6 +1478,7 @@ static void pane_drain_events(Pane *p) {
 
 void pane_disconnect(Pane *p, bool user) {
     if (!p) return;
+    local_ping_abort(p);
     if (p->session) {
         session_disconnect(p->session);
     }
@@ -1361,6 +1500,7 @@ void pane_disconnect(Pane *p, bool user) {
 }
 
 static void pane_reset_for_connect(Pane *p, const Profile *prof) {
+    local_ping_abort(p);
     if (p->session) {
         session_destroy(p->session);
         p->session = NULL;
@@ -2691,6 +2831,27 @@ static LRESULT CALLBACK pane_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_DESTROY:
             if (p) SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             return 0;
+        case PLEX_WM_LOCAL_PING: {
+            LocalPingMsg *m = (LocalPingMsg *)lp;
+            if (m) {
+                if (p && m->gen == p->local_ping_gen) {
+                    if (m->text && pane_showing_local(p) && p->local_term) local_puts(p, m->text);
+                    if (m->done && p->local_ping_running) {
+                        p->local_ping_running = false;
+                        p->local_ping_cancel = NULL; /* worker closed the event */
+                        if (p->local_ping_thread) {
+                            CloseHandle(p->local_ping_thread);
+                            p->local_ping_thread = NULL;
+                        }
+                        if (pane_showing_local(p) && p->local_term) local_print_prompt(p);
+                    }
+                    if (m->text) pane_invalidate(p);
+                }
+                free(m->text);
+                free(m);
+            }
+            return 0;
+        }
         case PLEX_WM_SESSION_EVENT: {
             SessionEvent *ev = (SessionEvent *)lp;
             if (p && ev) pane_handle_event(p, ev);
@@ -2759,6 +2920,7 @@ Pane *pane_create(Tab *tab, HWND parent, int pane_id) {
 
 void pane_destroy(Pane *p) {
     if (!p) return;
+    local_ping_abort(p);
     notify_pane_destroyed(p);
     dialogs_find_close_for_pane(p);
     dialogs_zmodem_close(p);
@@ -2775,6 +2937,13 @@ void pane_destroy(Pane *p) {
         MSG msg;
         while (PeekMessageW(&msg, p->hwnd, PLEX_WM_SESSION_EVENT, PLEX_WM_SESSION_EVENT, PM_REMOVE)) {
             free((void *)msg.lParam);
+        }
+        while (PeekMessageW(&msg, p->hwnd, PLEX_WM_LOCAL_PING, PLEX_WM_LOCAL_PING, PM_REMOVE)) {
+            LocalPingMsg *m = (LocalPingMsg *)msg.lParam;
+            if (m) {
+                free(m->text);
+                free(m);
+            }
         }
         DestroyWindow(p->hwnd);
         p->hwnd = NULL;
