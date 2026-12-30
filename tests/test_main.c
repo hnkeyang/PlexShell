@@ -2882,10 +2882,13 @@ static void test_xftp_session(void) {
     CHECK(cdir[0] == 0);
 
     wchar_t exe[MAX_PATH] = L"";
-    CHECK(xftp_find_exe(exe, MAX_PATH));
-    if (exe[0]) {
+    bool found = xftp_find_exe(exe, MAX_PATH);
+    if (found) {
         CHECK(GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES);
         CHECK(wcsstr(exe, L"Xftp.exe") != NULL || wcsstr(exe, L"xftp.exe") != NULL);
+    } else {
+        /* Xftp is optional (e.g. GitHub Actions runners); absence must be reported cleanly. */
+        CHECK(exe[0] == 0);
     }
 }
 
