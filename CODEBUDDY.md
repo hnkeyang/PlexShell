@@ -32,7 +32,7 @@ cmake --build build
 ./build/plex_tests.exe
 ```
 
-- 期望测试输出：`plex_tests: 907 checks, 0 failures`。
+- 期望测试输出：`plex_tests: 1040 checks, 0 failures`。
 - 构建产物：`build/PlexShell.exe`（主程序）、`build/plex_tests.exe`（单元测试）。
 - **每次编译完成后都要安装到 `D:\apps\PlexShell\PlexShell.exe`**：先结束正在运行的 `PlexShell` 进程，再复制 `build\PlexShell.exe` 覆盖该文件（单测通过后执行）。
 - 首次配置前需安装 MSYS2 包：`mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,libssh2,openssl,libvterm}`。
@@ -60,6 +60,7 @@ src/
     login_script.c/.h 登录脚本：Expect/Send 流式匹配器、脚本文件读取与命令行切分
     shell_integration.c/.h 自动注入 Shell Integration：引导命令文本（bash/zsh Hook OSC 133）与回显过滤 ShellIntroFilter
     style.h          经典浅色主题颜色、尺寸常量
+    encoding.c/.h    终端字符编码表与增量 UTF-8 互转（远程字节 ↔ UTF-8；GBK/GB18030/Big5/Shift_JIS 等）
   term/
     term.c/.h        libvterm 封装、滚动缓冲、快照、输入/鼠标编码、复制与选词、粘贴标记
   ssh/
@@ -69,10 +70,10 @@ src/
     pane.c           PlexPane 终端窗格：键盘/IME/鼠标/剪贴板/右键菜单/会话事件
     chrome.c         自绘控件：工具栏、标签栏、会话管理器、状态栏、TabView、分隔条
     render.c         Direct2D / DirectWrite 终端渲染（Consolas + 微软雅黑 CJK 回退）
-    dialogs.c        会话属性/快速连接/选项(常规/键盘和鼠标/ZMODEM)/按键对应编辑/启动会话选择/密码提示/主机密钥确认/文件选择(含多选)/目录选择
+    dialogs.c        会话属性/快速连接/选项(常规/键盘和鼠标/ZMODEM)/按键对应编辑/启动会话选择/字体选择(更改字体)/密码提示/主机密钥确认/文件选择(含多选)/目录选择
     notify.c/.h      右下角“命令执行完成提醒”弹窗（置顶无边框自绘、8 秒自动关闭、悬停暂停、点击切换终端）
     resource.h、resources.rc、resources.manifest
-tests/test_main.c    单元测试（当前 907 项检查）
+tests/test_main.c    单元测试（当前 1040 项检查）
 docs/design.md       第一阶段详细设计文档（13 章）
 README.md            使用说明、快捷键、配置路径与路线图
 ```
@@ -91,6 +92,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 - **安全**：`.xsh` 的 `Password=` / `Passphrase=` 字段使用与 Xshell 5.1/5.2 兼容的加密（RC4 密钥 = `SHA256(当前 Windows 用户 SID)`，密文 = RC4(明文) ‖ SHA256(明文)，Base64）保存，不落明文；读取兼容 Xshell 5.3–7.0（`SHA256(用户名+SID)`）、5.1/5.2、7.1 反转变体及更早固定密钥版本；内存中的 `Profile.password_enc` / `passphrase_enc` 仍为 DPAPI+Base64 瞬态值（仅用于对话框/会话传递，不写入磁盘）。`known_hosts` 使用 BCrypt SHA-256 指纹 `SHA256:<base64无填充>`，未知主机弹窗确认，密钥不匹配直接拒绝。
 - **持久化与会话目录**：默认数据目录 `%APPDATA%\PlexShell`（`PLEXSHELL_DATA_DIR` 可覆盖）；全局设置存 `settings.ini`；会话存 `<会话目录>/<文件夹>/<名称>.xsh`（子目录即文件夹，`Links` 目录即链接栏，`folder.ini` 标记文件夹，最大会话数 `PLEX_MAX_PROFILES=1024`）。`profile_add/update/delete` 直接落盘/移动/删除 `.xsh`；不再读取或迁移旧 `settings.json`、`sessions.json`。`.xsh` 保留未知节/键与顺序，`[SessionInfo]` 写 PlexShell 自己的 `Version=0.1.0` / `Description=PlexShell session file`，`[PlexShell]` 仅存少量专有字段（`Id`、`KeyPath`、`ColorScheme`、`CursorStyle`、`LogFormat`、`LogDir`、`LogRaw`、`LogPromptPath`、`ProxyType`、`ProxyHost`、`ProxyPort`、`ProxyUser`、`ProxyPass`）。写入使用原子写。`known_hosts` 位于 `%LOCALAPPDATA%\PlexShell\known_hosts`。
 - **终端**：libvterm 0.3.3 负责解析与屏幕状态；自研滚动缓冲、选区、软换行复制、宽字符（尾格 `chars[0]==0xFFFFFFFF`）、鼠标上报（SGR 1006）、bracketed paste、IME 内联组合。
+- **工具栏外观/编码/字体下拉**：工具栏在“查找”后提供 配色方案 / 编码 / 字体大小 三个带下拉箭头的按钮（`ToolbarItem.dropdown`，`IDM_VIEW_COLOR_SCHEME` / `IDM_VIEW_ENCODING` / `IDM_VIEW_FONT_SIZE`）；配色与编码弹出带勾选菜单，字体大小在按钮正下方弹出仿 Xshell 的无标题栏“更改字体”下拉小窗口（`IDD_FONT_CHOOSER`，`dialogs_show_font_popup`（`CreateDialogParamW` 模型化弹窗，`WM_ACTIVATE` 失焦 / Esc / 点击外部 `DestroyWindow`），仅并排两个下拉框：左等宽字体名、右可编辑字号，无标签与确定/取消按钮；`CBN_SELCHANGE`/`CBN_EDITCHANGE` 立即调用 `App_SetFontFamily` / `App_SetFontSize` 生效；字号预设由 `plex_font_size_presets` 提供：`6–12` 逐 1、`14–28` 逐 2、`36/48/72`，也可手动输入 6–200）。`App_SetFontSize` / `App_SetFontFamily` / `App_SetColorScheme` / `App_SetEncoding`（`src/ui/app.c`）作用于活动窗格：有会话时经 `profile_update` 写回 `.xsh` 并应用到同 id 窗格（无档案时字体/字号/配色写 `settings.ini`，编码在本地 Shell 禁用）。字号范围 `PLEX_FONT_SIZE_MIN/MAX`（6–200）。`Profile.encoding` 默认 `UTF-8`，`.xsh` 兼容读写 `[TERMINAL] CodePage`（数值代码页）；`core/encoding.c` 提供 `PlexDecoder` 增量解码（跨块保留不完整多字节序列，非法字节替换 U+FFFD）与 `plex_encode_utf8`。`session.c` 在 `ssh_emit_term` 入口把远端字节解码为 UTF-8（Shell Integration 过滤、登录脚本、日志与 libvterm 均使用 UTF-8；ZMODEM 二进制流除外），`session_send` 与登录脚本发送文本时转成远端编码；`session_set_encoding` 支持运行期切换并立即生效。
 - **日志**：独立 ANSI-tap 状态机；TXT 使用 `\n` 行尾（`\r` 回退、`\n` 刷行）；HTML 使用 `<div class="line">` + `<span style>` + `.ts`；停止时刷行并闭合 `</body></html>`。
 - **ZMODEM**：`src/core/zmodem.c` 实现协议（CRC16 XMODEM 无补零 / CRC32 IEEE，HEX/ZBIN/ZBIN32，ZDLE 转义，子包，ZRQINIT→ZRINIT→ZFILE→ZRPOS→ZDATA→ZEOF→ZFIN 流程）；失败/取消的接收端进入 draining 模式继续吞掉远端剩余 ZMODEM 流（ZFILE→ZSKIP、ZEOF→ZRINIT、ZFIN→ZFIN，收到非 `O` 字节/ZCAN/超时结束），避免二进制数据泄漏到终端/日志；正常完成时若对端（lrzsz `sz` 的 `tcflush`）丢失末尾 `OO`，收到首个非 `O` 字节（如 shell 提示符）或 500 ms 超时也按成功结束且不消耗该字节；`session.c` 的 `zm_process_stream` 在 SSH/Telnet 收包路径扫描 `*+ ZDLE 'B' "00"`（ZRQINIT，下载）与 `*+ ZDLE 'B' "01"`（ZRINIT，上传）帧，触发时经 `prompt_request`（`PROMPT_ZMODEM_DIR` / `PROMPT_ZMODEM_FILES`）询问用户，之后字节全部交给 `zmodem_feed`/`zmodem_pump`，不进入终端/日志；进度与结果用 `SEV_ZMODEM` 事件（含 `zm_done/zm_total/zm_speed/zm_name/zm_dir`）刷新状态栏并驱动 `dialogs.c` 的 `PlexZmodemDlg` 非模态进度窗口（进度条、百分比/字节数/速度、取消/关闭、下载“打开所在文件夹”、“传输完成后自动关闭此窗口”复选框）；配置项 `zmodem_enabled`、`zmodem_close_on_done`（默认 false，由传输窗口内复选框切换并记住，为真时传输完成后自动关闭进度窗口）、`zmodem_dir`（默认 `文档\PlexShell\Downloads`）、`zmodem_upload_dir`（空=系统默认），下载与上传目录在各自对话框选择后分别写回并记忆；终端窗格/主窗口通过 `DragAcceptFiles` 接受资源管理器拖入文件，`pane_handle_drop_files` 校验连接/ZMODEM/忙碌状态后经 `session_zmodem_upload_files` 排队路径并让 worker 向远端发送 `rz\r`，ZRINIT 到达时优先用挂起文件列表直接开始上传（跳过文件选择对话框，`Session.zm_upload_files`/`zm_upload_req`/`zm_busy`）。
 - **渲染**：Direct2D / DirectWrite，Consolas + 微软雅黑 CJK 回退；注意 MinGW 下 C 调用 COM 的方式：`b->lpVtbl->Base.Base.Release((IUnknown *)b)`、`rt->lpVtbl->EndDraw(rt, NULL, NULL)`。
@@ -108,7 +110,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 
 ## 当前进度与验证状态
 
-- 第一阶段功能已实现并提交；单元测试 **907/907 通过**。
+- 第一阶段功能已实现并提交；单元测试 **1040/1040 通过**。
 - SSH X11 转发（X DISPLAY）与 TCP/IP 转移（本地/远程/动态 SOCKS4/4a/5）已验证：本机 Xming 显示 `xeyes`；真实 SSH 服务器（192.168.23.6:61555）端到端测试本地转发取远端 SSH banner、远程转发访问本机 HTTP 服务、动态 SOCKS5（IPv4/域名）、SOCKS4/4a 访问远端 HTTP 服务及失败回码；隧道页与转移规则对话框在隔离数据目录下截图检查（动态类型置灰目标字段）。
 - SSH 通过代理连接已验证：`test_proxy_xsh` 覆盖 `.xsh` 代理字段/密码加密/兼容回退与 DPAPI；端到端使用本地临时测试代理（SOCKS5 无认证与用户名密码认证、SOCKS4、SOCKS4A、HTTP、HTTP Basic 认证）连接真实 SSH 服务器（192.168.23.6:61555）认证成功并执行远端命令，同时验证认证缺失/错误、目标拒绝、代理拒绝的错误提示；代理页在隔离数据目录下截图检查（Xshell 风格布局、树节点“连接 → SSH → 代理”、控件联动）。
 - 登录脚本已验证：`test_login_script` 单元测试（默认值、分块/单块多规则匹配、大小写不敏感、规则仅触发一次、Send 末尾回车处理、禁用状态、长 Expect 有界缓冲、脚本命令行 trim/注释跳过、UTF-8 BOM 读取、`.xsh` 读写与旧键命名兼容、缩减规则删除旧键）；模拟 Telnet 服务器端到端验证 Expect/Send 自动登录与连接后运行脚本命令；会话属性“连接 → 用户身份验证 → 登录脚本”页、规则对话框与添加规则写回 `.xsh` 经 GUI 截图/自动化验证。
@@ -116,6 +118,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 - 已做 GUI 冒烟（窗口/菜单/工具栏/标签栏/会话管理器/状态栏、会话属性与快速连接对话框、左右与上下分屏、关闭窗格、多标签、面板显隐、状态栏列行变化、连接失败错误提示、干净退出）。
 - ZMODEM 已验证：`test_zmodem` 单元测试（CRC 向量/HEX 头/取消序列/内存回环双文件/失败后残留流排空/ZCAN 结束排空/对端丢失 `OO` 时由提示符或超时完成）、与真实 `lrzsz` 0.12.21 双向互操作、模拟 SSH 会话 GUI 端到端（`sz` 下载双文件、`rz` 上传、取消对话框发送 CAN 序列、进度窗口含百分比/速度/进度条、下载“打开所在文件夹”、上传/下载分别记住上次目录、传输窗口内“传输完成后自动关闭此窗口”复选框即时保存并生效，SHA-256 一致）；并在真实 SSH 服务器（Ubuntu 18.04，lrzsz 0.12.21rc）下载 100 MB 文件多次验证成功/自动关闭/取消排空/完成后 shell 可用。
 - 命令执行完成提醒已验证：`test_term_osc133` 单元测试（覆盖 OSC 133 的 `133;C`/`133;D[;退出码]` 扫描、拆分终止符 ST、忽略 `A`/`B` 与窗口标题 OSC、运行中重复 C 与无 C 的 D 等）与 `test_shell_integration`（引导命令内容、分块回显隐藏、前缀透传、超时 flush、折行回显与匹配后字节透传）通过；模拟 SSH 服务器（paramiko）端到端验证自动注入与弹窗；真实 SSH 端到端与远端非 bash/zsh 场景待补测。
+- 工具栏配色/编码/字号与“更改字体”下拉小窗口已验证：`test_font_size_presets` 覆盖预设列表与边界；GUI 自动化点击工具栏“字体大小”按钮在按钮下方弹出无标题栏小窗口（296×47，仅并排字体名与字号两个下拉框，字体名下拉枚举 253 个等宽字体、字号下拉 18 个预设），输入 `100` 后立即写入 `settings.ini` 的 `FontSize=100`、选择字体后立即写入 `FontFamily`，弹窗保持打开，失焦后自动关闭；会话属性外观页字号下拉改为可编辑并即时预览。
 - **尚未验证，接手后优先补测**：
   - 真实 SSH 服务器的端到端登录（密码/公钥/键盘交互）、PTY 交互与断开重连。
   - Direct2D 终端画布在真实桌面的视觉效果及与 Xshell 5 的对照。

@@ -29,6 +29,10 @@
 #define PLEX_CMD_DETECT_PROMPT 0
 #define PLEX_CMD_DETECT_OSC133 1
 #define PLEX_PROMPT_REGEX_LEN 2048
+/* Terminal font size bounds (points) shared by settings, .xsh and toolbar UI. */
+#define PLEX_FONT_SIZE_MIN 6
+#define PLEX_FONT_SIZE_MAX 200
+#define PLEX_FONT_SIZE_DEFAULT 9
 
 typedef struct {
     char expect[PLEX_EXPECT_LEN];
@@ -84,6 +88,7 @@ typedef struct {
     char font_family[64];
     int font_size;
     int cursor_style; /* 0 = block, 1 = underline, 2 = bar */
+    char encoding[32]; /* Remote terminal encoding id, e.g. "UTF-8" / "GBK". */
     /* SSH X11 forwarding (CONNECTION:SSH ForwardX11 / Display, X DISPLAY mode). */
     bool forward_x11;
     char x11_display[128];
@@ -201,6 +206,10 @@ void config_effective_zmodem_upload_dir(const Config *cfg, char *out, size_t cap
 /* Session directory (one .xsh per host, sub-directories are folders,
    "Links" folder is the links bar). */
 bool config_load_sessions_from_dir(Config *cfg, const char *dir_utf8);
+
+/* Xshell-style font size presets (6..12 step 1, 14..28 step 2, then 36/48/72).
+   Writes up to max entries into out and returns the number written. */
+int plex_font_size_presets(int *out, int max);
 
 void profile_init_defaults(Profile *p);
 void profile_copy(Profile *dst, const Profile *src);

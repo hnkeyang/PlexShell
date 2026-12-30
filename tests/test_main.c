@@ -16,6 +16,7 @@
 #include "core/shell_integration.h"
 #include "core/prompt_detect.h"
 #include "core/prompt_match.h"
+#include "core/encoding.h"
 #include "term/term.h"
 #include <vterm_keycodes.h>
 
@@ -1587,6 +1588,17 @@ static void test_xsh_profile_roundtrip(void) {
     CHECK(q.cursor_style == 2);
     CHECK(q.cmd_detect_mode == PLEX_CMD_DETECT_OSC133);
     CHECK(q.log_format == PLEX_LOG_HTML);
+    CHECK_STR_EQ(p.encoding, "UTF-8");
+    CHECK_STR_EQ(q.encoding, "UTF-8");
+    str_copy(p.encoding, sizeof p.encoding, "GBK");
+    sb_init(&err);
+    CHECK(xsh_profile_write(path, &p, p.xsh_utf8, path, &err));
+    sb_free(&err);
+    raw = read_file_utf8(path, NULL);
+    CHECK(raw != NULL && strstr(raw, "CodePage=936") != NULL);
+    free(raw);
+    CHECK(xsh_profile_load(path, &q, &id_added2) == XSH_LOAD_OK);
+    CHECK_STR_EQ(q.encoding, "GBK");
     CHECK(!q.log_overwrite && q.log_timestamps && q.log_auto);
     CHECK(q.forward_x11);
     CHECK_STR_EQ(q.x11_display, "192.0.2.50:2.1");
@@ -2613,6 +2625,108 @@ static void test_settings_find_binding_merge(void) {
     DeleteFileW(ptr);
 }
 
+static void test_encoding(void) {
+    int count = 0;
+    const PlexEncoding *encs = plex_encoding_list(&count);
+    CHECK(encs != NULL && count >= 8);
+    CHECK(plex_encoding_find("UTF-8") == 0);
+    CHECK(plex_encoding_find("utf-8") == 0);
+    CHECK(plex_encoding_find("GBK") > 0);
+    CHECK(plex_encoding_find("gb2312") == plex_encoding_find("GBK"));
+    CHECK(plex_encoding_find("Bogus") == -1);
+    CHECK(plex_encoding_find_codepage(936) == plex_encoding_find("GBK"));
+    CHECK(plex_encoding_find_codepage(65001) == 0);
+    CHECK(plex_encoding_find_codepage(123456) == -1);
+    CHECK(plex_encoding_by_index(-5)->codepage == 65001);
+    CHECK(plex_encoding_by_index(999)->codepage == 65001);
+
+    /* GBK "中文" split across chunks (even inside one double-byte character). */
+    int gbk = plex_encoding_find("GBK");
+    PlexDecoder d;
+    plex_decoder_init(&d, gbk);
+    StrBuf out;
+    sb_init(&out);
+    const char gbk_bytes[] = {'A', (char)0xD6, (char)0xD0, (char)0xCE, (char)0xC4, 'B'};
+    for (size_t i = 0; i < sizeof gbk_bytes; i++) {
+        plex_decode(&d, &gbk_bytes[i], 1, &out);
+    }
+    CHECK(out.len == 8);
+    CHECK(memcmp(out.data, "A\xE4\xB8\xAD\xE6\x96\x87" "B", 8) == 0);
+
+    /* GB18030 four-byte sequence roundtrips from encode through split decode. */
+    int gb18030 = plex_encoding_find("GB18030");
+    const char *ext_b = "\xF0\xA0\x80\x80"; /* U+20000 */
+    StrBuf enc;
+    sb_init(&enc);
+    plex_encode_utf8(gb18030, ext_b, strlen(ext_b), &enc);
+    CHECK(enc.len == 4);
+    PlexDecoder d2;
+    plex_decoder_init(&d2, gb18030);
+    StrBuf dec;
+    sb_init(&dec);
+    for (size_t i = 0; i < enc.len; i++) plex_decode(&d2, &enc.data[i], 1, &dec);
+    CHECK(dec.len == 4);
+    CHECK(memcmp(dec.data, ext_b, 4) == 0);
+
+    /* Invalid bytes: unknown lead becomes U+FFFD, valid ASCII stays. */
+    PlexDecoder d3;
+    plex_decoder_init(&d3, gbk);
+    StrBuf bad;
+    sb_init(&bad);
+    const char bad_in[] = {(char)0xFF, 'A', (char)0x81, ' '};
+    plex_decode(&d3, bad_in, sizeof bad_in, &bad);
+    CHECK(bad.len == 8);
+    CHECK(memcmp(bad.data, "\xEF\xBF\xBD" "A" "\xEF\xBF\xBD" " ", 8) == 0);
+
+    /* UTF-8 decoder is a pass-through. */
+    PlexDecoder d4;
+    plex_decoder_init(&d4, 0);
+    StrBuf pass;
+    sb_init(&pass);
+    plex_decode(&d4, "中文", strlen("中文"), &pass);
+    CHECK(pass.len == 6);
+    CHECK(memcmp(pass.data, "中文", 6) == 0);
+
+    /* Encoding UTF-8 input to GBK/Shift_JIS bytes. */
+    StrBuf gbk_out;
+    sb_init(&gbk_out);
+    plex_encode_utf8(gbk, "中文A", strlen("中文A"), &gbk_out);
+    CHECK(gbk_out.len == 5);
+    CHECK(memcmp(gbk_out.data, gbk_bytes + 1, 4) == 0 && gbk_out.data[4] == 'A');
+    StrBuf utf8_out;
+    sb_init(&utf8_out);
+    plex_encode_utf8(0, "中文", strlen("中文"), &utf8_out);
+    CHECK(utf8_out.len == 6 && memcmp(utf8_out.data, "中文", 6) == 0);
+
+    sb_free(&out);
+    sb_free(&enc);
+    sb_free(&dec);
+    sb_free(&bad);
+    sb_free(&pass);
+    sb_free(&gbk_out);
+    sb_free(&utf8_out);
+}
+
+static void test_font_size_presets(void) {
+    int sizes[32];
+    int n = plex_font_size_presets(sizes, 32);
+    CHECK(n == 18);
+    CHECK(sizes[0] == 6 && sizes[1] == 7 && sizes[6] == 12);
+    CHECK(sizes[7] == 14 && sizes[14] == 28);
+    CHECK(sizes[15] == 36 && sizes[16] == 48 && sizes[17] == 72);
+    int prev = 0;
+    for (int i = 0; i < n; i++) {
+        CHECK(sizes[i] > prev);
+        prev = sizes[i];
+    }
+    int few[3] = {0, 0, 0};
+    CHECK(plex_font_size_presets(few, 3) == 3);
+    CHECK(few[0] == 6 && few[1] == 7 && few[2] == 8);
+    CHECK(plex_font_size_presets(NULL, 0) == 18);
+    CHECK(PLEX_FONT_SIZE_MIN == 6 && PLEX_FONT_SIZE_MAX == 200 &&
+          PLEX_FONT_SIZE_DEFAULT >= PLEX_FONT_SIZE_MIN && PLEX_FONT_SIZE_DEFAULT <= PLEX_FONT_SIZE_MAX);
+}
+
 int main(void) {
     init_tmp();
     test_util();
@@ -2638,6 +2752,8 @@ int main(void) {
     test_links_order_persist();
     test_settings_and_migration();
     test_settings_find_binding_merge();
+    test_encoding();
+    test_font_size_presets();
     test_zmodem();
     printf("plex_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

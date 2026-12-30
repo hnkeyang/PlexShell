@@ -82,6 +82,7 @@ void session_destroy(Session *s);
 void session_start(Session *s);
 void session_disconnect(Session *s);
 void session_send(Session *s, const char *data, size_t len);
+void session_set_encoding(Session *s, const char *encoding_id);
 void session_resize(Session *s, int cols, int rows);
 /* Drag-and-drop ZMODEM upload: queue newline-separated UTF-8 file paths and
    run `rz` on the remote; the transfer starts when the peer sends ZRINIT. */

@@ -31,6 +31,7 @@ add_library(plexcore STATIC
     src/core/config.c
     src/core/keymap.c
     src/core/theme.c
+    src/core/encoding.c
     src/core/known_hosts.c
     src/core/logger.c
     src/core/zmodem.c

@@ -40,6 +40,9 @@
 #define IDM_VIEW_ZOOM_RESET       1045
 #define IDM_TAB_DUPLICATE         1046
 #define IDM_TAB_DUPLICATE_CHANNEL 1047
+#define IDM_VIEW_COLOR_SCHEME     1048
+#define IDM_VIEW_ENCODING         1049
+#define IDM_VIEW_FONT_SIZE        1051
 
 #define IDM_HELP_ABOUT            1050
 
@@ -74,6 +77,7 @@
 #define IDD_STARTUP_PICK          215
 #define IDD_SESSIONS              216
 #define IDD_FIND                  217
+#define IDD_FONT_CHOOSER          224
 
 /* Session dialog controls */
 #define IDC_NAME                  300
@@ -252,6 +256,8 @@
 #define IDC_ER_EXPECT             565
 #define IDC_ER_SEND               566
 #define IDC_ER_HINT               567
+#define IDC_FC_FONT               568
+#define IDC_FC_SIZE               569
 
 /* Internal commands posted by the session manager panel */
 #define IDC_PANEL_DUPLICATE_INTERNAL 2000
@@ -337,6 +343,9 @@
 #endif
 #ifndef WS_EX_CONTROLPARENT
 #define WS_EX_CONTROLPARENT       0x00040000L
+#endif
+#ifndef WS_EX_TOOLWINDOW
+#define WS_EX_TOOLWINDOW          0x00000080L
 #endif
 #ifndef TVS_HASBUTTONS
 #define TVS_HASBUTTONS            0x0001L

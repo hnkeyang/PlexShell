@@ -1,5 +1,6 @@
 #include "ui/app.h"
 #include "core/util.h"
+#include "core/encoding.h"
 
 #include <commctrl.h>
 #include <shellapi.h>
@@ -76,6 +77,17 @@ static void fill_circle(HDC dc, int cx, int cy, int d, COLORREF col) {
     DeleteObject(b);
 }
 
+static void ellipse_col(HDC dc, int cx, int cy, int rx, int ry, COLORREF col, int thick) {
+    int s = g_draw_scale;
+    HPEN pen = CreatePen(PS_SOLID, thick * s, col);
+    HGDIOBJ op = SelectObject(dc, pen);
+    HGDIOBJ ob = SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Ellipse(dc, (cx - rx) * s, (cy - ry) * s, (cx + rx) * s, (cy + ry) * s);
+    SelectObject(dc, op);
+    SelectObject(dc, ob);
+    DeleteObject(pen);
+}
+
 static void draw_text_rect(HDC dc, const wchar_t *text, RECT rc, COLORREF col, UINT flags, bool bold) {
     HFONT old;
     select_ui_font(dc, bold, &old);
@@ -125,19 +137,23 @@ typedef struct {
     const wchar_t *label;
     const wchar_t *tip;
     bool sep_before;
+    bool dropdown;
 } ToolbarItem;
 
 static const ToolbarItem g_tb_items[] = {
-    {IDM_FILE_NEW_SESSION, NULL, L"新建会话 (Alt+N)", false},
-    {IDM_VIEW_PANEL, NULL, L"会话 (Alt+O)", true},
-    {IDM_VIEW_SPLIT_H, L"左右分屏", L"左右分屏 (Alt+H)", true},
-    {IDM_VIEW_SPLIT_V, L"上下分屏", L"上下分屏 (Alt+V)", false},
-    {IDM_EDIT_COPY, L"复制", L"复制选区 (Ctrl+Insert / Ctrl+Shift+C)", true},
-    {IDM_EDIT_PASTE, L"粘贴", L"粘贴 (Shift+Insert / Ctrl+V)", false},
-    {IDM_EDIT_FIND, L"查找", L"查找 (Ctrl+F)", false},
-    {IDM_TOOLS_LOG, L"日志", L"日志记录 (Alt+L)", true},
-    {IDM_TOOLS_NOTIFY_DONE, L"提醒", L"命令执行完成后提醒", false},
-    {IDM_TOOLS_DISCONNECT, L"断开", L"断开连接 (Alt+D)", false},
+    {IDM_FILE_NEW_SESSION, NULL, L"新建会话 (Alt+N)", false, false},
+    {IDM_VIEW_PANEL, NULL, L"会话 (Alt+O)", true, false},
+    {IDM_VIEW_SPLIT_H, L"左右分屏", L"左右分屏 (Alt+H)", true, false},
+    {IDM_VIEW_SPLIT_V, L"上下分屏", L"上下分屏 (Alt+V)", false, false},
+    {IDM_EDIT_COPY, L"复制", L"复制选区 (Ctrl+Insert / Ctrl+Shift+C)", true, false},
+    {IDM_EDIT_PASTE, L"粘贴", L"粘贴 (Shift+Insert / Ctrl+V)", false, false},
+    {IDM_EDIT_FIND, L"查找", L"查找 (Ctrl+F)", false, false},
+    {IDM_VIEW_COLOR_SCHEME, NULL, L"配色方案", true, true},
+    {IDM_VIEW_ENCODING, NULL, L"编码", false, true},
+    {IDM_VIEW_FONT_SIZE, NULL, L"字体大小", false, true},
+    {IDM_TOOLS_LOG, L"日志", L"日志记录 (Alt+L)", true, false},
+    {IDM_TOOLS_NOTIFY_DONE, L"提醒", L"命令执行完成后提醒", false, false},
+    {IDM_TOOLS_DISCONNECT, L"断开", L"断开连接 (Alt+D)", false, false},
 };
 #define TB_COUNT ((int)(sizeof(g_tb_items) / sizeof(g_tb_items[0])))
 
@@ -171,6 +187,9 @@ static bool toolbar_enabled(int id) {
         case IDM_TOOLS_DISCONNECT: return p && p->session && p->state != SS_IDLE && p->state != SS_DISCONNECTED && p->state != SS_FAILED;
         case IDM_VIEW_SPLIT_H:
         case IDM_VIEW_SPLIT_V: return has;
+        case IDM_VIEW_COLOR_SCHEME:
+        case IDM_VIEW_FONT_SIZE: return has;
+        case IDM_VIEW_ENCODING: return has && p && p->has_profile;
         default: return true;
     }
 }
@@ -187,7 +206,9 @@ static void toolbar_calc(HWND hwnd) {
     for (int i = 0; i < TB_COUNT; i++) {
         if (g_tb_items[i].sep_before) x += 6;
         int w;
-        if (g_tb_items[i].label && g_tb_items[i].label[0]) {
+        if (g_tb_items[i].dropdown) {
+            w = pad + isz + arrow_w;
+        } else if (g_tb_items[i].label && g_tb_items[i].label[0]) {
             SIZE sz;
             GetTextExtentPoint32W(dc, g_tb_items[i].label, (int)wcslen(g_tb_items[i].label), &sz);
             w = 4 + isz + 3 + sz.cx + 5;
@@ -356,6 +377,31 @@ static void draw_tool_icon16(HDC dc, int id, int x, int y, bool disabled, bool a
         case IDM_TOOLS_DISCONNECT:
             line_col(dc, x + 3, y + 3, x + 12, y + 12, red, 2);
             line_col(dc, x + 12, y + 3, x + 3, y + 12, red, 2);
+            break;
+        case IDM_VIEW_COLOR_SCHEME:
+            frame_col(dc, x + 2, y + 2, 6, 6, blue, 1);
+            tb_fill(dc, x + 3, y + 3, 4, 4, RGB(200, 200, 200));
+            frame_col(dc, x + 8, y + 2, 6, 6, blue, 1);
+            tb_fill(dc, x + 9, y + 3, 4, 4, white);
+            frame_col(dc, x + 2, y + 8, 6, 6, blue, 1);
+            tb_fill(dc, x + 3, y + 9, 4, 4, blue);
+            frame_col(dc, x + 8, y + 8, 6, 6, blue, 1);
+            tb_fill(dc, x + 9, y + 9, 4, 4, yellow);
+            break;
+        case IDM_VIEW_ENCODING:
+            ellipse_col(dc, x + 8, y + 8, 6, 6, blue, 1);
+            ellipse_col(dc, x + 8, y + 8, 3, 6, blue, 1);
+            line_col(dc, x + 2, y + 8, x + 14, y + 8, blue, 1);
+            line_col(dc, x + 3, y + 5, x + 13, y + 5, blue, 1);
+            line_col(dc, x + 3, y + 11, x + 13, y + 11, blue, 1);
+            break;
+        case IDM_VIEW_FONT_SIZE:
+            line_col(dc, x + 11, y + 2, x + 7, y + 14, blue, 1);
+            line_col(dc, x + 11, y + 2, x + 15, y + 14, blue, 1);
+            line_col(dc, x + 8, y + 10, x + 14, y + 10, blue, 1);
+            line_col(dc, x + 4, y + 7, x + 2, y + 14, blue, 1);
+            line_col(dc, x + 4, y + 7, x + 6, y + 14, blue, 1);
+            line_col(dc, x + 3, y + 12, x + 5, y + 12, blue, 1);
             break;
         default:
             frame_col(dc, x + 2, y + 2, 12, 12, gray, 1);
@@ -573,8 +619,71 @@ static void toolbar_open_session_menu(HWND hwnd) {
     }
 }
 
-static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    switch (msg) {
+static void toolbar_restore_focus(void) {
+    Pane *ap = App_ActivePane();
+    if (ap && ap->hwnd) SetFocus(ap->hwnd);
+}
+
+static void toolbar_open_color_menu(HWND hwnd, RECT r) {
+    int count = 0;
+    const PlexTheme *presets = plex_theme_presets(&count);
+    if (!presets || count <= 0) return;
+    const PlexTheme *cur = pane_theme(App_ActivePane());
+    int cur_idx = cur ? plex_theme_find(cur->id) : 0;
+    HMENU m = CreatePopupMenu();
+    if (!m) return;
+    for (int i = 0; i < count; i++) {
+        AppendMenuW(m, MF_STRING, (UINT_PTR)(i + 1), presets[i].name ? presets[i].name : L"");
+        CheckMenuItem(m, (UINT)(i + 1), MF_BYCOMMAND | (i == cur_idx ? MF_CHECKED : MF_UNCHECKED));
+    }
+    POINT pt = {r.left, r.bottom};
+    ClientToScreen(hwnd, &pt);
+    SetForegroundWindow(g_app.main);
+    int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0,
+                                  g_app.main, NULL);
+    DestroyMenu(m);
+    PostMessageW(g_app.main, WM_NULL, 0, 0);
+    if (cmd >= 1 && cmd <= count) {
+        App_SetColorScheme(presets[cmd - 1].id);
+        App_ToolbarRefresh();
+    }
+    toolbar_restore_focus();
+}
+
+static void toolbar_open_encoding_menu(HWND hwnd, RECT r) {
+    int count = 0;
+    const PlexEncoding *encs = plex_encoding_list(&count);
+    if (!encs || count <= 0) return;
+    int cur_idx = plex_encoding_find(App_ActiveEncoding());
+    if (cur_idx < 0) cur_idx = 0;
+    HMENU m = CreatePopupMenu();
+    if (!m) return;
+    for (int i = 0; i < count; i++) {
+        AppendMenuW(m, MF_STRING, (UINT_PTR)(i + 1), encs[i].name ? encs[i].name : L"");
+        CheckMenuItem(m, (UINT)(i + 1), MF_BYCOMMAND | (i == cur_idx ? MF_CHECKED : MF_UNCHECKED));
+    }
+    POINT pt = {r.left, r.bottom};
+    ClientToScreen(hwnd, &pt);
+    SetForegroundWindow(g_app.main);
+    int cmd = (int)TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0,
+                                  g_app.main, NULL);
+    DestroyMenu(m);
+    PostMessageW(g_app.main, WM_NULL, 0, 0);
+    if (cmd >= 1 && cmd <= count) {
+        App_SetEncoding(encs[cmd - 1].id);
+        App_ToolbarRefresh();
+    }
+    toolbar_restore_focus();
+}
+
+static void toolbar_open_font_menu(HWND hwnd, RECT r) {
+    POINT pt = {r.left, r.bottom};
+    ClientToScreen(hwnd, &pt);
+    HWND owner = g_app.main ? g_app.main : hwnd;
+    dialogs_show_font_popup(owner, pt.x, pt.y);
+}
+
+static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {    switch (msg) {
         case WM_CREATE:
             g_tb_tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
                                        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, hwnd, NULL,
@@ -613,6 +722,8 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             fill_col(dc, 0, h - 1, w, 1, CLR_BORDER);
             int isz = toolbar_icon_size();
             int sy = MulDiv(4, g_app.dpi, 96);
+            int arrow_w = MulDiv(13, g_app.dpi, 96);
+            int icon_pad = MulDiv(4, g_app.dpi, 96);
             int panel_idx = -1;
             for (int i = 0; i < TB_COUNT; i++) {
                 if (g_tb_items[i].id == IDM_VIEW_PANEL) panel_idx = i;
@@ -656,10 +767,33 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                               1);
                 }
                 bool has_label = g_tb_items[i].label && g_tb_items[i].label[0];
-                int ix = has_label ? r.left + 4 : r.left + (r.right - r.left - isz) / 2;
+                bool is_dd = g_tb_items[i].dropdown;
+                int ix;
+                if (is_dd) ix = r.left + icon_pad;
+                else if (has_label) ix = r.left + 4;
+                else ix = r.left + (r.right - r.left - isz) / 2;
                 draw_tool_icon_scaled(dc, g_tb_items[i].id, ix,
                                       r.top + (r.bottom - r.top - isz) / 2, isz, !en,
                                       log_active || notify_active, icon_bg);
+                if (is_dd) {
+                    int cx = r.right - arrow_w / 2;
+                    int cy = (r.top + r.bottom) / 2;
+                    int hw = MulDiv(4, g_app.dpi, 96);
+                    if (hw < 3) hw = 3;
+                    int hh = MulDiv(2, g_app.dpi, 96);
+                    if (hh < 2) hh = 2;
+                    POINT tri[3] = {{cx - hw, cy - hh}, {cx + hw, cy - hh}, {cx, cy + hh}};
+                    COLORREF ac = en ? RGB(60, 60, 60) : RGB(165, 165, 165);
+                    HBRUSH tb = CreateSolidBrush(ac);
+                    HPEN tp = CreatePen(PS_SOLID, 1, ac);
+                    HGDIOBJ ob = SelectObject(dc, tb);
+                    HGDIOBJ op = SelectObject(dc, tp);
+                    Polygon(dc, tri, 3);
+                    SelectObject(dc, op);
+                    SelectObject(dc, ob);
+                    DeleteObject(tp);
+                    DeleteObject(tb);
+                }
                 if (has_label) {
                     RECT tr = {r.left + 4 + isz + 3, r.top, r.right - 4, r.bottom};
                     draw_text_rect(dc, g_tb_items[i].label, tr,
@@ -731,9 +865,26 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
             for (int i = 0; i < TB_COUNT; i++) {
                 if (PtInRect(&g_tb_rc[i], pt)) {
                     if (toolbar_enabled(g_tb_items[i].id)) {
-                        Pane *ap = App_ActivePane();
-                        if (ap && ap->hwnd) SetFocus(ap->hwnd);
-                        PostMessageW(g_app.main, WM_COMMAND, (WPARAM)g_tb_items[i].id, 0);
+                        if (g_tb_items[i].dropdown) {
+                            switch (g_tb_items[i].id) {
+                                case IDM_VIEW_COLOR_SCHEME:
+                                    toolbar_open_color_menu(hwnd, g_tb_rc[i]);
+                                    break;
+                                case IDM_VIEW_ENCODING:
+                                    toolbar_open_encoding_menu(hwnd, g_tb_rc[i]);
+                                    break;
+                                case IDM_VIEW_FONT_SIZE:
+                                    toolbar_open_font_menu(hwnd, g_tb_rc[i]);
+                                    break;
+                                default:
+                                    break;
+                            }
+                            InvalidateRect(hwnd, NULL, FALSE);
+                        } else {
+                            Pane *ap = App_ActivePane();
+                            if (ap && ap->hwnd) SetFocus(ap->hwnd);
+                            PostMessageW(g_app.main, WM_COMMAND, (WPARAM)g_tb_items[i].id, 0);
+                        }
                     }
                     return 0;
                 }

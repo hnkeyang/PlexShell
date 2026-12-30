@@ -278,6 +278,7 @@ void profile_init_defaults(Profile *p) {
     str_copy(p->color_scheme, sizeof p->color_scheme, "classic");
     str_copy(p->font_family, sizeof p->font_family, "Consolas");
     p->font_size = 9;
+    str_copy(p->encoding, sizeof p->encoding, "UTF-8");
     p->cursor_style = 0;
     p->forward_x11 = false;
     str_copy(p->x11_display, sizeof p->x11_display, PLEX_X11_DISPLAY_DEFAULT);
@@ -290,6 +291,16 @@ void profile_init_defaults(Profile *p) {
 
 void profile_copy(Profile *dst, const Profile *src) {
     memcpy(dst, src, sizeof *dst);
+}
+
+static const int kFontSizePresets[] = {6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72};
+
+int plex_font_size_presets(int *out, int max) {
+    int n = (int)(sizeof kFontSizePresets / sizeof kFontSizePresets[0]);
+    if (!out || max <= 0) return n;
+    if (n > max) n = max;
+    for (int i = 0; i < n; i++) out[i] = kFontSizePresets[i];
+    return n;
 }
 
 void config_defaults(Config *cfg) {
@@ -525,8 +536,8 @@ static void load_settings_ini(Config *cfg, const IniDoc *d) {
     if (cfg->scrollback_lines > 50000) cfg->scrollback_lines = 50000;
     cfg->copy_on_select = ini_bool(d, "General", "CopyOnSelect", cfg->copy_on_select);
     cfg->font_size = ini_int(d, "General", "FontSize", cfg->font_size);
-    if (cfg->font_size < 8) cfg->font_size = 8;
-    if (cfg->font_size > 28) cfg->font_size = 28;
+    if (cfg->font_size < PLEX_FONT_SIZE_MIN) cfg->font_size = PLEX_FONT_SIZE_MIN;
+    if (cfg->font_size > PLEX_FONT_SIZE_MAX) cfg->font_size = PLEX_FONT_SIZE_MAX;
     char buf[512];
     buf[0] = 0;
     ini_to_buf(d, "General", "FontFamily", buf, sizeof buf, "");

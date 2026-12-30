@@ -7,6 +7,7 @@
 #include "core/shell_integration.h"
 #include "core/prompt_detect.h"
 #include "core/prompt_match.h"
+#include "core/encoding.h"
 
 #include <libssh2.h>
 #include <process.h>
@@ -210,6 +211,12 @@ struct Session {
     /* Prompt-regex command detection (worker thread only). */
     PromptDetect pcmd;
     PlexPromptMatcher *prompt_matcher;
+
+    /* Terminal character encoding (remote bytes <-> UTF-8). enc_index is
+       guarded by cs; the decoder and decode buffer are worker-thread only. */
+    int enc_index;
+    PlexDecoder dec;
+    StrBuf dec_out;
 };
 
 static INIT_ONCE g_net_once = INIT_ONCE_STATIC_INIT;
@@ -506,6 +513,11 @@ static Session *session_alloc(const Profile *profile, const Config *cfg, HWND no
     s->logger = logger_create();
     shell_intro_filter_reset(&s->sii_filter);
     sb_init(&s->sii_clean);
+    int enc_idx = plex_encoding_find(profile->encoding);
+    if (enc_idx < 0) enc_idx = 0;
+    s->enc_index = enc_idx;
+    plex_decoder_init(&s->dec, enc_idx);
+    sb_init(&s->dec_out);
     prompt_detect_init(&s->pcmd, cfg ? cfg->notify_prompt_delay_sec : 2);
     if (pcmd_enabled(s)) s->prompt_matcher = prompt_matcher_for_config(cfg);
     return s;
@@ -610,6 +622,7 @@ void session_destroy(Session *s) {
     logger_destroy(s->logger);
     free(s->input);
     sb_free(&s->sii_clean);
+    sb_free(&s->dec_out);
     term_prompt_matcher_destroy(s->prompt_matcher);
     if (s->wake_event) CloseHandle(s->wake_event);
     if (s->cancel_event) CloseHandle(s->cancel_event);
@@ -619,21 +632,45 @@ void session_destroy(Session *s) {
     free(s);
 }
 
+static int session_encoding_index(Session *s) {
+    if (!s) return 0;
+    EnterCriticalSection(&s->cs);
+    int idx = s->enc_index;
+    LeaveCriticalSection(&s->cs);
+    return idx;
+}
+
+void session_set_encoding(Session *s, const char *encoding_id) {
+    if (!s) return;
+    int idx = plex_encoding_find(encoding_id);
+    if (idx < 0) idx = 0;
+    EnterCriticalSection(&s->cs);
+    s->enc_index = idx;
+    LeaveCriticalSection(&s->cs);
+}
+
 void session_send(Session *s, const char *data, size_t len) {
     if (!s || !data || !len) return;
     if (!InterlockedCompareExchange(&s->connected, 0, 0)) return;
     InterlockedExchange(&s->sii_user_input, 1);
     EnterCriticalSection(&s->cs);
-    if (s->input_len + len > s->input_cap) {
-        size_t ncap = s->input_cap ? s->input_cap : 4096;
-        while (ncap < s->input_len + len) ncap *= 2;
-        s->input = xrealloc(s->input, ncap);
-        s->input_cap = ncap;
+    StrBuf enc;
+    sb_init(&enc);
+    if (s->enc_index > 0) plex_encode_utf8(s->enc_index, data, len, &enc);
+    else sb_append(&enc, data, len);
+    if (enc.len) {
+        if (s->input_len + enc.len > s->input_cap) {
+            size_t ncap = s->input_cap ? s->input_cap : 4096;
+            while (ncap < s->input_len + enc.len) ncap *= 2;
+            s->input = xrealloc(s->input, ncap);
+            s->input_cap = ncap;
+        }
+        memcpy(s->input + s->input_len, enc.data, enc.len);
+        s->input_len += enc.len;
     }
-    memcpy(s->input + s->input_len, data, len);
-    s->input_len += len;
     LeaveCriticalSection(&s->cs);
-    SetEvent(s->wake_event);
+    sb_free(&enc);
+    if (s->wake_event) SetEvent(s->wake_event);
 }
 
 bool session_zmodem_busy(Session *s) {
@@ -2835,6 +2872,7 @@ typedef struct {
 static void zm_reset_scan(Session *s);
 static void zm_flush_stale_scan(Session *s, StrBuf *tmp, OutBuf *out);
 static void ssh_emit_term(Session *s, const char *data, size_t len, StrBuf *tmp, OutBuf *out);
+static void ssh_emit_term_utf8(Session *s, const char *data, size_t len, StrBuf *tmp, OutBuf *out);
 static void zm_finish_and_notify(Session *s);
 static bool zm_settle_finished(Session *s);
 static void zm_check_fin_timeout(Session *s);
@@ -2872,9 +2910,24 @@ static void start_auto_log(Session *s) {
 
 /* ---------------- Logon script (Expect/Send + script on connect) ---------------- */
 
+typedef struct {
+    Session *s;
+    OutBuf *out;
+    int enc_index;
+} LoginSendCtx;
+
 static void login_send_out(void *ctx, const char *data, size_t len) {
-    OutBuf *o = (OutBuf *)ctx;
-    if (o && data && len) ob_append(o, data, len);
+    LoginSendCtx *lc = (LoginSendCtx *)ctx;
+    if (!lc || !lc->out || !data || !len) return;
+    if (lc->enc_index <= 0) {
+        ob_append(lc->out, data, len);
+        return;
+    }
+    StrBuf enc;
+    sb_init(&enc);
+    plex_encode_utf8(lc->enc_index, data, len, &enc);
+    if (enc.len) ob_append(lc->out, enc.data, enc.len);
+    sb_free(&enc);
 }
 
 static void login_script_begin(Session *s) {
@@ -2900,7 +2953,8 @@ static void login_script_begin(Session *s) {
 
 static void login_script_feed(Session *s, const char *data, size_t len, OutBuf *out) {
     if (!s->profile.use_expect_send || s->profile.expect_send_count <= 0) return;
-    login_matcher_feed(&s->login, &s->profile, data, len, login_send_out, out);
+    LoginSendCtx ctx = {s, out, session_encoding_index(s)};
+    login_matcher_feed(&s->login, &s->profile, data, len, login_send_out, &ctx);
 }
 
 static bool login_script_tick(Session *s, OutBuf *out) {
@@ -2914,8 +2968,9 @@ static bool login_script_tick(Session *s, OutBuf *out) {
         return false;
     }
     size_t n = strlen(line);
-    ob_append(out, line, n);
-    ob_append(out, "\r", 1);
+    LoginSendCtx ctx = {s, out, session_encoding_index(s)};
+    login_send_out(&ctx, line, n);
+    login_send_out(&ctx, "\r", 1);
     s->login_script_next_ms = now + 150;
     return true;
 }
@@ -3636,7 +3691,7 @@ static void zm_check_fin_timeout(Session *s) {
     }
 }
 
-static void ssh_emit_term(Session *s, const char *data, size_t len, StrBuf *tmp, OutBuf *out) {
+static void ssh_emit_term_utf8(Session *s, const char *data, size_t len, StrBuf *tmp, OutBuf *out) {
     if (!len) return;
     s->sii_last_out_ms = now_ms();
     if (shell_intro_filter_active(&s->sii_filter)) {
@@ -3662,6 +3717,21 @@ static void ssh_emit_term(Session *s, const char *data, size_t len, StrBuf *tmp,
     mark_dirty(s);
 }
 
+/* Decode raw remote bytes from the session's terminal encoding into UTF-8
+   before shell-integration filtering, login scripts, logging and libvterm. */
+static void ssh_emit_term(Session *s, const char *data, size_t len, StrBuf *tmp, OutBuf *out) {
+    if (!len) return;
+    int enc_idx = session_encoding_index(s);
+    if (s->dec.index != enc_idx) plex_decoder_reset(&s->dec, enc_idx);
+    if (enc_idx <= 0) {
+        ssh_emit_term_utf8(s, data, len, tmp, out);
+        return;
+    }
+    sb_clear(&s->dec_out);
+    plex_decode(&s->dec, data, len, &s->dec_out);
+    if (s->dec_out.len) ssh_emit_term_utf8(s, s->dec_out.data, s->dec_out.len, tmp, out);
+}
+
 /* Release withheld bytes if a partial echo match stalls or the filter times out. */
 static void sii_pump_timeout(Session *s, StrBuf *tmp, OutBuf *out) {
     if (!shell_intro_filter_active(&s->sii_filter)) return;
@@ -3672,7 +3742,7 @@ static void sii_pump_timeout(Session *s, StrBuf *tmp, OutBuf *out) {
     if (!expired && !stale) return;
     sb_clear(&s->sii_clean);
     shell_intro_filter_flush(&s->sii_filter, &s->sii_clean);
-    if (s->sii_clean.len) ssh_emit_term(s, s->sii_clean.data, s->sii_clean.len, tmp, out);
+    if (s->sii_clean.len) ssh_emit_term_utf8(s, s->sii_clean.data, s->sii_clean.len, tmp, out);
 }
 
 static void zm_send_cancel_now(Session *s, OutBuf *out) {

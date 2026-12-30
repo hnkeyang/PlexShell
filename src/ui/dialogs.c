@@ -98,25 +98,181 @@ static void fill_font_combo(HWND dlg, HWND combo, const char *cur_family) {
 }
 
 static void fill_size_combo(HWND combo, int cur_size) {
-    if (cur_size < 8) cur_size = 8;
-    if (cur_size > 28) cur_size = 28;
-    int size_sel = 0;
-    for (int s = 8; s <= 28; s++) {
+    if (cur_size < PLEX_FONT_SIZE_MIN) cur_size = PLEX_FONT_SIZE_DEFAULT;
+    if (cur_size > PLEX_FONT_SIZE_MAX) cur_size = PLEX_FONT_SIZE_MAX;
+    int presets[32];
+    int n = plex_font_size_presets(presets, 32);
+    int sel = -1;
+    for (int i = 0; i < n; i++) {
         wchar_t num[8];
-        _snwprintf(num, 8, L"%d", s);
+        _snwprintf(num, 8, L"%d", presets[i]);
         num[7] = 0;
         LRESULT idx = SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)num);
-        SendMessageW(combo, CB_SETITEMDATA, (WPARAM)idx, (LPARAM)s);
-        if (s == cur_size) size_sel = s - 8;
+        SendMessageW(combo, CB_SETITEMDATA, (WPARAM)idx, (LPARAM)presets[i]);
+        if (presets[i] == cur_size) sel = i;
     }
-    SendMessageW(combo, CB_SETCURSEL, (WPARAM)size_sel, 0);
+    if (sel >= 0) {
+        SendMessageW(combo, CB_SETCURSEL, (WPARAM)sel, 0);
+    } else {
+        wchar_t cur[16];
+        _snwprintf(cur, 16, L"%d", cur_size);
+        cur[15] = 0;
+        SendMessageW(combo, CB_SETCURSEL, (WPARAM)-1, 0);
+        SetWindowTextW(combo, cur);
+    }
 }
 
 static int read_size_combo(HWND combo) {
-    int sz = (int)SendMessageW(combo, CB_GETCURSEL, 0, 0);
-    int val = sz >= 0 ? (int)SendMessageW(combo, CB_GETITEMDATA, (WPARAM)sz, 0) : 12;
-    if (val < 8 || val > 28) val = 12;
-    return val;
+    wchar_t buf[32] = L"";
+    GetWindowTextW(combo, buf, 31);
+    buf[31] = 0;
+    wchar_t *end = NULL;
+    long v = wcstol(buf, &end, 10);
+    bool ok = end != buf;
+    if (ok) {
+        while (*end == L' ' || *end == L'\t' || *end == L'\r' || *end == L'\n') end++;
+        if (*end) ok = false;
+    }
+    if (!ok || v < PLEX_FONT_SIZE_MIN || v > PLEX_FONT_SIZE_MAX) {
+        int sel = (int)SendMessageW(combo, CB_GETCURSEL, 0, 0);
+        v = sel >= 0 ? (int)SendMessageW(combo, CB_GETITEMDATA, (WPARAM)sel, 0) : PLEX_FONT_SIZE_DEFAULT;
+        if (v < PLEX_FONT_SIZE_MIN || v > PLEX_FONT_SIZE_MAX) v = PLEX_FONT_SIZE_DEFAULT;
+    }
+    return (int)v;
+}
+
+/* ---------------- font chooser popup (toolbar font dropdown) ---------------- */
+
+typedef struct {
+    HWND hwnd;
+    int x, y;
+    bool active;
+    char family[64];
+    int size;
+} FontChooserDlg;
+
+static FontChooserDlg g_font_chooser;
+
+static void font_popup_apply_font(HWND dlg) {
+    HWND fh = GetDlgItem(dlg, IDC_FC_FONT);
+    wchar_t fam[64] = L"";
+    int fi = (int)SendMessageW(fh, CB_GETCURSEL, 0, 0);
+    if (fi < 0) return;
+    SendMessageW(fh, CB_GETLBTEXT, (WPARAM)fi, (LPARAM)fam);
+    fam[63] = 0;
+    char *fu = wide_to_utf8(fam);
+    if (fu && fu[0] && !str_ieq(App_ActiveFontFamily(), fu)) App_SetFontFamily(fu);
+    free(fu);
+}
+
+static void font_popup_apply_size(HWND dlg) {
+    wchar_t buf[32] = L"";
+    GetWindowTextW(GetDlgItem(dlg, IDC_FC_SIZE), buf, 31);
+    buf[31] = 0;
+    wchar_t *end = NULL;
+    long v = wcstol(buf, &end, 10);
+    if (end == buf) return;
+    while (*end == L' ' || *end == L'\t' || *end == L'\r' || *end == L'\n') end++;
+    if (*end) return;
+    if (v < PLEX_FONT_SIZE_MIN || v > PLEX_FONT_SIZE_MAX) return;
+    if ((int)v != App_ActiveFontSize()) App_SetFontSize((int)v);
+}
+
+static INT_PTR CALLBACK font_chooser_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
+    FontChooserDlg *d = (FontChooserDlg *)GetWindowLongPtrW(dlg, DWLP_USER);
+    switch (msg) {
+        case WM_INITDIALOG: {
+            d = (FontChooserDlg *)lp;
+            SetWindowLongPtrW(dlg, DWLP_USER, (LONG_PTR)d);
+            d->hwnd = dlg;
+            fill_font_combo(dlg, GetDlgItem(dlg, IDC_FC_FONT), d->family);
+            HWND size = GetDlgItem(dlg, IDC_FC_SIZE);
+            fill_size_combo(size, d->size);
+            RECT wr;
+            GetWindowRect(dlg, &wr);
+            int w = wr.right - wr.left, h = wr.bottom - wr.top;
+            int nx = d->x, ny = d->y;
+            MONITORINFO mi;
+            memset(&mi, 0, sizeof mi);
+            mi.cbSize = sizeof mi;
+            POINT pt = {d->x, d->y};
+            HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            if (mon && GetMonitorInfoW(mon, &mi)) {
+                if (nx + w > mi.rcWork.right) nx = mi.rcWork.right - w;
+                if (nx < mi.rcWork.left) nx = mi.rcWork.left;
+                if (ny + h > mi.rcWork.bottom) ny = mi.rcWork.bottom - h;
+                if (ny < mi.rcWork.top) ny = mi.rcWork.top;
+            }
+            SetWindowPos(dlg, HWND_TOPMOST, nx, ny, w, h, SWP_NOACTIVATE);
+            ShowWindow(dlg, SW_SHOWNORMAL);
+            SetForegroundWindow(dlg);
+            SetFocus(size);
+            HWND edit = GetWindow(size, GW_CHILD);
+            if (edit) SendMessageW(edit, EM_SETSEL, 0, -1);
+            return FALSE;
+        }
+        case WM_COMMAND: {
+            int id = LOWORD(wp);
+            int code = HIWORD(wp);
+            if (id == IDC_FC_FONT && code == CBN_SELCHANGE) {
+                font_popup_apply_font(dlg);
+                return TRUE;
+            }
+            if (id == IDC_FC_SIZE && (code == CBN_SELCHANGE || code == CBN_EDITCHANGE)) {
+                font_popup_apply_size(dlg);
+                return TRUE;
+            }
+            if (id == IDOK || id == IDCANCEL) {
+                DestroyWindow(dlg);
+                return TRUE;
+            }
+            break;
+        }
+        case WM_ACTIVATE:
+            if (d) {
+                if (LOWORD(wp) == WA_INACTIVE) {
+                    if (d->active && d->hwnd) {
+                        d->active = false;
+                        DestroyWindow(dlg);
+                        return TRUE;
+                    }
+                } else {
+                    d->active = true;
+                }
+            }
+            break;
+        case WM_CLOSE:
+            DestroyWindow(dlg);
+            return TRUE;
+        case WM_DESTROY:
+            if (d) d->hwnd = NULL;
+            {
+                Pane *ap = App_ActivePane();
+                if (ap && ap->hwnd) SetFocus(ap->hwnd);
+            }
+            return TRUE;
+        default:
+            break;
+    }
+    return FALSE;
+}
+
+void dialogs_show_font_popup(HWND owner, int screen_x, int screen_y) {
+    if (g_font_chooser.hwnd && IsWindow(g_font_chooser.hwnd)) {
+        SetForegroundWindow(g_font_chooser.hwnd);
+        return;
+    }
+    memset(&g_font_chooser, 0, sizeof g_font_chooser);
+    str_copy(g_font_chooser.family, sizeof g_font_chooser.family, App_ActiveFontFamily());
+    int size = App_ActiveFontSize();
+    if (size < PLEX_FONT_SIZE_MIN) size = PLEX_FONT_SIZE_DEFAULT;
+    if (size > PLEX_FONT_SIZE_MAX) size = PLEX_FONT_SIZE_MAX;
+    g_font_chooser.size = size;
+    g_font_chooser.x = screen_x;
+    g_font_chooser.y = screen_y;
+    if (!owner) owner = g_app.main;
+    CreateDialogParamW(g_app.inst, MAKEINTRESOURCEW(IDD_FONT_CHOOSER), owner, font_chooser_proc,
+                       (LPARAM)&g_font_chooser);
 }
 
 static void fill_cursor_combo(HWND combo, int cursor_style) {
@@ -1019,6 +1175,10 @@ static INT_PTR CALLBACK session_proc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
             int code = HIWORD(wp);
             if ((id == IDC_SESS_SCHEME || id == IDC_SESS_FONT || id == IDC_SESS_SIZE ||
                  id == IDC_SESS_CURSOR) && code == CBN_SELCHANGE) {
+                session_preview_appearance(dlg);
+                return TRUE;
+            }
+            if (id == IDC_SESS_SIZE && code == CBN_EDITCHANGE) {
                 session_preview_appearance(dlg);
                 return TRUE;
             }

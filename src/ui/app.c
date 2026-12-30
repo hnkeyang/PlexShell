@@ -1,6 +1,7 @@
 #include "ui/app.h"
 #include "core/logger.h"
 #include "core/util.h"
+#include "core/encoding.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -512,9 +513,9 @@ static const char *pane_font_family(Pane *p) {
 }
 
 static int pane_font_size(Pane *p) {
-    int fs = (p && p->has_profile) ? p->profile.font_size : (g_app.cfg ? g_app.cfg->font_size : 9);
-    if (fs < 6) fs = 6;
-    if (fs > 32) fs = 32;
+    int fs = (p && p->has_profile) ? p->profile.font_size : (g_app.cfg ? g_app.cfg->font_size : PLEX_FONT_SIZE_DEFAULT);
+    if (fs < PLEX_FONT_SIZE_MIN) fs = PLEX_FONT_SIZE_MIN;
+    if (fs > PLEX_FONT_SIZE_MAX) fs = PLEX_FONT_SIZE_MAX;
     return fs;
 }
 
@@ -572,40 +573,196 @@ static void pane_zoom_apply(Pane *p, void *ctx) {
 void App_ZoomFont(int delta) {
     if (!g_app.cfg) return;
     Pane *ap = App_ActivePane();
+    int cur = (ap && ap->has_profile) ? pane_font_size(ap) : g_app.cfg->font_size;
+    App_SetFontSize(delta == 0 ? 9 : cur + delta);
+}
+
+void App_SetFontSize(int size) {
+    if (!g_app.cfg) return;
+    if (size < PLEX_FONT_SIZE_MIN) size = PLEX_FONT_SIZE_MIN;
+    if (size > PLEX_FONT_SIZE_MAX) size = PLEX_FONT_SIZE_MAX;
+    Pane *ap = App_ActivePane();
     if (ap && ap->has_profile) {
-        int fs = delta == 0 ? 9 : pane_font_size(ap) + delta;
-        if (fs < 6) fs = 6;
-        if (fs > 32) fs = 32;
-        if (fs == ap->profile.font_size) return;
+        if (size == pane_font_size(ap) && ap->profile.font_size == size) return;
         int idx = config_find_profile_by_id(g_app.cfg, ap->profile.id);
         if (idx >= 0) {
             Profile np = g_app.cfg->profiles[idx];
-            np.font_size = fs;
+            np.font_size = size;
             StrBuf err;
             sb_init(&err);
             profile_update(g_app.cfg, idx, &np, &err);
             sb_free(&err);
         }
-        ZoomCtx z = { ap->profile.id, fs };
+        ZoomCtx z = { ap->profile.id, size };
         App_ForEachPaneAll(pane_zoom_apply, &z);
         App_RefreshChrome();
         return;
     }
-    int fs = delta == 0 ? 9 : g_app.cfg->font_size + delta;
-    if (fs < 6) fs = 6;
-    if (fs > 32) fs = 32;
-    if (fs == g_app.cfg->font_size) return;
-    g_app.cfg->font_size = fs;
-    ZoomCtx z = { NULL, fs };
+    if (size == g_app.cfg->font_size) return;
+    g_app.cfg->font_size = size;
+    ZoomCtx z = { NULL, size };
     App_ForEachPaneAll(pane_zoom_apply, &z);
     App_RefreshChrome();
     config_save(g_app.cfg);
+}
+
+int App_ActiveFontSize(void) {
+    Pane *ap = App_ActivePane();
+    if (ap) return pane_font_size(ap);
+    int fs = g_app.cfg ? g_app.cfg->font_size : PLEX_FONT_SIZE_DEFAULT;
+    if (fs < PLEX_FONT_SIZE_MIN) fs = PLEX_FONT_SIZE_MIN;
+    if (fs > PLEX_FONT_SIZE_MAX) fs = PLEX_FONT_SIZE_MAX;
+    return fs;
+}
+
+const char *App_ActiveFontFamily(void) {
+    Pane *ap = App_ActivePane();
+    if (ap) return pane_font_family(ap);
+    if (g_app.cfg && g_app.cfg->font_family[0]) return g_app.cfg->font_family;
+    return "Consolas";
+}
+
+typedef struct {
+    const char *id; /* profile id; NULL = panes without a profile */
+    const char *family;
+} FamilyCtx;
+
+static void pane_font_family_apply(Pane *p, void *ctx) {
+    FamilyCtx *c = (FamilyCtx *)ctx;
+    if (c->id) {
+        if (!p->has_profile || strcmp(p->profile.id, c->id) != 0) return;
+        str_copy(p->profile.font_family, sizeof p->profile.font_family, c->family);
+    } else {
+        if (p->has_profile) return;
+    }
+    App_ApplyPaneAppearance(p);
+}
+
+void App_SetFontFamily(const char *family) {
+    if (!g_app.cfg) return;
+    char fam[64];
+    str_copy(fam, sizeof fam, family && family[0] ? family : "Consolas");
+    Pane *ap = App_ActivePane();
+    if (ap && ap->has_profile) {
+        if (str_ieq(ap->profile.font_family, fam)) return;
+        int idx = config_find_profile_by_id(g_app.cfg, ap->profile.id);
+        if (idx >= 0) {
+            Profile np = g_app.cfg->profiles[idx];
+            str_copy(np.font_family, sizeof np.font_family, fam);
+            StrBuf err;
+            sb_init(&err);
+            profile_update(g_app.cfg, idx, &np, &err);
+            sb_free(&err);
+        }
+        FamilyCtx c = {ap->profile.id, fam};
+        App_ForEachPaneAll(pane_font_family_apply, &c);
+        App_RefreshChrome();
+        return;
+    }
+    if (str_ieq(g_app.cfg->font_family, fam)) return;
+    str_copy(g_app.cfg->font_family, sizeof g_app.cfg->font_family, fam);
+    FamilyCtx c = {NULL, fam};
+    App_ForEachPaneAll(pane_font_family_apply, &c);
+    App_RefreshChrome();
+    config_save(g_app.cfg);
+}
+
+const char *App_ActiveEncoding(void) {
+    Pane *ap = App_ActivePane();
+    if (ap && ap->has_profile && ap->profile.encoding[0]) return ap->profile.encoding;
+    return "UTF-8";
+}
+
+typedef struct {
+    const char *id; /* profile id; NULL = panes without a profile */
+    const char *scheme;
+} SchemeCtx;
+
+static void pane_scheme_apply(Pane *p, void *ctx) {
+    SchemeCtx *c = (SchemeCtx *)ctx;
+    if (c->id) {
+        if (!p->has_profile || strcmp(p->profile.id, c->id) != 0) return;
+        str_copy(p->profile.color_scheme, sizeof p->profile.color_scheme, c->scheme);
+    } else if (p->has_profile && p->profile.color_scheme[0]) {
+        return; /* sessions with an explicit scheme keep it */
+    }
+    App_ApplyPaneAppearance(p);
+}
+
+void App_SetColorScheme(const char *id) {
+    if (!g_app.cfg || !id || plex_theme_find(id) < 0) return;
+    Pane *ap = App_ActivePane();
+    if (ap && ap->has_profile) {
+        const PlexTheme *cur = pane_theme(ap);
+        if (cur && strcmp(cur->id, id) == 0) return;
+        int idx = config_find_profile_by_id(g_app.cfg, ap->profile.id);
+        if (idx >= 0) {
+            Profile np = g_app.cfg->profiles[idx];
+            str_copy(np.color_scheme, sizeof np.color_scheme, id);
+            StrBuf err;
+            sb_init(&err);
+            profile_update(g_app.cfg, idx, &np, &err);
+            sb_free(&err);
+        }
+        SchemeCtx c = {ap->profile.id, id};
+        App_ForEachPaneAll(pane_scheme_apply, &c);
+        App_RefreshChrome();
+        return;
+    }
+    if (str_ieq(g_app.cfg->color_scheme, id)) return;
+    str_copy(g_app.cfg->color_scheme, sizeof g_app.cfg->color_scheme, id);
+    SchemeCtx c = {NULL, id};
+    App_ForEachPaneAll(pane_scheme_apply, &c);
+    App_RefreshChrome();
+    config_save(g_app.cfg);
+}
+
+typedef struct {
+    const char *id; /* profile id */
+    const char *encoding;
+} EncodingCtx;
+
+static void pane_encoding_apply(Pane *p, void *ctx) {
+    EncodingCtx *c = (EncodingCtx *)ctx;
+    if (!p->has_profile || strcmp(p->profile.id, c->id) != 0) return;
+    str_copy(p->profile.encoding, sizeof p->profile.encoding, c->encoding);
+    if (p->session) session_set_encoding(p->session, c->encoding);
+}
+
+void App_SetEncoding(const char *id) {
+    if (!g_app.cfg || !id) return;
+    int ei = plex_encoding_find(id);
+    if (ei < 0) return;
+    Pane *ap = App_ActivePane();
+    if (!ap || !ap->has_profile) {
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+    const char *cur = ap->profile.encoding[0] ? ap->profile.encoding : "UTF-8";
+    if (plex_encoding_find(cur) == ei) {
+        if (ap->session) session_set_encoding(ap->session, plex_encoding_id(ei));
+        return;
+    }
+    const char *canon = plex_encoding_id(ei);
+    int idx = config_find_profile_by_id(g_app.cfg, ap->profile.id);
+    if (idx >= 0) {
+        Profile np = g_app.cfg->profiles[idx];
+        str_copy(np.encoding, sizeof np.encoding, canon);
+        StrBuf err;
+        sb_init(&err);
+        profile_update(g_app.cfg, idx, &np, &err);
+        sb_free(&err);
+    }
+    EncodingCtx c = {ap->profile.id, canon};
+    App_ForEachPaneAll(pane_encoding_apply, &c);
+    App_RefreshChrome();
 }
 
 static void pane_profile_updated(Pane *p, void *ctx) {
     const Profile *np = (const Profile *)ctx;
     if (!p->has_profile || strcmp(p->profile.id, np->id) != 0) return;
     p->profile = *np;
+    if (p->session) session_set_encoding(p->session, np->encoding);
     App_ApplyPaneAppearance(p);
 }
 

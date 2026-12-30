@@ -2,6 +2,7 @@
 #include "core/ini.h"
 #include "core/style.h"
 #include "core/x11.h"
+#include "core/encoding.h"
 
 #include <bcrypt.h>
 #include <wincrypt.h>
@@ -900,9 +901,14 @@ int xsh_profile_load(const wchar_t *path, Profile *p, bool *id_added_out) {
         str_copy(p->font_family, sizeof p->font_family, v);
     }
     int fsz = parse_int_field(ini_get(doc, "TERMINAL:WINDOW", "FontSize"), 9);
-    if (fsz < 6) fsz = 6;
-    if (fsz > 32) fsz = 32;
+    if (fsz < PLEX_FONT_SIZE_MIN) fsz = PLEX_FONT_SIZE_MIN;
+    if (fsz > PLEX_FONT_SIZE_MAX) fsz = PLEX_FONT_SIZE_MAX;
     p->font_size = fsz;
+
+    /* Xshell stores the terminal character encoding as [TERMINAL] CodePage. */
+    int enc_cp = parse_int_field(ini_get(doc, "TERMINAL", "CodePage"), 65001);
+    int enc_idx = plex_encoding_find_codepage((unsigned int)(enc_cp > 0 ? enc_cp : 65001));
+    str_copy(p->encoding, sizeof p->encoding, plex_encoding_id(enc_idx < 0 ? 0 : enc_idx));
 
     /* PlexShell-only fields live in [PlexShell]. Pure Xshell files inherit the
        global theme until edited in PlexShell. */
@@ -1184,6 +1190,10 @@ bool xsh_profile_write(const wchar_t *path, const Profile *p, bool prefer_utf8, 
     ini_set(doc, "TERMINAL", "Cols", num);
     snprintf(num, sizeof num, "%d", p->rows > 0 ? p->rows : 32);
     ini_set(doc, "TERMINAL", "Rows", num);
+    int enc_idx = plex_encoding_find(p->encoding);
+    if (enc_idx < 0) enc_idx = 0;
+    snprintf(num, sizeof num, "%u", plex_encoding_by_index(enc_idx)->codepage);
+    ini_set(doc, "TERMINAL", "CodePage", num);
 
     /* Xshell's X11 forwarding fields (X DISPLAY mode; Xmanager is not used). */
     ini_set(doc, "CONNECTION:SSH", "ForwardX11", p->forward_x11 ? "1" : "0");
