@@ -689,6 +689,30 @@ static bool field_bool(const char *s, bool def) {
     return strcmp(s, "0") != 0;
 }
 
+/* Match a color scheme name ignoring case and separators ("Solarized Dark" ==
+   "solarized-dark", "XTerm" == "xterm"). */
+static bool color_name_match(const char *a, const char *b) {
+    if (!a || !b) return false;
+    for (;;) {
+        while (*a == ' ' || *a == '\t' || *a == '-' || *a == '_') a++;
+        while (*b == ' ' || *b == '\t' || *b == '-' || *b == '_') b++;
+        if (!*a || !*b) return *a == 0 && *b == 0;
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return false;
+        a++;
+        b++;
+    }
+}
+
+static const char *xsh_theme_id(const char *name) {
+    if (!name || !name[0]) return NULL;
+    int n = 0;
+    const PlexTheme *presets = plex_theme_presets(&n);
+    for (int i = 0; i < n; i++) {
+        if (presets[i].id && color_name_match(name, presets[i].id)) return presets[i].id;
+    }
+    return NULL;
+}
+
 static void copy_stem_to_name(const wchar_t *path, char *out, size_t cap) {
     const wchar_t *base = path;
     for (const wchar_t *p = path; *p; p++) {
@@ -910,11 +934,19 @@ int xsh_profile_load(const wchar_t *path, Profile *p, bool *id_added_out) {
     int enc_idx = plex_encoding_find_codepage((unsigned int)(enc_cp > 0 ? enc_cp : 65001));
     str_copy(p->encoding, sizeof p->encoding, plex_encoding_id(enc_idx < 0 ? 0 : enc_idx));
 
-    /* PlexShell-only fields live in [PlexShell]. Pure Xshell files inherit the
-       global theme until edited in PlexShell. */
+    /* PlexShell stores its scheme id in [PlexShell]; pure Xshell files carry a
+       scheme name in [TERMINAL:WINDOW] ColorScheme (commonly XTerm). */
     p->color_scheme[0] = 0;
-    if ((v = ini_get(doc, "PlexShell", "ColorScheme")) != NULL && v[0] && plex_theme_find(v) >= 0) {
-        str_copy(p->color_scheme, sizeof p->color_scheme, v);
+    if ((v = ini_get(doc, "PlexShell", "ColorScheme")) != NULL && v[0]) {
+        const char *tid = xsh_theme_id(v);
+        if (tid) str_copy(p->color_scheme, sizeof p->color_scheme, tid);
+    }
+    if (!p->color_scheme[0]) {
+        v = ini_get(doc, "TERMINAL:WINDOW", "ColorScheme");
+        if (v && v[0]) {
+            const char *tid = xsh_theme_id(v);
+            if (tid) str_copy(p->color_scheme, sizeof p->color_scheme, tid);
+        }
     }
     int cs = parse_int_field(ini_get(doc, "PlexShell", "CursorStyle"), 0);
     p->cursor_style = (cs < 0 || cs > 2) ? 0 : cs;

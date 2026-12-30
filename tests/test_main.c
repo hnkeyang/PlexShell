@@ -17,6 +17,7 @@
 #include "core/prompt_detect.h"
 #include "core/prompt_match.h"
 #include "core/encoding.h"
+#include "core/style.h"
 #include "term/term.h"
 #include <vterm_keycodes.h>
 
@@ -1508,7 +1509,7 @@ static void test_xsh_profile_roundtrip(void) {
         "[CONNECTION]\r\nHost=192.0.2.1\r\nPort=2200\r\nProtocol=SSH\r\nDescription=测试说明\r\n"
         "[CONNECTION:AUTHENTICATION]\r\nUserName=alice\r\nMethod=0\r\nPassword=\r\nPassphrase=\r\n"
         "[TERMINAL]\r\nCols=90\r\nRows=30\r\n"
-        "[TERMINAL:WINDOW]\r\nFontFace=Courier New\r\nFontSize=11\r\n"
+        "[TERMINAL:WINDOW]\r\nFontFace=Courier New\r\nFontSize=11\r\nColorScheme=XTerm\r\n"
         "[LOGGING]\r\nAutoStart=1\r\nFilePath=log_%n.txt\r\nOverwrite=0\r\nTimestamp=1\r\n"
         "[CONNECTION:SSH]\r\nForwardX11=1\r\nForwardToXmanager=1\r\nDisplay=192.0.2.50:2.1\r\n"
         "[Custom]\r\nKeepMe=Yes\r\n";
@@ -1533,6 +1534,7 @@ static void test_xsh_profile_roundtrip(void) {
     CHECK(p.forward_x11);
     CHECK_STR_EQ(p.x11_display, "192.0.2.50:2.1");
     CHECK(p.cmd_detect_mode == PLEX_CMD_DETECT_PROMPT);
+    CHECK_STR_EQ(p.color_scheme, "xterm");
     CHECK(p.xsh_utf8);
 
     profile_set_password(&p, "secret-pw", true);
@@ -2727,6 +2729,29 @@ static void test_font_size_presets(void) {
           PLEX_FONT_SIZE_DEFAULT >= PLEX_FONT_SIZE_MIN && PLEX_FONT_SIZE_DEFAULT <= PLEX_FONT_SIZE_MAX);
 }
 
+static void test_theme_presets(void) {
+    CHECK(plex_theme_find("classic") == 0);
+    int xi = plex_theme_find("xterm");
+    CHECK(xi > 0);
+    const PlexTheme *x = plex_theme_by_id("xterm");
+    CHECK(x != NULL);
+    CHECK_STR_EQ(x->id, "xterm");
+    CHECK(x->fg == 0xE5E5E5 && x->bg == 0x000000 && x->cursor == 0xE5E5E5);
+    CHECK(x->palette[0] == 0x000000 && x->palette[1] == 0xCD0000 && x->palette[2] == 0x00CD00);
+    CHECK(x->palette[4] == 0x0000EE && x->palette[8] == 0x7F7F7F && x->palette[12] == 0x5C5CFF);
+    CHECK(x->palette[15] == 0xFFFFFF);
+    int n = 0;
+    const PlexTheme *presets = plex_theme_presets(&n);
+    CHECK(presets != NULL && n >= 8);
+    int found = 0;
+    for (int i = 0; i < n; i++) {
+        if (presets[i].id && strcmp(presets[i].id, "xterm") == 0) found++;
+    }
+    CHECK(found == 1);
+    /* Unknown scheme names still fail. */
+    CHECK(plex_theme_find("no-such-scheme") < 0);
+}
+
 int main(void) {
     init_tmp();
     test_util();
@@ -2754,6 +2779,7 @@ int main(void) {
     test_settings_find_binding_merge();
     test_encoding();
     test_font_size_presets();
+    test_theme_presets();
     test_zmodem();
     printf("plex_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
