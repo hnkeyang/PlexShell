@@ -1222,10 +1222,6 @@ static void tabbar_invalidate_all(void) {
 }
 
 static void tabbar_update_drop_feedback(POINT screen_pt) {
-    Group *tg = NULL;
-    Group *eg = NULL;
-    int idx = -1;
-    int edge = -1;
     if (!g_tab_drag_tab || !g_app.group_root) {
         g_tab_drop_group = NULL;
         g_tab_drop_index = -1;
@@ -1234,105 +1230,33 @@ static void tabbar_update_drop_feedback(POINT screen_pt) {
         drag_preview_hide();
         return;
     }
-    POINT cp = screen_pt;
-    ScreenToClient(g_app.main, &cp);
-    RECT wr = g_app.group_root->rect;
-    int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
-    int th = MulDiv(48, dpi, 96);
-    bool over_tabbar = false;
-    for (int i = 0; i < g_app.group_count; i++) {
-        Group *g = g_app.groups[i];
-        if (!g || !g->tabbar) continue;
-        RECT tbrc;
-        if (GetWindowRect(g->tabbar, &tbrc) && PtInRect(&tbrc, screen_pt)) {
-            over_tabbar = true;
-            break;
-        }
-    }
-    if (!over_tabbar && wr.right > wr.left && wr.bottom > wr.top && PtInRect(&wr, cp)) {
-        int dl = cp.x - wr.left, dr = wr.right - cp.x, dt = cp.y - wr.top, db = wr.bottom - cp.y;
-        int best = th + 1;
-        if (dl < best) {
-            best = dl;
-            edge = 0;
-        }
-        if (dr < best) {
-            best = dr;
-            edge = 1;
-        }
-        if (dt < best) {
-            best = dt;
-            edge = 2;
-        }
-        if (db < best) {
-            best = db;
-            edge = 3;
-        }
-        if (best > th) edge = -1;
-    }
-    if (edge >= 0) {
-        for (int i = 0; i < g_app.group_count; i++) {
-            Group *g = g_app.groups[i];
-            if (g && PtInRect(&g->rect, cp)) {
-                eg = g;
-                break;
-            }
-        }
+    TabDropTarget t;
+    if (!App_TabDropTarget(screen_pt, &t)) {
         g_tab_drop_group = NULL;
         g_tab_drop_index = -1;
-        g_tab_drop_edge = edge;
-        g_tab_drop_edge_group = eg;
-        /* Preview the exact half of the workspace that the new group will take. */
-        int gap = MulDiv(6, dpi, 96);
-        int half_w = (wr.right - wr.left - gap) / 2;
-        int half_h = (wr.bottom - wr.top - gap) / 2;
-        if (half_w < 1) half_w = 1;
-        if (half_h < 1) half_h = 1;
-        RECT pr = wr;
-        if (edge == 0) pr.right = wr.left + half_w;
-        else if (edge == 1) pr.left = wr.right - half_w;
-        else if (edge == 2) pr.bottom = wr.top + half_h;
-        else pr.top = wr.bottom - half_h;
-        POINT tl = {pr.left, pr.top};
-        POINT br = {pr.right, pr.bottom};
-        ClientToScreen(g_app.main, &tl);
-        ClientToScreen(g_app.main, &br);
-        RECT sr = {tl.x, tl.y, br.x, br.y};
-        drag_preview_show(&sr);
+        g_tab_drop_edge = -1;
+        g_tab_drop_edge_group = NULL;
+        drag_preview_hide();
         return;
     }
-    drag_preview_hide();
-    for (int i = 0; i < g_app.group_count; i++) {
-        Group *g = g_app.groups[i];
-        if (!g || !PtInRect(&g->rect, cp)) continue;
-        tg = g;
-        if (g->tabbar) {
-            RECT tbrc;
-            GetWindowRect(g->tabbar, &tbrc);
-            if (PtInRect(&tbrc, screen_pt)) {
-                POINT tp = screen_pt;
-                ScreenToClient(g->tabbar, &tp);
-                idx = g->tab_count;
-                for (int t = 0; t < g->tab_count; t++) {
-                    const RECT *r = &g->geom.rc[t];
-                    if (IsRectEmpty(r)) continue;
-                    if (tp.x < (r->left + r->right) / 2) {
-                        idx = t;
-                        break;
-                    }
-                }
-            } else {
-                idx = g->tab_count;
-            }
-        } else {
-            idx = g->tab_count;
-        }
-        break;
+    if (t.edge >= 0) {
+        g_tab_drop_group = NULL;
+        g_tab_drop_index = -1;
+        g_tab_drop_edge = t.edge;
+        g_tab_drop_edge_group = t.group;
+    } else {
+        g_tab_drop_group = t.group;
+        g_tab_drop_index = t.index;
+        g_tab_drop_edge = -1;
+        g_tab_drop_edge_group = NULL;
     }
-    g_tab_drop_group = tg;
-    g_tab_drop_index = idx;
-    g_tab_drop_edge = -1;
-    g_tab_drop_edge_group = NULL;
+    /* Preview the exact area the tab will occupy (split half or target pane). */
+    POINT tl = {t.preview.left, t.preview.top};
+    POINT br = {t.preview.right, t.preview.bottom};
+    ClientToScreen(g_app.main, &tl);
+    ClientToScreen(g_app.main, &br);
+    RECT sr = {tl.x, tl.y, br.x, br.y};
+    drag_preview_show(&sr);
 }
 
 static void tabbar_reset_drag(void) {

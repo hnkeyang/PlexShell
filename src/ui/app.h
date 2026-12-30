@@ -265,6 +265,13 @@ void App_ClosePane(Pane *p);
 void App_CloseTabByIndex(int index, bool confirm);
 void App_CloseTab(Tab *tab, bool confirm);
 void App_LocalExit(Pane *p);
+typedef struct {
+    Group *group; /* target group: receives the tab or is split */
+    int edge;     /* -1 = insert into group, 0 = left, 1 = right, 2 = top, 3 = bottom split */
+    int index;    /* tab insertion index when edge < 0 */
+    RECT preview; /* preview area in main-window client coordinates */
+} TabDropTarget;
+bool App_TabDropTarget(POINT screen_pt, TabDropTarget *out);
 void App_DropTabAt(Tab *tab, POINT screen_pt);
 void App_ForEachPaneAll(void (*fn)(Pane *, void *), void *ctx);
 void App_CloseAllTabsForExit(void);

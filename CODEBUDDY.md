@@ -80,7 +80,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 
 ## 架构要点（改动前先读 `docs/design.md` 对应章节）
 
-- **数据模型**：`Window → GroupNode 分割树 → Group → Tab[] → Pane`。每个分组有自己的 `PlexTabBar`，分组内每个标签只承载一个终端窗格；每个 Pane 对应一个 `PlexPane` 子窗口和一个 `Session` worker 线程。旧“标签内分屏”改为分屏即新建分组，分组内多终端用标签；标签可拖动排序/跨分组移动/拖到工作区边缘新建分组；快捷命令栏全局共用；本地 Shell `exit`/`quit`/`Ctrl+D` 只关闭当前终端，分组最后终端关闭时移除分组，仅最后一个终端退出才关闭窗口。
+- **数据模型**：`Window → GroupNode 分割树 → Group → Tab[] → Pane`。每个分组有自己的 `PlexTabBar`，分组内每个标签只承载一个终端窗格；每个 Pane 对应一个 `PlexPane` 子窗口和一个 `Session` worker 线程。旧“标签内分屏”改为分屏即新建分组，分组内多终端用标签；标签可拖动排序/跨分组移动/拖到目标分组终端区中线另一侧即在该分组对应半区新建分屏分组（拖动期间始终显示半透明预览块）；快捷命令栏全局共用；本地 Shell `exit`/`quit`/`Ctrl+D` 只关闭当前终端，分组最后终端关闭时移除分组，仅最后一个终端退出才关闭窗口。
 - **线程规则**：UI 线程绝不阻塞；worker 使用非阻塞 socket + 非阻塞 libssh2，通过 `PostMessageW(hwnd, PLEX_WM_SESSION_EVENT, 0, SessionEvent*)` 将事件投递到 UI 线程。UI 处理完须 `session_ack_update`；`SEV_TERM` 通过 `InterlockedExchange(&update_pending)` 合并；认证/主机密钥提示通过 `prompt_event` / `cancel_event` 与 UI 弹窗同步。
 - **会话状态机**：`SS_IDLE → SS_CONNECTING → SS_HANDSHAKING → SS_HOSTKEY → SS_AUTHENTICATING → SS_OPENING → SS_CONNECTED → SS_DISCONNECTED / SS_FAILED`。
 - **共享 SSH 连接与复制通道**：已连接的 SSH 会话持有引用计数的 `SshShared`（ssh/socket/cs/dead），同一连接上的多个通道共用底层会话，所有 libssh2 调用持 `SshShared.cs` 串行执行；`session_create_shared` 跳过连接与认证直接打开新通道。标签栏右键菜单提供“复制”（重新连接）与“复制 SSH Channel”（共享连接开新通道），双击标签页复制当前终端（SSH 已连接时优先共享通道，否则回退为重新连接）；命令 ID 为 `IDM_TAB_DUPLICATE` / `IDM_TAB_DUPLICATE_CHANNEL`。
@@ -119,6 +119,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 - ZMODEM 已验证：`test_zmodem` 单元测试（CRC 向量/HEX 头/取消序列/内存回环双文件/失败后残留流排空/ZCAN 结束排空/对端丢失 `OO` 时由提示符或超时完成）、与真实 `lrzsz` 0.12.21 双向互操作、模拟 SSH 会话 GUI 端到端（`sz` 下载双文件、`rz` 上传、取消对话框发送 CAN 序列、进度窗口含百分比/速度/进度条、下载“打开所在文件夹”、上传/下载分别记住上次目录、传输窗口内“传输完成后自动关闭此窗口”复选框即时保存并生效，SHA-256 一致）；并在真实 SSH 服务器（Ubuntu 18.04，lrzsz 0.12.21rc）下载 100 MB 文件多次验证成功/自动关闭/取消排空/完成后 shell 可用。
 - 命令执行完成提醒已验证：`test_term_osc133` 单元测试（覆盖 OSC 133 的 `133;C`/`133;D[;退出码]` 扫描、拆分终止符 ST、忽略 `A`/`B` 与窗口标题 OSC、运行中重复 C 与无 C 的 D 等）与 `test_shell_integration`（引导命令内容、分块回显隐藏、前缀透传、超时 flush、折行回显与匹配后字节透传）通过；模拟 SSH 服务器（paramiko）端到端验证自动注入与弹窗；真实 SSH 端到端与远端非 bash/zsh 场景待补测。
 - 工具栏配色/编码/字号与“更改字体”下拉小窗口已验证：`test_font_size_presets` 覆盖预设列表与边界；GUI 自动化点击工具栏“字体大小”按钮在按钮下方弹出无标题栏小窗口（296×47，仅并排字体名与字号两个下拉框，字体名下拉枚举 253 个等宽字体、字号下拉 18 个预设），输入 `100` 后立即写入 `settings.ini` 的 `FontSize=100`、选择字体后立即写入 `FontFamily`，弹窗保持打开，失焦后自动关闭；会话属性外观页字号下拉改为可编辑并即时预览。`test_theme_presets` 验证新增 `xterm` 配色（标准 XTerm ANSI 0–15 色值与前景/背景），`test_xsh_profile_roundtrip` 验证纯 Xshell 会话 `ColorScheme=XTerm` 读取映射为 `xterm` 且 `[PlexShell] ColorScheme` 优先。
+- 标签拖动分屏预览已验证：`App_TabDropTarget` 按光标相对目标分组终端区中心的归一化偏移判定左/右/上/下分屏半区；GUI 自动化确认光标刚越过终端区中心即显示对应半区半透明蓝色预览（左侧/右侧/上方/下方各自矩形正确）、悬停标签栏时预览整块终端区、光标移出窗口时按工作区边界夹取仍显示预览，松开后在目标半区完成分屏（目标分组 `PlexSplitter` 分割，原分组保留其余标签）。
 - **尚未验证，接手后优先补测**：
   - 真实 SSH 服务器的端到端登录（密码/公钥/键盘交互）、PTY 交互与断开重连。
   - Direct2D 终端画布在真实桌面的视觉效果及与 Xshell 5 的对照。

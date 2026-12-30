@@ -1248,11 +1248,87 @@ static int tabbar_insert_index(Group *g, int client_x) {
     return g->tab_count;
 }
 
-static void drop_tab_to_edge(Tab *tab, int edge) {
+bool App_TabDropTarget(POINT screen_pt, TabDropTarget *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof *out);
+    out->edge = -1;
+    out->index = -1;
+    if (!g_app.group_root || !g_app.main) return false;
+    RECT wr = g_app.group_root->rect;
+    if (wr.right <= wr.left || wr.bottom <= wr.top) return false;
+    POINT cp = screen_pt;
+    ScreenToClient(g_app.main, &cp);
+    /* Clamp to the workspace so the preview stays visible wherever the cursor goes. */
+    POINT ep = cp;
+    if (ep.x < wr.left) ep.x = wr.left;
+    if (ep.x >= wr.right) ep.x = wr.right - 1;
+    if (ep.y < wr.top) ep.y = wr.top;
+    if (ep.y >= wr.bottom) ep.y = wr.bottom - 1;
+    Group *g = NULL;
+    for (int i = 0; i < g_app.group_count; i++) {
+        Group *gi = g_app.groups[i];
+        if (gi && PtInRect(&gi->rect, ep)) {
+            g = gi;
+            break;
+        }
+    }
+    if (!g) return false;
+    int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
+    bool on_tabbar = false;
+    if (g->tabbar) {
+        RECT tbrc;
+        if (GetWindowRect(g->tabbar, &tbrc) && PtInRect(&tbrc, screen_pt)) on_tabbar = true;
+    }
+    if (on_tabbar) {
+        POINT tp = screen_pt;
+        ScreenToClient(g->tabbar, &tp);
+        out->group = g;
+        out->edge = -1;
+        out->index = tabbar_insert_index(g, tp.x);
+        RECT pr = g->rect;
+        pr.top += chrome_tabbar_height();
+        if (pr.bottom <= pr.top) pr = g->rect;
+        out->preview = pr;
+        return true;
+    }
+    int tb = chrome_tabbar_height();
+    RECT term = g->rect;
+    term.top += tb;
+    if (term.bottom <= term.top) term = g->rect;
+    int cx = (term.left + term.right) / 2;
+    int cy = (term.top + term.bottom) / 2;
+    int hw = (term.right - term.left) / 2;
+    int hh = (term.bottom - term.top) / 2;
+    int nx = hw > 0 ? (ep.x - cx) * 1000 / hw : 0;
+    int ny = hh > 0 ? (ep.y - cy) * 1000 / hh : 0;
+    int ax = nx < 0 ? -nx : nx;
+    int ay = ny < 0 ? -ny : ny;
+    int edge;
+    if (ax >= ay) edge = nx < 0 ? 0 : 1;
+    else edge = ny < 0 ? 2 : 3;
+    int gap = MulDiv(6, dpi, 96);
+    RECT pr = g->rect;
+    int half_w = (pr.right - pr.left - gap) / 2;
+    int half_h = (pr.bottom - pr.top - gap) / 2;
+    if (half_w < 1) half_w = 1;
+    if (half_h < 1) half_h = 1;
+    RECT pv = pr;
+    if (edge == 0) pv.right = pr.left + half_w;
+    else if (edge == 1) pv.left = pr.right - half_w;
+    else if (edge == 2) pv.bottom = pr.top + half_h;
+    else pv.top = pr.bottom - half_h;
+    out->group = g;
+    out->edge = edge;
+    out->preview = pv;
+    return true;
+}
+
+static void drop_tab_to_edge(Tab *tab, Group *target, int edge) {
     Group *src = tab ? tab->group : NULL;
-    if (!src) return;
-    if (g_app.group_count <= 1 && src->tab_count <= 1) return;
-    if (g_app.group_count >= PLEX_MAX_GROUPS && src->tab_count > 1) {
+    if (!src || !target) return;
+    if (src == target && src->tab_count <= 1) return;
+    bool src_will_close = src != target && src->tab_count == 1;
+    if (g_app.group_count >= PLEX_MAX_GROUPS && !src_will_close) {
         MessageBeep(MB_ICONWARNING);
         return;
     }
@@ -1261,25 +1337,32 @@ static void drop_tab_to_edge(Tab *tab, int edge) {
         group_remove_leaf(&g_app.group_root, src);
         group_destroy(src, false);
     }
+    GroupNode **link = group_leaf_link(&g_app.group_root, target);
+    if (!link) {
+        group_attach_tab(target, tab, target->tab_count);
+        return;
+    }
     Group *ng = group_create_new();
     if (!ng) {
-        if (group_index_of(src) >= 0) group_attach_tab(src, tab, src->tab_count);
+        group_attach_tab(target, tab, target->tab_count);
         return;
     }
     group_attach_tab(ng, tab, 0);
     ng->active_tab = 0;
+    GroupNode *old = *link;
     GroupNode *nl = group_node_new_leaf(ng);
-    if (!g_app.group_root) {
-        g_app.group_root = nl;
-    } else {
-        GroupNode *old = g_app.group_root;
-        GroupNode *nn;
-        if (edge == 0) nn = group_node_new_split(0, nl, old);
-        else if (edge == 1) nn = group_node_new_split(0, old, nl);
-        else if (edge == 2) nn = group_node_new_split(1, nl, old);
-        else nn = group_node_new_split(1, old, nl);
-        g_app.group_root = nn;
+    GroupNode *nn = NULL;
+    if (edge == 0) nn = group_node_new_split(0, nl, old);
+    else if (edge == 1) nn = group_node_new_split(0, old, nl);
+    else if (edge == 2) nn = group_node_new_split(1, nl, old);
+    else nn = group_node_new_split(1, old, nl);
+    if (!nn) {
+        group_detach_tab(ng, tab);
+        group_destroy(ng, false);
+        group_attach_tab(target, tab, target->tab_count);
+        return;
     }
+    *link = nn;
     int ngi = group_index_of(ng);
     if (ngi >= 0) g_app.active_group = ngi;
     App_SetActiveTabInGroup(ng, 0);
@@ -1288,68 +1371,16 @@ static void drop_tab_to_edge(Tab *tab, int edge) {
 
 void App_DropTabAt(Tab *tab, POINT screen_pt) {
     if (!tab || !tab->group || !g_app.group_root) return;
-    Group *src = tab->group;
-    POINT cp = screen_pt;
-    ScreenToClient(g_app.main, &cp);
-    RECT wr = g_app.group_root->rect;
-    if (wr.right <= wr.left || wr.bottom <= wr.top) return;
-    if (!PtInRect(&wr, cp)) return;
-    int dpi = g_app.dpi > 0 ? g_app.dpi : 96;
-    int th = MulDiv(48, dpi, 96);
-    bool over_tabbar = false;
-    for (int i = 0; i < g_app.group_count; i++) {
-        Group *g = g_app.groups[i];
-        if (!g || !g->tabbar) continue;
-        RECT tbrc;
-        if (GetWindowRect(g->tabbar, &tbrc) && PtInRect(&tbrc, screen_pt)) {
-            over_tabbar = true;
-            break;
-        }
-    }
-    if (!over_tabbar) {
-        int dl = cp.x - wr.left, dr = wr.right - cp.x, dt = cp.y - wr.top, db = wr.bottom - cp.y;
-        int edge = -1, best = th + 1;
-        if (dl < best) {
-            best = dl;
-            edge = 0;
-        }
-        if (dr < best) {
-            best = dr;
-            edge = 1;
-        }
-        if (dt < best) {
-            best = dt;
-            edge = 2;
-        }
-        if (db < best) {
-            best = db;
-            edge = 3;
-        }
-        if (best <= th) {
-            drop_tab_to_edge(tab, edge);
-            return;
-        }
-    }
-    Group *target = NULL;
-    for (int i = 0; i < g_app.group_count; i++) {
-        Group *g = g_app.groups[i];
-        GroupNode *leaf = group_leaf_node(g);
-        if (leaf && PtInRect(&leaf->rect, cp)) {
-            target = g;
-            break;
-        }
-    }
-    if (!target) return;
-    int insert = target->tab_count;
-    RECT tbrc;
-    bool on_tabbar = target->tabbar && GetWindowRect(target->tabbar, &tbrc) && PtInRect(&tbrc, screen_pt);
-    if (on_tabbar) {
-        POINT tp = screen_pt;
-        ScreenToClient(target->tabbar, &tp);
-        insert = tabbar_insert_index(target, tp.x);
-    } else if (target == src) {
+    TabDropTarget t;
+    if (!App_TabDropTarget(screen_pt, &t)) return;
+    if (t.edge >= 0) {
+        drop_tab_to_edge(tab, t.group, t.edge);
         return;
     }
+    Group *src = tab->group;
+    Group *target = t.group;
+    if (!target) return;
+    int insert = t.index >= 0 ? t.index : target->tab_count;
     if (target == src) {
         int old_index = tab_index_in_group(src, tab);
         if (old_index < 0) return;
