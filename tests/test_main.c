@@ -17,6 +17,7 @@
 #include "core/prompt_detect.h"
 #include "core/prompt_match.h"
 #include "core/encoding.h"
+#include "core/xftp.h"
 #include "core/style.h"
 #include "term/term.h"
 #include <vterm_keycodes.h>
@@ -2752,6 +2753,141 @@ static void test_theme_presets(void) {
     CHECK(plex_theme_find("no-such-scheme") < 0);
 }
 
+static bool xftp_ini_value(const char *text, const char *key, char *out, size_t cap) {
+    if (out && cap) out[0] = 0;
+    if (!text || !key || !out || cap == 0) return false;
+    char pat[128];
+    snprintf(pat, sizeof pat, "\r\n%s=", key);
+    const char *hit = strstr(text, pat);
+    if (!hit) {
+        snprintf(pat, sizeof pat, "%s=", key);
+        if (strncmp(text, pat, strlen(pat)) != 0) return false;
+        hit = text;
+        hit += strlen(key) + 1;
+    } else {
+        hit += strlen(pat);
+    }
+    const char *eol = strstr(hit, "\r\n");
+    size_t n = eol ? (size_t)(eol - hit) : strlen(hit);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, hit, n);
+    out[n] = 0;
+    return true;
+}
+
+static void test_xftp_session(void) {
+    Profile p;
+    profile_init_defaults(&p);
+    str_copy(p.name, sizeof p.name, "测试 会话");
+    str_copy(p.host, sizeof p.host, "192.0.2.10");
+    p.port = 2222;
+    p.protocol = PLEX_PROTO_SSH;
+    str_copy(p.username, sizeof p.username, "alice");
+    p.auth_method = PLEX_AUTH_PASSWORD;
+
+    StrBuf sb;
+    sb_init(&sb);
+    CHECK(xftp_session_text(&p, "s3cr3t", &sb));
+    CHECK(sb.data != NULL);
+    CHECK(strstr(sb.data, "[SessionInfo]") != NULL);
+    CHECK(strstr(sb.data, "[Connection]") != NULL);
+    CHECK(strstr(sb.data, "Protocol=1") != NULL);
+    CHECK(strstr(sb.data, "Host=192.0.2.10") != NULL);
+    CHECK(strstr(sb.data, "Port=2222") != NULL);
+    CHECK(strstr(sb.data, "UserName=alice") != NULL);
+    CHECK(strstr(sb.data, "s3cr3t") == NULL);
+    char val[512] = "";
+    CHECK(xftp_ini_value(sb.data, "Password", val, sizeof val));
+    CHECK(val[0] != 0);
+    CHECK(strstr(val, "s3cr3t") == NULL);
+    char dec[128] = "";
+    CHECK(xsh_password_decrypt(val, dec, sizeof dec));
+    CHECK_STR_EQ(dec, "s3cr3t");
+
+    /* Empty password leaves Password= empty (Xftp prompts). */
+    CHECK(xftp_session_text(&p, "", &sb));
+    CHECK(xftp_ini_value(sb.data, "Password", val, sizeof val));
+    CHECK(val[0] == 0);
+    CHECK(strstr(sb.data, "Password=\r\n") != NULL);
+
+    /* NULL password falls back to the saved password when remembered. */
+    CHECK(xftp_session_text(&p, NULL, &sb));
+    CHECK(xftp_ini_value(sb.data, "Password", val, sizeof val));
+    CHECK(val[0] == 0);
+    profile_set_password(&p, "saved-pw", true);
+    CHECK(xftp_session_text(&p, NULL, &sb));
+    CHECK(xftp_ini_value(sb.data, "Password", val, sizeof val));
+    CHECK(val[0] != 0);
+    CHECK(strstr(val, "saved-pw") == NULL);
+    dec[0] = 0;
+    CHECK(xsh_password_decrypt(val, dec, sizeof dec));
+    CHECK_STR_EQ(dec, "saved-pw");
+
+    /* Non-SSH or host-less profiles are rejected. */
+    Profile t = p;
+    t.protocol = PLEX_PROTO_TELNET;
+    CHECK(!xftp_session_text(&t, "x", &sb));
+    Profile nh = p;
+    nh.host[0] = 0;
+    CHECK(!xftp_session_text(&nh, "x", &sb));
+    sb_free(&sb);
+
+    /* Session-name sanitization for the .xfp file stem. */
+    wchar_t wn[128];
+    xftp_sanitize_name("a/b:c*d?", wn, 128);
+    CHECK(wcscmp(wn, L"a_b_c_d_") == 0);
+    xftp_sanitize_name("", wn, 128);
+    CHECK(wcscmp(wn, L"session") == 0);
+    xftp_sanitize_name("  ...  ", wn, 128);
+    CHECK(wcscmp(wn, L"session") == 0);
+    xftp_sanitize_name("CON", wn, 128);
+    CHECK(wcscmp(wn, L"CON_") == 0);
+    xftp_sanitize_name("中文 会话", wn, 128);
+    CHECK(wcscmp(wn, L"中文 会话") == 0);
+    char longname[140];
+    memset(longname, 'a', 120);
+    longname[120] = 0;
+    xftp_sanitize_name(longname, wn, 128);
+    CHECK(wcslen(wn) == 80);
+
+    /* Temp .xfp creation, password never written in clear, and cleanup. */
+    wchar_t file[MAX_PATH], dir[MAX_PATH];
+    char err[512] = "";
+    CHECK(xftp_write_temp_session(&p, "s3cr3t", file, MAX_PATH, dir, MAX_PATH, err, sizeof err));
+    CHECK(file[0] != 0 && dir[0] != 0);
+    CHECK(GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES);
+    CHECK(GetFileAttributesW(dir) != INVALID_FILE_ATTRIBUTES);
+    char *content = read_file_utf8(file, NULL);
+    CHECK(content != NULL);
+    if (content) {
+        CHECK(strstr(content, "Host=192.0.2.10") != NULL);
+        CHECK(strstr(content, "s3cr3t") == NULL);
+        CHECK(xftp_ini_value(content, "Password", val, sizeof val));
+        CHECK(val[0] != 0);
+        free(content);
+    }
+    xftp_remove_temp_dir(dir);
+    CHECK(GetFileAttributesW(file) == INVALID_FILE_ATTRIBUTES);
+    CHECK(GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES);
+
+    err[0] = 0;
+    CHECK(!xftp_write_temp_session(&t, "x", file, MAX_PATH, dir, MAX_PATH, err, sizeof err));
+    CHECK(strstr(err, "SSH") != NULL);
+
+    wchar_t cdir[MAX_PATH] = L"";
+    err[0] = 0;
+    CHECK(!xftp_open_session(&t, "x", cdir, MAX_PATH, err, sizeof err));
+    CHECK(strstr(err, "SSH") != NULL);
+    CHECK(cdir[0] == 0);
+
+    wchar_t exe[MAX_PATH] = L"";
+    CHECK(xftp_find_exe(exe, MAX_PATH));
+    if (exe[0]) {
+        CHECK(GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES);
+        CHECK(wcsstr(exe, L"Xftp.exe") != NULL || wcsstr(exe, L"xftp.exe") != NULL);
+    }
+}
+
 int main(void) {
     init_tmp();
     test_util();
@@ -2780,6 +2916,7 @@ int main(void) {
     test_encoding();
     test_font_size_presets();
     test_theme_presets();
+    test_xftp_session();
     test_zmodem();
     printf("plex_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

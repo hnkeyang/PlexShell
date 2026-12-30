@@ -1801,6 +1801,8 @@ void pane_open_context_menu(Pane *p, int screen_x, int screen_y, HWND from_hwnd)
                 IDM_TOOLS_NOTIFY_DONE, L"命令执行完成后提醒(&N)");
     AppendMenuW(m, MF_STRING | (busy ? 0 : MF_GRAYED), IDM_TOOLS_DISCONNECT, L"断开连接(&D)");
     AppendMenuW(m, MF_STRING | (p->has_profile ? 0 : MF_GRAYED), IDM_TOOLS_RECONNECT, L"重新连接(&R)");
+    bool xftp_ok = p->has_profile && p->profile.protocol == PLEX_PROTO_SSH && p->profile.host[0];
+    AppendMenuW(m, MF_STRING | (xftp_ok ? 0 : MF_GRAYED), IDM_TOOLS_XFTP, L"用 Xftp 打开(&X)");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
     AppendMenuW(m, MF_STRING, IDM_TAB_CLOSE, L"关闭标签页(&C)");
     HWND owner = from_hwnd ? from_hwnd : (p->hwnd ? p->hwnd : g_app.main);

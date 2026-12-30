@@ -153,6 +153,7 @@ static const ToolbarItem g_tb_items[] = {
     {IDM_VIEW_FONT_SIZE, NULL, L"字体大小", false, true},
     {IDM_TOOLS_LOG, L"日志", L"日志记录 (Alt+L)", true, false},
     {IDM_TOOLS_NOTIFY_DONE, L"提醒", L"命令执行完成后提醒", false, false},
+    {IDM_TOOLS_XFTP, L"Xftp", L"用 Xftp 打开当前会话 (SFTP)", false, false},
     {IDM_TOOLS_DISCONNECT, L"断开", L"断开连接 (Alt+D)", false, false},
 };
 #define TB_COUNT ((int)(sizeof(g_tb_items) / sizeof(g_tb_items[0])))
@@ -184,6 +185,7 @@ static bool toolbar_enabled(int id) {
         case IDM_EDIT_PASTE: return conn;
         case IDM_TOOLS_LOG: return conn;
         case IDM_TOOLS_NOTIFY_DONE: return conn || (p && p->cmd_notify_armed);
+        case IDM_TOOLS_XFTP: return p && p->has_profile && p->profile.protocol == PLEX_PROTO_SSH && p->profile.host[0];
         case IDM_TOOLS_DISCONNECT: return p && p->session && p->state != SS_IDLE && p->state != SS_DISCONNECTED && p->state != SS_FAILED;
         case IDM_VIEW_SPLIT_H:
         case IDM_VIEW_SPLIT_V: return has;
@@ -372,6 +374,16 @@ static void draw_tool_icon16(HDC dc, int id, int x, int y, bool disabled, bool a
             tb_fill(dc, x + 3, y + 10, 10, 2, bell);
             tb_fill(dc, x + 7, y + 13, 2, 2, bell);
             if (active && !disabled) tb_fill(dc, x + 1, y + 1, 3, 3, red);
+            break;
+        }
+        case IDM_TOOLS_XFTP: {
+            COLORREF xgreen = disabled ? RGB(170, 170, 170) : RGB(40, 150, 80);
+            line_col(dc, x + 2, y + 4, x + 12, y + 4, blue, 2);
+            line_col(dc, x + 9, y + 2, x + 12, y + 4, blue, 2);
+            line_col(dc, x + 9, y + 6, x + 12, y + 4, blue, 2);
+            line_col(dc, x + 14, y + 11, x + 4, y + 11, xgreen, 2);
+            line_col(dc, x + 7, y + 9, x + 4, y + 11, xgreen, 2);
+            line_col(dc, x + 7, y + 13, x + 4, y + 11, xgreen, 2);
             break;
         }
         case IDM_TOOLS_DISCONNECT:
@@ -1591,6 +1603,8 @@ static LRESULT CALLBACK tabbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             AppendMenuW(m, MF_STRING | ((can_notify || (p && p->cmd_notify_armed)) ? 0 : MF_GRAYED) |
                                (p && p->cmd_notify_armed ? MF_CHECKED : 0),
                         IDM_TOOLS_NOTIFY_DONE, L"命令执行完成后提醒(&N)");
+            bool can_xftp = p && p->has_profile && p->profile.protocol == PLEX_PROTO_SSH && p->profile.host[0];
+            AppendMenuW(m, MF_STRING | (can_xftp ? 0 : MF_GRAYED), IDM_TOOLS_XFTP, L"用 Xftp 打开(&X)");
             POINT sp = pt;
             ClientToScreen(hwnd, &sp);
             SetForegroundWindow(hwnd);
@@ -3437,5 +3451,7 @@ void chrome_update_menu_checks(App *app) {
         bool conn = p && p->session && session_connected(p->session);
         EnableMenuItem(app->menu_tools, IDM_TOOLS_NOTIFY_DONE,
                        MF_BYCOMMAND | ((conn || (p && p->cmd_notify_armed)) ? MF_ENABLED : MF_GRAYED));
+        bool xftp_ok = p && p->has_profile && p->profile.protocol == PLEX_PROTO_SSH && p->profile.host[0];
+        EnableMenuItem(app->menu_tools, IDM_TOOLS_XFTP, MF_BYCOMMAND | (xftp_ok ? MF_ENABLED : MF_GRAYED));
     }
 }

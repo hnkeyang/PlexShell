@@ -282,6 +282,7 @@ void App_ToggleLog(Pane *p, bool show_errors);
 void App_LogDefaultPath(const Profile *prof, const char *session_name, wchar_t *out, size_t cap);
 void App_DisconnectPane(Pane *p);
 void App_ReconnectPane(Pane *p);
+bool App_OpenInXftp(Pane *p, wchar_t *cleanup_dir, size_t cleanup_cap);
 void App_SaveConfig(void);
 void App_UpdateWindowTitle(void);
 void App_UpdateMenuChecks(void);

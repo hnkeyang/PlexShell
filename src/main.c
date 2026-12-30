@@ -2,6 +2,7 @@
 #include "ui/notify.h"
 #include "core/config.h"
 #include "core/keymap.h"
+#include "core/xftp.h"
 #include "core/util.h"
 
 #include <commctrl.h>
@@ -403,6 +404,7 @@ static HMENU build_menu(void) {
     AppendMenuW(tools, MF_STRING, IDM_TOOLS_NOTIFY_DONE, L"命令执行完成后提醒(&N)");
     AppendMenuW(tools, MF_STRING, IDM_TOOLS_DISCONNECT, L"断开连接(&D)\tAlt+D");
     AppendMenuW(tools, MF_STRING, IDM_TOOLS_RECONNECT, L"重新连接(&R)\tAlt+R");
+    AppendMenuW(tools, MF_STRING, IDM_TOOLS_XFTP, L"用 Xftp 打开(&X)");
     AppendMenuW(tools, MF_SEPARATOR, 0, NULL);
     AppendMenuW(tools, MF_STRING, IDM_TOOLS_OPTIONS, L"选项(&O)...");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)tools, L"工具(&T)");
@@ -646,11 +648,37 @@ static void find_pane_by_hwnd_cb(Pane *p, void *ctx) {
     if (!fc->pane && p && p->hwnd == fc->hwnd) fc->pane = p;
 }
 
+#define PLEX_TIMER_XFTP_CLEANUP 0x51
+#define XFTP_CLEANUP_DELAY_MS 12000
+#define XFTP_CLEANUP_MAX 8
+
+static wchar_t g_xftp_cleanup[XFTP_CLEANUP_MAX][MAX_PATH];
+static int g_xftp_cleanup_count = 0;
+
+static void xftp_cleanup_queue_add(HWND hwnd, const wchar_t *dir) {
+    if (!dir || !dir[0]) return;
+    if (g_xftp_cleanup_count >= XFTP_CLEANUP_MAX) {
+        xftp_remove_temp_dir(g_xftp_cleanup[0]);
+        memmove(g_xftp_cleanup[0], g_xftp_cleanup[1], sizeof g_xftp_cleanup[0] * (XFTP_CLEANUP_MAX - 1));
+        g_xftp_cleanup_count--;
+    }
+    wcsncpy(g_xftp_cleanup[g_xftp_cleanup_count], dir, MAX_PATH - 1);
+    g_xftp_cleanup[g_xftp_cleanup_count][MAX_PATH - 1] = 0;
+    g_xftp_cleanup_count++;
+    SetTimer(hwnd, PLEX_TIMER_XFTP_CLEANUP, XFTP_CLEANUP_DELAY_MS, NULL);
+}
+
+static void xftp_cleanup_queue_drain(void) {
+    for (int i = 0; i < g_xftp_cleanup_count; i++) xftp_remove_temp_dir(g_xftp_cleanup[i]);
+    g_xftp_cleanup_count = 0;
+}
+
 static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CREATE: {
             g_app.main = hwnd;
             g_app.dpi = App_GetDpi(hwnd);
+            xftp_cleanup_stale();
             chrome_create(&g_app);
             App_ApplyDpi(g_app.dpi);
             g_app.menu = build_menu();
@@ -814,6 +842,12 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     if (p) App_ReconnectPane(p);
                     focus_active_pane();
                     break;
+                case IDM_TOOLS_XFTP: {
+                    wchar_t cdir[MAX_PATH];
+                    if (App_OpenInXftp(p, cdir, MAX_PATH)) xftp_cleanup_queue_add(hwnd, cdir);
+                    focus_active_pane();
+                    break;
+                }
                 case IDM_TOOLS_OPTIONS:
                     dialogs_show_options(hwnd);
                     focus_active_pane();
@@ -913,8 +947,17 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             DestroyWindow(hwnd);
             return 0;
+        case WM_TIMER:
+            if (wp == PLEX_TIMER_XFTP_CLEANUP) {
+                KillTimer(hwnd, PLEX_TIMER_XFTP_CLEANUP);
+                xftp_cleanup_queue_drain();
+                return 0;
+            }
+            break;
         case WM_DESTROY:
             g_app.closing = true;
+            KillTimer(hwnd, PLEX_TIMER_XFTP_CLEANUP);
+            xftp_cleanup_queue_drain();
             notify_shutdown();
             dialogs_find_close();
             if (g_app.cfg) {

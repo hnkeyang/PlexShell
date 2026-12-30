@@ -15,7 +15,7 @@ PlexShell 是一个使用纯 C17 实现、面向 Windows 10/11 x64 的 SSH / Tel
 ```
 ┌ 标题栏（会话标题 - PlexShell）────────────────────────────────────────┐
 │ 文件  编辑  查看  工具  标签页  帮助                                   │ 菜单栏
-├ [新建][快速连接] | [会话管理器][左右分屏][上下分屏] | [复制][粘贴] | [日志][断开] ┤ 工具栏
+├ [新建][快速连接] | [会话管理器][左右分屏][上下分屏] | [复制][粘贴] | [日志][提醒][Xftp][断开] ┤ 工具栏
 ├ [ 1 新会话 × ][ 2 新会话 × ][ + ]   │ [ 1 新会话 × ][ + ]            ┤ 分组标签栏（每组独立）
 ├────────────────────────────────────┼─────────────────────────────────┤
 │ 分组 1（多终端标签）                │ 分组 2（多终端标签）            │
@@ -98,9 +98,9 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 
 | 文件 | 职责 | 关键接口 / 符号 |
 | --- | --- | --- |
-| `src/main.c` | 入口 `wWinMain`、命令行参数解析（`-url`/`-newtab`/`-profile`）、DPI 感知、菜单构建、菜单 `Alt` 快捷键拦截、主窗口过程、`WM_COMMAND` 分发、删除/复制会话、窗口状态与待恢复会话快照、启动时打开指定会话、退出清理 | `main_proc`、`build_menu`、`menu_alt_command`、`cli_parse_args`、`cli_connect_target`、`cli_connect_saved_profile`、`collect_restore_session`、`maybe_restore_sessions`、`open_startup_sessions` |
+| `src/main.c` | 入口 `wWinMain`、命令行参数解析（`-url`/`-newtab`/`-profile`）、DPI 感知、菜单构建、菜单 `Alt` 快捷键拦截、主窗口过程、`WM_COMMAND` 分发、Xftp 临时会话目录定时清理（`WM_TIMER`/`WM_CREATE`）、删除/复制会话、窗口状态与待恢复会话快照、启动时打开指定会话、退出清理 | `main_proc`、`build_menu`、`menu_alt_command`、`cli_parse_args`、`cli_connect_target`、`cli_connect_saved_profile`、`collect_restore_session`、`maybe_restore_sessions`、`open_startup_sessions` |
 | `src/ui/app.h` | UI 公共数据结构与函数声明 | `App`、`Tab`、`SplitNode`、`Pane`、`App_*` |
-| `src/ui/app.c` | 全局 `g_app`、分组/标签与分组分割树操作、标签拖放目标计算、焦点与标题、面板分组重建、字体/DPI/缩放、会话外观即时预览、删除会话、日志与重连命令 | `App_NewEmptyTab`、`App_NewEmptyTabInGroup`、`App_SetActiveTabInGroup`、`App_SplitActive`、`App_CloseTab`、`App_TabDropTarget`、`App_DropTabAt`、`App_LocalExit`、`App_CloseAllTabsForExit`、`App_ConnectPane`、`App_ApplyDpi`、`App_PreviewProfileAppearance`、`App_DeleteProfile` |
+| `src/ui/app.c` | 全局 `g_app`、分组/标签与分组分割树操作、标签拖放目标计算、焦点与标题、面板分组重建、字体/DPI/缩放、会话外观即时预览、删除会话、日志、重连与外部 Xftp 打开命令 | `App_NewEmptyTab`、`App_NewEmptyTabInGroup`、`App_SetActiveTabInGroup`、`App_SplitActive`、`App_CloseTab`、`App_TabDropTarget`、`App_DropTabAt`、`App_LocalExit`、`App_CloseAllTabsForExit`、`App_ConnectPane`、`App_ApplyDpi`、`App_PreviewProfileAppearance`、`App_DeleteProfile` |
 | `src/ui/pane.c` | 终端窗格窗口类 `PlexPane`、本地 Shell 与行编辑、输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_display_term`、`pane_proc` |
 | `src/ui/chrome.c` | 八个自绘控件窗口类（工具栏、链接栏、标签栏、会话管理器、状态栏、快速命令栏、TabView、分隔条）、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
 | `src/ui/render.c` | Direct2D/DirectWrite 渲染器 | `renderer_create`、`renderer_paint`、`renderer_set_font` |
@@ -122,9 +122,10 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/core/login_script.c` / `login_script.h` | 登录脚本核心：Expect/Send 流式匹配器（带后缀缓冲、大小写不敏感、按顺序各触发一次）、脚本文件读取（UTF-16 LE BOM/UTF-8）与逐行命令切分 | `LoginMatcher`、`login_matcher_reset`、`login_matcher_feed`、`login_script_read_file`、`login_script_next_command` |
 | `src/core/prompt_detect.c` / `prompt_detect.h` | 提示符匹配命令检测状态机：回车开始、匹配提示符后延迟确认、新输出重置计时、无新输出判定完成、用户继续输入时立即结束上一命令 | `PromptDetect`、`prompt_detect_input`、`prompt_detect_output`、`prompt_detect_tick`、`prompt_detect_wait_ms` |
 | `src/core/prompt_match.c` / `prompt_match.h` | 内置常见提示符正则与用户自定义正则（每行一条，整行匹配）收集并编译为 `PlexPromptMatcher` | `prompt_matcher_for_config`、`term_prompt_matcher_create`、`term_prompt_line_match` |
+| `src/core/xftp.c` / `xftp.h` | 外部 Xftp 集成：注册表/Program Files 查找 `Xftp.exe`、生成 `.xfp` 会话文本（密码用 Xshell 兼容加密，绝不出现在命令行）、写入 `%TEMP%\PlexShell\xftp\<唯一目录>\<会话名>.xfp` 并以文件参数启动 Xftp、临时目录清理（定时与启动时清理 1 小时以上残留） | `xftp_find_exe`、`xftp_session_text`、`xftp_write_temp_session`、`xftp_open_session`、`xftp_remove_temp_dir`、`xftp_cleanup_stale`、`xftp_sanitize_name` |
 | `src/core/x11.c` / `x11.h` | X DISPLAY 解析（主机、显示号→TCP 端口 6000+N、屏幕号，`localhost`/空主机/`unix` 映射本机，支持 IPv6 方括号） | `x11_parse_display` |
 | `src/core/style.h` | 主题与调色板 | `PLEX_THEME_*`、`PLEX_PALETTE`、`plex_xterm256` |
-| `tests/test_main.c` | 单元测试（985 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_term_osc133`、`test_shell_integration`、`test_prompt_detect`、`test_prompt_match`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_x11_display`、`test_fwd_rules_xsh`、`test_proxy_xsh`、`test_login_script`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem` |
+| `tests/test_main.c` | 单元测试（1106 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_term_osc133`、`test_shell_integration`、`test_prompt_detect`、`test_prompt_match`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_x11_display`、`test_fwd_rules_xsh`、`test_proxy_xsh`、`test_login_script`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem`、`test_xftp_session` |
 
 ---
 
@@ -536,7 +537,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 查看 | 放大/缩小/重置字体 | 1028/1029/1045 | `App_ZoomFont(±1/0)`，与 `Ctrl+加号/减号/0` 一致 |
 | 查看 | 左右分屏/上下分屏/关闭窗格 | 1024–1026 | `App_SplitActive(0/1)` / `App_ClosePane`，`Alt+H` / `Alt+V` / `Alt+W` |
 | 快速命令 | 触发第 1…12 条命令 | 1100–1111 (`IDM_QUICKCMD_BASE + index`) | 由 `Ctrl+F1`…`Ctrl+F12` 或快捷命令栏按钮触发，调用 `App_TriggerQuickCommand(index)` |
-| 工具 | 日志记录/断开连接/重新连接/选项 | 1030–1033 | `App_ToggleLog` / `App_DisconnectPane` / `App_ReconnectPane`（`Ctrl+Shift+R` 触发重新连接）；`IDM_TOOLS_OPTIONS` 调用 `dialogs_show_options` 打开“选项”对话框；`Alt+L` / `Alt+D` / `Alt+R` |
+| 工具 | 日志记录/断开连接/重新连接/用 Xftp 打开/选项 | 1030–1033、1052 (`IDM_TOOLS_XFTP`) | `App_ToggleLog` / `App_DisconnectPane` / `App_ReconnectPane`（`Ctrl+Shift+R` 触发重新连接）；`IDM_TOOLS_XFTP` 对当前 SSH 会话调用 `App_OpenInXftp`（仅 SSH 会话可用，工具栏 **Xftp** 按钮、工具菜单与终端/标签页右键菜单共用）；`IDM_TOOLS_OPTIONS` 调用 `dialogs_show_options` 打开“选项”对话框；`Alt+L` / `Alt+D` / `Alt+R` |
 | 标签页 | 新建/关闭/下一个/上一个/转到标签页/复制/复制 SSH Channel | 1040–1047 | `Ctrl+T` / `Ctrl+Shift+F4` / `Ctrl+Tab` / `Ctrl+Shift+Tab` 对应；`IDM_TAB_GOTO` 的 `param` 为 1 起始标签号（默认绑定 `Alt+1`…`Alt+9`、`Alt+0`→第 10 个）；`IDM_TAB_DUPLICATE` (1046) / `IDM_TAB_DUPLICATE_CHANNEL` (1047) 由标签栏右键菜单与标签页菜单触发 |
 | 帮助 | 关于 PlexShell | 1050 | 版本与功能简介，`Alt+A` |
 | 内部 | 面板复制/删除会话 | 2000/2001（`IDC_PANEL_*_INTERNAL`） | 面板右键菜单 `PostMessage(WM_COMMAND)` 内部端口 |
@@ -608,7 +609,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
   - 左键按下：清除选区并设置锚点，`SetCapture`；拖动更新选区（越界时上下边缘自动滚动，每次 1 行）；
   - 左键抬起：先处理选区与释放（若未移动视为单击并清除选区；若移动且有选区且 `copy_on_select` 开启则自动复制），最后才 `ReleaseCapture`（因为 `ReleaseCapture` 会同步发送 `WM_CAPTURECHANGED` 并清空 `dragging`）；
   - 双击：按 `word_delimiters` 选词（`term_select_word_ex`；`word_char` 将 ASCII 分隔符/空白/行尾视为分隔，CJK 等非 ASCII 字符视为词内字符；默认分隔符为 `\:;~`!@#$%^&*()-=+|[]{}'",.<>/?`（下划线等不在表中的字符视为词内字符））；双击/拖动选中后若 `copy_on_select` 开启则自动复制；系统双击间隔内（`GetDoubleClickTime()`，默认 500ms）三击：按逻辑行选中整行（`term_logical_line_bounds` 沿软换行续行向上/向下扩展到完整逻辑行，长行折行显示的多个终端行整体选中；Windows 只在偶数次按下时发送 `WM_LBUTTONDBLCLK`，第三次按下为 `WM_LBUTTONDOWN`，由 `pane_on_lbutton_down` 在 `click_count >= 2`、同一行且与上次按下间隔小于 `GetDoubleClickTime()` 时调用 `select_line_at` 并清零计数）；
-  - 右键抬起：按 `mouse_right` 执行（0=不执行任何操作，1=打开上下文菜单（复制/粘贴/全选/新建标签页/左右分屏/上下分屏/关闭窗格/日志记录/断开连接/重新连接/关闭标签页），2=粘贴剪贴板内容，默认 1）；若远端开启鼠标上报则转发右键；
+  - 右键抬起：按 `mouse_right` 执行（0=不执行任何操作，1=打开上下文菜单（复制/粘贴/全选/新建标签页/左右分屏/上下分屏/关闭窗格/日志记录/断开连接/重新连接/用 Xftp 打开/关闭标签页），2=粘贴剪贴板内容，默认 1）；若远端开启鼠标上报则转发右键；
   - 滚轮：普通模式滚动 3 行/格；鼠标上报模式下转发按钮 4/5；备用屏且未开启鼠标上报时按 3 行/格发送上下方向键（类似 xterm alternateScroll，让 less/vim 等全屏程序可用滚轮翻动）；滚轮事件即使焦点不在窗格上（如焦点在主窗口、会话管理器或快速命令栏），`main.c` 的 `route_wheel_to_pane` 也会按光标位置转发给对应 `PlexPane`；
   - 点击右侧滚动条区域：按住滑块拖动可按位置定位回滚偏移；点击轨道上半页向上翻页、下半页向下翻页；
   - 中键：鼠标上报模式下转发按钮 2；否则按 `mouse_middle` 执行（0=不执行任何操作（默认），1=打开上下文菜单，2=粘贴剪贴板内容）。
@@ -730,6 +731,14 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 - **消息分发**：主消息循环在 `TranslateMessage`/`DispatchMessage` 之前先调用 `dialogs_find_handle_msg(&msg)`：仅当消息属于查找窗口或其子控件时（`msg->hwnd == g_find_dlg` 或 `IsChild`）先处理 `Ctrl+F`/`F3`，其余交给 `IsDialogMessageW(g_find_dlg, msg)` 完成 Tab/回车/Esc 导航；属于终端或主窗口的消息不受影响，因此查找窗口打开时可直接点击并输入终端。窗口关闭、所属窗格销毁（`dialogs_find_close_for_pane`）或主窗口销毁（`dialogs_find_close`）时销毁该窗口。
 - **状态与高亮**：`Pane` 保存 `find_query[256]`、`find_flags`、`find_backward`（最近方向，供下次打开对话框回显，默认向上）、动态命中数组 `find_hits`（`FindHit { line0,col0,line1,col1 }`，统一绝对坐标，最多 20000 个）、`find_hit_cur`。新查询或选项变化时 `pane_find_collect` 从头反复调用 `term_find(..., backward=false, wrap=false)` 收集所有命中；`pane_find` 按方向从当前命中之后（向下）或之前（向上）选取目标，新查询时分别从视口顶部/底部开始，`wrap=true` 首尾回绕；命中不在视口内时 `pane_find_reveal` 调整 `scroll_offset` 使其约位于视口上 1/3 处。`render.c` 对命中单元格叠加高亮（其他命中黄底、当前命中橙底），`SEV_TERM` 回滚缓冲溢出时 `pane_find_shift` 同步平移/丢弃命中坐标，备用屏切换、尺寸变化、连接重置与窗格销毁时清理命中。
 - **旧配置合并**：`config_load()` 末尾检查 `IDM_EDIT_FIND` / `IDM_EDIT_FIND_NEXT` / `IDM_EDIT_FIND_PREV` 的默认绑定（`Ctrl+F` / `F3` / `Shift+F3`），若当前配置中不存在同 action 且未占用同组合键的绑定则追加，保证旧版 `settings.ini`（`Version=2` 且只有旧默认键）升级后 `Ctrl+F` 等立即生效，同时不覆盖已有自定义绑定。
+
+### 9.16 外部 Xftp 集成（SFTP）
+
+- **入口**：工具栏 **Xftp** 按钮（双向传输箭头图标 + 文本，仅当前窗格为带主机的 SSH 会话时启用）、**工具 → 用 Xftp 打开**（`IDM_TOOLS_XFTP`，1052）、标签页右键菜单与终端右键菜单的“用 Xftp 打开(&X)”；`main.c` 的 `WM_COMMAND` 调用 `App_OpenInXftp(App_ActivePane(), ...)`，仅 SSH 会话可用（Telnet/串口/本地 Shell 给出提示或菜单置灰）。
+- **不把密码放到命令行**：`xftp_open_session` 通过 `xftp_find_exe` 依次查找注册表 `App Paths\Xftp.exe`（HKLM/HKCU，含 WOW6432Node 默认值）、`NetSarang\Xftp\<版本>\Path`，以及 `%ProgramFiles(x86)%`/`%ProgramFiles%`/`%ProgramW6432%` 下 `NetSarang\Xftp*` 中的 `Xftp.exe`；随后 `xftp_write_temp_session` 在 `%TEMP%\PlexShell\xftp\<pid>_<tick>_<seq>\` 写入以会话名清洗后的 `<会话名>.xfp`（`[SessionInfo]`、`[Connection] Host/Protocol=1/Port/UserName/Password/...`、`[Host]`、`[InitialFolder]`、`[Transfer]`，与 Xftp 5 `.xfp` 格式一致），最后 `ShellExecuteW(NULL, L"open", exe, "\"<xfp 路径>\"", ...)` 启动 Xftp。`Password=` 使用与 PlexShell `.xsh` 相同的 NetSarang 兼容加密（`xsh_password_encrypt`：RC4 + SHA256，密钥为当前 Windows 用户 SID），临时文件内容不出现明文；命令行只包含临时 `.xfp` 路径。
+- **密码策略**：仅当 `Profile.auth_method == PLEX_AUTH_PASSWORD` 且已保存密码（`remember_password` / `profile_get_password`）时把解密后的密码加密写入 `.xfp`，实现“无需再次输入用户名密码”；未保存密码、公钥或键盘交互认证的会话传入空密码（`Password=` 为空），由 Xftp 自行弹出登录提示（公钥认证不支持）；内存中的明文与 Base64 密文用 `SecureZeroMemory` 清除。
+- **临时文件清理**：`App_OpenInXftp` 成功后返回临时目录，`main.c` 将其加入队列并 `SetTimer(PLEX_TIMER_XFTP_CLEANUP, 12 秒)` 在 `WM_TIMER` 中调用 `xftp_remove_temp_dir` 递归删除（Xftp 启动时已读取 `.xfp`，运行中删除不影响已连接会话）；退出时 `WM_DESTROY` 立即清理队列；启动时 `WM_CREATE` 调用 `xftp_cleanup_stale()` 删除 `%TEMP%\PlexShell\xftp` 下超过 1 小时的残留目录。
+- **错误提示**：未安装 Xftp、无法写入临时文件或启动失败（`ShellExecuteW` 返回值 ≤ 32）时弹出“用 Xftp 打开”消息框显示具体原因。
 
 ---
 

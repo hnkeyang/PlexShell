@@ -2,6 +2,7 @@
 #include "core/logger.h"
 #include "core/util.h"
 #include "core/encoding.h"
+#include "core/xftp.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1563,4 +1564,29 @@ void App_ReconnectPane(Pane *p) {
     if (!p || !p->has_profile) return;
     Profile prof = p->profile;
     App_ConnectPane(p, &prof);
+}
+
+bool App_OpenInXftp(Pane *p, wchar_t *cleanup_dir, size_t cleanup_cap) {
+    if (cleanup_dir && cleanup_cap) cleanup_dir[0] = 0;
+    if (!p || !p->has_profile || p->profile.protocol != PLEX_PROTO_SSH || !p->profile.host[0]) {
+        MessageBoxW(g_app.main, L"当前会话不是可用的 SSH 会话，无法用 Xftp 打开。", L"用 Xftp 打开",
+                    MB_OK | MB_ICONINFORMATION);
+        return false;
+    }
+    char pw[512] = "";
+    /* Only forward a saved password for password-authenticated sessions; for
+       public-key / keyboard-interactive sessions let Xftp prompt on its own. */
+    if (p->profile.auth_method == PLEX_AUTH_PASSWORD && p->profile.remember_password) {
+        if (!profile_get_password(&p->profile, pw, sizeof pw)) pw[0] = 0;
+    }
+    char err[512] = "";
+    bool ok = xftp_open_session(&p->profile, pw, cleanup_dir, cleanup_cap, err, sizeof err);
+    SecureZeroMemory(pw, sizeof pw);
+    if (!ok) {
+        wchar_t *we = utf8_to_wide(err[0] ? err : "无法用 Xftp 打开会话。");
+        MessageBoxW(g_app.main, we ? we : L"无法用 Xftp 打开会话。", L"用 Xftp 打开", MB_OK | MB_ICONWARNING);
+        free(we);
+        return false;
+    }
+    return true;
 }

@@ -40,6 +40,7 @@ add_library(plexcore STATIC
     src/core/shell_integration.c
     src/core/prompt_detect.c
     src/core/prompt_match.c
+    src/core/xftp.c
     src/term/term.c
 )
 target_include_directories(plexcore PUBLIC src)
