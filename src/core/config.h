@@ -188,6 +188,11 @@ typedef struct {
     /* Links bar display order (profile ids); persisted in settings.ini. */
     char link_order[PLEX_MAX_PROFILES][PLEX_PROFILE_ID_LEN];
     int link_order_count;
+    /* SFTP file browser panel (settings.ini [Files]). */
+    bool show_filepanel;
+    char editor_path[512];          /* External editor; empty auto-detects Notepad++. */
+    bool file_auto_upload;          /* Re-upload edited files automatically after save. */
+    char sftp_download_dir[512];    /* Last local download folder. */
 } Config;
 
 wchar_t *plex_local_dir(void);

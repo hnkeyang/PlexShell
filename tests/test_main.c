@@ -19,6 +19,7 @@
 #include "core/encoding.h"
 #include "core/xftp.h"
 #include "core/ping.h"
+#include "core/sftp_util.h"
 #include "core/style.h"
 #include "term/term.h"
 #include <vterm_keycodes.h>
@@ -2957,6 +2958,71 @@ static void test_ping_args(void) {
     if (ev) CloseHandle(ev);
 }
 
+
+static void test_sftp_util(void) {
+    char buf[512];
+    sftp_path_normalize("/a/b/../c//./d/", buf, sizeof buf);
+    CHECK(strcmp(buf, "/a/c/d") == 0);
+    sftp_path_normalize("", buf, sizeof buf);
+    CHECK(strcmp(buf, "/") == 0);
+    sftp_path_normalize("a/../../b", buf, sizeof buf);
+    CHECK(strcmp(buf, "/b") == 0);
+    sftp_path_join("/etc/ssh", "sshd_config", buf, sizeof buf);
+    CHECK(strcmp(buf, "/etc/ssh/sshd_config") == 0);
+    sftp_path_join("/", "tmp", buf, sizeof buf);
+    CHECK(strcmp(buf, "/tmp") == 0);
+    sftp_path_join("/etc", "../tmp", buf, sizeof buf);
+    CHECK(strcmp(buf, "/tmp") == 0);
+    sftp_path_parent("/home/user/file.txt", buf, sizeof buf);
+    CHECK(strcmp(buf, "/home/user") == 0);
+    sftp_path_parent("/a", buf, sizeof buf);
+    CHECK(strcmp(buf, "/") == 0);
+    sftp_path_parent("/", buf, sizeof buf);
+    CHECK(strcmp(buf, "/") == 0);
+    CHECK(strcmp(sftp_path_basename("/home/user/file.txt"), "file.txt") == 0);
+    CHECK(strcmp(sftp_path_basename("/"), "/") == 0);
+    CHECK(strcmp(sftp_path_basename("plain"), "plain") == 0);
+    sftp_format_mode(0040755, buf, sizeof buf);
+    CHECK(strcmp(buf, "drwxr-xr-x") == 0);
+    sftp_format_mode(0100644, buf, sizeof buf);
+    CHECK(strcmp(buf, "-rw-r--r--") == 0);
+    sftp_format_mode(0120777, buf, sizeof buf);
+    CHECK(strcmp(buf, "lrwxrwxrwx") == 0);
+    sftp_format_size(0, buf, sizeof buf);
+    CHECK(strcmp(buf, "0 B") == 0);
+    sftp_format_size(512, buf, sizeof buf);
+    CHECK(strcmp(buf, "512 B") == 0);
+    sftp_format_size(1024, buf, sizeof buf);
+    CHECK(strcmp(buf, "1.0 KB") == 0);
+    sftp_format_size(1536, buf, sizeof buf);
+    CHECK(strcmp(buf, "1.5 KB") == 0);
+    sftp_format_size(1024ull * 1024ull, buf, sizeof buf);
+    CHECK(strcmp(buf, "1.0 MB") == 0);
+    sftp_format_time(0, buf, sizeof buf);
+    CHECK(buf[0] == 0);
+    sftp_format_time(1700000000u, buf, sizeof buf);
+    CHECK(strlen(buf) >= 16);
+    sftp_sanitize_filename("a/b:c*d?.txt", buf, sizeof buf);
+    CHECK(strcmp(buf, "a_b_c_d_.txt") == 0);
+    sftp_sanitize_filename(".", buf, sizeof buf);
+    CHECK(strcmp(buf, "file") == 0);
+    sftp_sanitize_filename("bad.  ", buf, sizeof buf);
+    CHECK(strcmp(buf, "bad") == 0);
+    sftp_sanitize_filename("\xe4\xb8\xad\xe6\x96\x87.txt", buf, sizeof buf);
+    CHECK(strcmp(buf, "\xe4\xb8\xad\xe6\x96\x87.txt") == 0);
+    wchar_t wpath[1024], wpath2[1024];
+    sftp_edit_local_path("prof1", "/etc/hosts", wpath, 1024);
+    sftp_edit_local_path("prof1", "/etc/other", wpath2, 1024);
+    CHECK(wcscmp(wpath, wpath2) != 0);
+    CHECK(wcsstr(wpath, L"\\edit\\") != NULL);
+    CHECK(wcsstr(wpath, L"hosts") != NULL);
+    wchar_t exe[MAX_PATH];
+    int found = sftp_editor_find(NULL, exe, MAX_PATH);
+    CHECK(found == 0 || (found == 2 && GetFileAttributesW(exe) != INVALID_FILE_ATTRIBUTES));
+    found = sftp_editor_find("C:\\definitely_missing_editor_xyz.exe", exe, MAX_PATH);
+    CHECK(found == 0 || found == 2);
+}
+
 int main(void) {
     init_tmp();
     test_util();
@@ -2987,6 +3053,7 @@ int main(void) {
     test_theme_presets();
     test_xftp_session();
     test_ping_args();
+    test_sftp_util();
     test_zmodem();
     printf("plex_tests: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

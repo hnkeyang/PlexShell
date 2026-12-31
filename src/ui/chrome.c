@@ -1,4 +1,5 @@
 #include "ui/app.h"
+#include "ui/filebrowser.h"
 #include "core/util.h"
 #include "core/encoding.h"
 
@@ -153,6 +154,7 @@ static const ToolbarItem g_tb_items[] = {
     {IDM_VIEW_FONT_SIZE, NULL, L"字体大小", false, true},
     {IDM_TOOLS_LOG, L"日志", L"日志记录 (Alt+L)", true, false},
     {IDM_TOOLS_NOTIFY_DONE, L"提醒", L"命令执行完成后提醒", false, false},
+    {IDM_VIEW_FILEPANEL, L"文件", L"文件浏览 (SFTP 上传/下载/编辑)", false, false},
     {IDM_TOOLS_XFTP, L"Xftp", L"用 Xftp 打开当前会话 (SFTP)", false, false},
     {IDM_TOOLS_DISCONNECT, L"断开", L"断开连接 (Alt+D)", false, false},
 };
@@ -374,6 +376,15 @@ static void draw_tool_icon16(HDC dc, int id, int x, int y, bool disabled, bool a
             tb_fill(dc, x + 3, y + 10, 10, 2, bell);
             tb_fill(dc, x + 7, y + 13, 2, 2, bell);
             if (active && !disabled) tb_fill(dc, x + 1, y + 1, 3, 3, red);
+            break;
+        }
+        case IDM_VIEW_FILEPANEL: {
+            COLORREF fold = disabled ? RGB(170, 170, 170) : (active ? RGB(205, 150, 30) : RGB(220, 170, 50));
+            tb_fill(dc, x + 1, y + 3, 13, 2, fold);
+            tb_fill(dc, x + 1, y + 2, 6, 2, fold);
+            frame_col(dc, x + 2, y + 5, 12, 9, blue, 1);
+            tb_fill(dc, x + 3, y + 6, 10, 7, white);
+            tb_fill(dc, x + 3, y + 6, 10, 1, lblue);
             break;
         }
         case IDM_TOOLS_XFTP: {
@@ -751,6 +762,8 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 bool checked = false;
                 bool is_panel = g_tb_items[i].id == IDM_VIEW_PANEL;
                 if (is_panel) checked = g_app.show_panel;
+                bool is_filepanel = g_tb_items[i].id == IDM_VIEW_FILEPANEL;
+                if (is_filepanel) checked = g_app.show_filepanel;
                 Pane *ap = App_ActivePane();
                 bool log_active = g_tb_items[i].id == IDM_TOOLS_LOG && ap && ap->logging && session_log_active(ap->session);
                 bool notify_active = g_tb_items[i].id == IDM_TOOLS_NOTIFY_DONE && ap && ap->cmd_notify_armed;
@@ -785,8 +798,8 @@ static LRESULT CALLBACK toolbar_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) 
                 else if (has_label) ix = r.left + 4;
                 else ix = r.left + (r.right - r.left - isz) / 2;
                 draw_tool_icon_scaled(dc, g_tb_items[i].id, ix,
-                                      r.top + (r.bottom - r.top - isz) / 2, isz, !en,
-                                      log_active || notify_active, icon_bg);
+                                      r.top + (r.bottom - r.top) / 2 - isz / 2, isz, !en,
+                                      log_active || notify_active || (is_filepanel && g_app.show_filepanel), icon_bg);
                 if (is_dd) {
                     int cx = r.right - arrow_w / 2;
                     int cy = (r.top + r.bottom) / 2;
@@ -3289,6 +3302,7 @@ void chrome_create(App *app) {
                                   NULL, app->inst, NULL);
     app->quickbar = CreateWindowExW(0, QUICKBAR_CLASS, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 100, 28,
                                     app->main, NULL, app->inst, NULL);
+    app->filepanel = filebrowser_create(app->main);
 }
 
 void chrome_refresh(App *app) {
@@ -3315,6 +3329,7 @@ void chrome_apply_fonts(App *app) {
         if (g && g->tabbar) InvalidateRect(g->tabbar, NULL, FALSE);
     }
     if (g_app.panel) InvalidateRect(g_app.panel, NULL, FALSE);
+    filebrowser_apply_fonts();
     if (g_app.status) InvalidateRect(g_app.status, NULL, FALSE);
     if (g_app.quickbar) InvalidateRect(g_app.quickbar, NULL, FALSE);
 }
@@ -3428,7 +3443,16 @@ void chrome_layout(App *app) {
     } else {
         ShowWindow(app->panel, SW_HIDE);
     }
-    int vx = pw, vy = y, vw = w - pw, vh = bottom - y;
+    int fw = filebrowser_width();
+    if (fw > 0 && w - pw - fw < 80) fw = w - pw - 80;
+    if (fw < 0) fw = 0;
+    if (fw > 0 && app->filepanel) {
+        MoveWindow(app->filepanel, w - fw, y, fw, bottom - y, TRUE);
+        ShowWindow(app->filepanel, SW_SHOW);
+    } else if (app->filepanel) {
+        ShowWindow(app->filepanel, SW_HIDE);
+    }
+    int vx = pw, vy = y, vw = w - pw - fw, vh = bottom - y;
     if (vw < 10) vw = 10;
     if (vh < 10) vh = 10;
     group_layout(app->group_root, vx, vy, vw, vh);
@@ -3437,6 +3461,8 @@ void chrome_layout(App *app) {
 void chrome_update_menu_checks(App *app) {
     if (app->menu_view) {
         CheckMenuItem(app->menu_view, IDM_VIEW_PANEL, MF_BYCOMMAND | (app->show_panel ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(app->menu_view, IDM_VIEW_FILEPANEL,
+                      MF_BYCOMMAND | (app->show_filepanel ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(app->menu_view, IDM_VIEW_TOOLBAR, MF_BYCOMMAND | (app->show_toolbar ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(app->menu_view, IDM_VIEW_TABBAR, MF_BYCOMMAND | (app->show_tabbar ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(app->menu_view, IDM_VIEW_STATUSBAR, MF_BYCOMMAND | (app->show_statusbar ? MF_CHECKED : MF_UNCHECKED));

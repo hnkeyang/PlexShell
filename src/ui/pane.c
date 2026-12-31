@@ -1,4 +1,5 @@
 #include "ui/app.h"
+#include "ui/filebrowser.h"
 #include "ui/notify.h"
 #include "core/keymap.h"
 #include "core/ping.h"
@@ -1502,6 +1503,7 @@ void pane_disconnect(Pane *p, bool user) {
 static void pane_reset_for_connect(Pane *p, const Profile *prof) {
     local_ping_abort(p);
     if (p->session) {
+    filebrowser_on_session_destroy(p->session);
         session_destroy(p->session);
         p->session = NULL;
     }
@@ -2921,6 +2923,7 @@ Pane *pane_create(Tab *tab, HWND parent, int pane_id) {
 void pane_destroy(Pane *p) {
     if (!p) return;
     local_ping_abort(p);
+    filebrowser_on_pane_destroy(p);
     notify_pane_destroyed(p);
     dialogs_find_close_for_pane(p);
     dialogs_zmodem_close(p);

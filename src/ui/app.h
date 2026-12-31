@@ -209,6 +209,7 @@ struct App {
     HWND toolbar;
     HWND linkbar;
     HWND panel;
+    HWND filepanel;
     HWND status;
     HWND quickbar;
 
@@ -222,6 +223,7 @@ struct App {
     int next_pane_id;
 
     bool show_panel;
+    bool show_filepanel;
     bool show_toolbar;
     bool show_tabbar;
     bool show_statusbar;

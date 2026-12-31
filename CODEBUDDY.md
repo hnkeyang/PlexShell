@@ -61,12 +61,14 @@ src/
     shell_integration.c/.h 自动注入 Shell Integration：引导命令文本（bash/zsh Hook OSC 133）与回显过滤 ShellIntroFilter
     xftp.c/.h        外部 Xftp 集成：查找 Xftp.exe、生成加密 .xfp 临时会话并启动 Xftp、临时目录清理
     ping.c/.h        本地 Shell ICMP ping：参数解析、IPv4 回显与中文统计输出、取消事件
+    sftp_util.c/.h   纯函数：远端路径规范化/拼接/父目录/基名、权限/大小/时间格式化、本地文件名词清洗、外部编辑器查找、编辑工作副本路径
     style.h          经典浅色主题颜色、尺寸常量
     encoding.c/.h    终端字符编码表与增量 UTF-8 互转（远程字节 ↔ UTF-8；GBK/GB18030/Big5/Shift_JIS 等）
   term/
     term.c/.h        libvterm 封装、滚动缓冲、快照、输入/鼠标编码、复制与选词、粘贴标记
   ssh/
     session.c/.h     每会话 worker 线程：非阻塞 socket + 非阻塞 libssh2、认证、PTY、收发、日志、ZMODEM 检测/接管
+    sftp.c/.h        共享 SSH 连接上的 SFTP：打开/列出/属性/上传/下载（临时文件+重命名）/新建/删除/重命名；session.c 导出锁/阻塞切换桥接
   ui/
     app.h/.c         全局 App 状态、分组与标签页（每组独立标签栏、每个标签一个终端窗格）、焦点/标题、DPI、字号缩放
     pane.c           PlexPane 终端窗格：键盘/IME/鼠标/剪贴板/右键菜单/会话事件
@@ -74,8 +76,9 @@ src/
     render.c         Direct2D / DirectWrite 终端渲染（Consolas + 微软雅黑 CJK 回退）
     dialogs.c        会话属性/快速连接/选项(常规/键盘和鼠标/ZMODEM)/按键对应编辑/启动会话选择/字体选择(更改字体)/密码提示/主机密钥确认/文件选择(含多选)/目录选择
     notify.c/.h      右下角“命令执行完成提醒”弹窗（置顶无边框自绘、8 秒自动关闭、悬停暂停、点击切换终端）
+    filebrowser.c/.h 右侧停靠文件面板（自绘按钮/列表、传输进度与取消、外部编辑器编辑并自动回传、右键菜单、独立 SFTP worker 线程）
     resource.h、resources.rc、resources.manifest
-tests/test_main.c    单元测试（当前 1138 项检查）
+tests/test_main.c    单元测试（当前 1168 项检查）
 docs/design.md       第一阶段详细设计文档（13 章）
 README.md            使用说明、快捷键、配置路径与路线图
 ```
@@ -95,6 +98,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 - **持久化与会话目录**：默认数据目录 `%APPDATA%\PlexShell`（`PLEXSHELL_DATA_DIR` 可覆盖）；全局设置存 `settings.ini`；会话存 `<会话目录>/<文件夹>/<名称>.xsh`（子目录即文件夹，`Links` 目录即链接栏，`folder.ini` 标记文件夹，最大会话数 `PLEX_MAX_PROFILES=1024`）。`profile_add/update/delete` 直接落盘/移动/删除 `.xsh`；不再读取或迁移旧 `settings.json`、`sessions.json`。`.xsh` 保留未知节/键与顺序，`[SessionInfo]` 写 PlexShell 自己的 `Version=0.1.0` / `Description=PlexShell session file`，`[PlexShell]` 仅存少量专有字段（`Id`、`KeyPath`、`ColorScheme`、`CursorStyle`、`LogFormat`、`LogDir`、`LogRaw`、`LogPromptPath`、`ProxyType`、`ProxyHost`、`ProxyPort`、`ProxyUser`、`ProxyPass`）。写入使用原子写。`known_hosts` 位于 `%LOCALAPPDATA%\PlexShell\known_hosts`。
 - **终端**：libvterm 0.3.3 负责解析与屏幕状态；自研滚动缓冲、选区、软换行复制、宽字符（尾格 `chars[0]==0xFFFFFFFF`）、鼠标上报（SGR 1006）、bracketed paste、IME 内联组合。
 - **工具栏外观/编码/字体下拉**：工具栏在“查找”后提供 配色方案 / 编码 / 字体大小 三个带下拉箭头的按钮（`ToolbarItem.dropdown`，`IDM_VIEW_COLOR_SCHEME` / `IDM_VIEW_ENCODING` / `IDM_VIEW_FONT_SIZE`）；配色与编码弹出带勾选菜单，字体大小在按钮正下方弹出仿 Xshell 的无标题栏“更改字体”下拉小窗口（`IDD_FONT_CHOOSER`，`dialogs_show_font_popup`（`CreateDialogParamW` 模型化弹窗，`WM_ACTIVATE` 失焦 / Esc / 点击外部 `DestroyWindow`），仅并排两个下拉框：左等宽字体名、右可编辑字号，无标签与确定/取消按钮；`CBN_SELCHANGE`/`CBN_EDITCHANGE` 立即调用 `App_SetFontFamily` / `App_SetFontSize` 生效；字号预设由 `plex_font_size_presets` 提供：`6–12` 逐 1、`14–28` 逐 2、`36/48/72`，也可手动输入 6–200）。`App_SetFontSize` / `App_SetFontFamily` / `App_SetColorScheme` / `App_SetEncoding`（`src/ui/app.c`）作用于活动窗格：有会话时经 `profile_update` 写回 `.xsh` 并应用到同 id 窗格（无档案时字体/字号/配色写 `settings.ini`，编码在本地 Shell 禁用）。字号范围 `PLEX_FONT_SIZE_MIN/MAX`（6–200）。配色预设见 `core/theme.c`：`classic`、`xterm`（XTerm 标准色板，前景 `#E5E5E5` 黑底）、`campbell`、`solarized-dark`、`one-dark`、`dracula`、`solarized-light`、`light`；`.xsh` 读取 `[PlexShell] ColorScheme` 优先，缺失时回退 `[TERMINAL:WINDOW] ColorScheme`（如 Xshell 的 `ColorScheme=XTerm` 映射到 `xterm`，忽略大小写与空格/连字符）。`Profile.encoding` 默认 `UTF-8`，`.xsh` 兼容读写 `[TERMINAL] CodePage`（数值代码页）；`core/encoding.c` 提供 `PlexDecoder` 增量解码（跨块保留不完整多字节序列，非法字节替换 U+FFFD）与 `plex_encode_utf8`。`session.c` 在 `ssh_emit_term` 入口把远端字节解码为 UTF-8（Shell Integration 过滤、登录脚本、日志与 libvterm 均使用 UTF-8；ZMODEM 二进制流除外），`session_send` 与登录脚本发送文本时转成远端编码；`session_set_encoding` 支持运行期切换并立即生效。
+- **内置文件浏览（SFTP）**：`src/core/sftp_util.c/.h` 提供纯函数（`sftp_path_normalize/join/parent/basename`、`sftp_format_mode/size/time`、`sftp_sanitize_filename`、`sftp_editor_find`、`sftp_edit_local_path`）。`src/ssh/sftp.c/.h` 定义 `SftpConn{SshShared *sh; LIBSSH2_SFTP *sftp;}`，经 `session_sftp_ref` 共享会话引用（`SS_CONNECTED` 且 `!dead`），所有调用在 `sh->cs` 内通过 `shared_enter_blocking_locked`/`shared_leave_blocking_locked` 临时切到阻塞模式（15 秒超时），传输按 32KB 分块在块间释放锁并检查取消标志；`session.c` 导出 `shared_lock/unlock/dead_locked/mark_dead/enter_blocking_locked/leave_blocking_locked/ssh_locked` 与 `session_shared_unref` 桥接。上传先写 `<remote>.plex_tmp` 再 `libssh2_sftp_rename_ex(OVERWRITE|ATOMIC|NATIVE)`（失败回退删除目标后重命名），下载先写 `<local>.part` 再 `MoveFileExW` 替换；`sftp_upload(..., check_conflict, expect_mtime)` 在上传前 stat 远端，mtime 不一致返回“远端文件已被修改，未上传”（`expect_mtime==0` 跳过检查即强制覆盖）。`src/ui/filebrowser.c/.h` 为 `PlexFilePanel` 子窗口（路径 `EDIT` 4100、自绘 `LISTBOX` 4101、7 个自绘按钮、底部状态/进度/取消区、右键菜单），独立 worker 线程以 `FJob` 队列执行 `FJ_BIND/LIST/DOWNLOAD/UPLOAD/MKDIR/DELETE/RENAME/EDIT_DOWNLOAD/EDIT_UPLOAD`，结果以 `FMsg` 通过 `PLEX_WM_SFTP_EVENT`（`WM_APP + 14`）投递 UI 线程，`gen` 过期列表/错误丢弃；300ms 定时器执行 `fp_sync_binding`（仅面板可见时按 `App_ActivePane` 当前已连接 SSH 会话绑定/解绑）与 500ms `fp_poll_edits`。编辑副本存于 `%LOCALAPPDATA%\PlexShell\edit\<会话ID>\<路径哈希>\<清洗后文件名>`，`EditFile` 记录 `remote/local/remote_mtime/local_mtime/local_size/dirty/uploading/pending/owner(Session)`；本地保存后约 700ms 防抖自动上传（`Config.file_auto_upload`），成功后更新 `remote_mtime` 与列表项大小/时间，冲突时提示可用右键“上传修改”强制覆盖；会话销毁/重连时 `filebrowser_on_session_destroy` 清理该会话副本并重置面板（`pane_destroy`、`pane_reset_for_connect` 调用），`filebrowser_shutdown` 在主窗口 `WM_DESTROY` 停止 worker 并排空队列。入口：工具栏“文件”按钮、查看菜单 `IDM_VIEW_FILEPANEL=1053`；布局在 `chrome.c` 右侧为面板预留 `MulDiv(320,dpi,96)` 宽度；配置见 `settings.ini [Files]` 的 `ShowFilePanel/EditorPath/AutoUpload/DownloadDir`。外部 Xftp 功能保持不变。
 - **外部 Xftp 集成（SFTP）**：`src/core/xftp.c/.h` 提供 `xftp_find_exe`（注册表 `App Paths\Xftp.exe`（HKLM/HKCU，含 WOW6432Node）、`NetSarang\Xftp\<版本>\Path`、ProgramFiles/ProgramFiles(x86)/ProgramW6432 下 `NetSarang\Xftp*`）、`xftp_session_text` / `xftp_write_temp_session`（在 `%TEMP%\PlexShell\xftp\<pid>_<tick>_<seq>\<清洗后的会话名>.xfp` 写 Xftp 5 `.xfp` 格式，`[Connection] Host/Protocol=1/Port/UserName/Password/...`，密码使用 `xsh_password_encrypt` 加密，明文/密文用 `SecureZeroMemory` 清除）、`xftp_open_session`（`ShellExecuteW` 以 `"<xfp 路径>"` 启动，命令行绝不出现密码）、`xftp_remove_temp_dir`、`xftp_cleanup_stale`（1 小时以上残留）。`App_OpenInXftp(Pane*)`（`src/ui/app.c`）仅对带主机的 SSH 会话生效，仅在 `auth_method == PLEX_AUTH_PASSWORD && remember_password` 时解密并传入已保存密码，否则传 `""` 由 Xftp 自行提示（公钥/键盘交互不支持）。入口：工具栏 `Xftp` 按钮（双向箭头图标 + 文本，`toolbar_enabled` 仅 SSH 有档案启用）、工具菜单 `用 Xftp 打开(&X)`（`IDM_TOOLS_XFTP=1052`）、标签栏与终端右键菜单（`pane_open_context_menu`）；菜单使能在 `chrome_update_menu_checks`。成功启动后 `main.c` 把临时目录加入队列并 `SetTimer(PLEX_TIMER_XFTP_CLEANUP, 12000ms)`，`WM_TIMER` 递归删除，`WM_DESTROY` 立即清理，`WM_CREATE` 调 `xftp_cleanup_stale`。错误用消息框提示（未检测到 Xftp / 无法写入临时文件 / 无法启动）。
 - **本地 Shell ping**：`src/core/ping.c/.h` 提供 `ping_parse_args`（`ping [-n|-c 次数] [-w 超时毫秒] <host>`，次数 1–50 默认 4，超时 100–10000 ms 默认 1000，IPv4 only，支持 `/n`、`/4`）与 `ping_run`（`getaddrinfo(AF_INET)` + `IcmpSendEcho`，`iphlpapi`，输出类似 Windows 的中文回复/TTL/统计，支持取消事件，无回复/超时输出对应提示）。`pane.c` 的 `local_cmd_ping` 创建取消事件和工作线程运行 ping，结果逐行以 `LocalPingMsg{gen,done,text}` 通过 `PLEX_WM_LOCAL_PING`（`WM_APP + 13`）投递；`Pane.local_ping_running/local_ping_gen/local_ping_thread/local_ping_cancel` 管理状态，ping 期间输入被抑制（`Ctrl+C` 取消），完成消息到达后打印提示符；重连/断开/销毁调用 `local_ping_abort` 置位取消并递增代次，`pane_destroy` 排空并释放消息。
 - **日志**：独立 ANSI-tap 状态机；TXT 使用 `\n` 行尾（`\r` 回退、`\n` 刷行）；HTML 使用 `<div class="line">` + `<span style>` + `.ts`；停止时刷行并闭合 `</body></html>`。
@@ -114,7 +118,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 
 ## 当前进度与验证状态
 
-- 第一阶段功能已实现并提交；单元测试 **1138/1138 通过**。
+- 第一阶段功能已实现并提交；单元测试 **1168/1168 通过**。
 - SSH X11 转发（X DISPLAY）与 TCP/IP 转移（本地/远程/动态 SOCKS4/4a/5）已验证：本机 Xming 显示 `xeyes`；真实 SSH 服务器（192.168.23.6:61555）端到端测试本地转发取远端 SSH banner、远程转发访问本机 HTTP 服务、动态 SOCKS5（IPv4/域名）、SOCKS4/4a 访问远端 HTTP 服务及失败回码；隧道页与转移规则对话框在隔离数据目录下截图检查（动态类型置灰目标字段）。
 - SSH 通过代理连接已验证：`test_proxy_xsh` 覆盖 `.xsh` 代理字段/密码加密/兼容回退与 DPAPI；端到端使用本地临时测试代理（SOCKS5 无认证与用户名密码认证、SOCKS4、SOCKS4A、HTTP、HTTP Basic 认证）连接真实 SSH 服务器（192.168.23.6:61555）认证成功并执行远端命令，同时验证认证缺失/错误、目标拒绝、代理拒绝的错误提示；代理页在隔离数据目录下截图检查（Xshell 风格布局、树节点“连接 → SSH → 代理”、控件联动）。
 - 登录脚本已验证：`test_login_script` 单元测试（默认值、分块/单块多规则匹配、大小写不敏感、规则仅触发一次、Send 末尾回车处理、禁用状态、长 Expect 有界缓冲、脚本命令行 trim/注释跳过、UTF-8 BOM 读取、`.xsh` 读写与旧键命名兼容、缩减规则删除旧键）；模拟 Telnet 服务器端到端验证 Expect/Send 自动登录与连接后运行脚本命令；会话属性“连接 → 用户身份验证 → 登录脚本”页、规则对话框与添加规则写回 `.xsh` 经 GUI 截图/自动化验证。
@@ -126,6 +130,7 @@ README.md            使用说明、快捷键、配置路径与路线图
 - 标签拖动分屏预览已验证：`App_TabDropTarget` 按光标相对目标分组终端区中心的归一化偏移判定左/右/上/下分屏半区；GUI 自动化确认光标刚越过终端区中心即显示对应半区半透明蓝色预览（左侧/右侧/上方/下方各自矩形正确）、悬停标签栏时预览整块终端区、光标移出窗口时按工作区边界夹取仍显示预览，松开后在目标半区完成分屏（目标分组 `PlexSplitter` 分割，原分组保留其余标签）。
 - 外部 Xftp 集成已验证：`test_xftp_session` 覆盖 `.xfp` 文本字段、密码加密（密文解密等于原密码且无明文）、空/保存密码回退、非 SSH/无主机拒绝、会话名清洗（非法字符/空白/保留设备名/80 字符截断）、临时 `.xfp` 写入与递归清理、`xftp_find_exe` 以及 `xftp_open_session` 对非 SSH 的报错；GUI 端到端使用隔离数据目录与保存密码的 SSH 会话（192.168.23.6:61555，root）连接后发送 `WM_COMMAND IDM_TOOLS_XFTP`：进程命令行仅为 `"C:\Program Files (x86)\NetSarang\Xftp 5\Xftp.exe" "...\PlexShell\xftp\...\Real23.xfp"`（无密码），Xftp 5 自动连上并显示 `/root`（标题“Real23 - Xftp 5”、状态栏“已连接 192.168.23.6:61555”），无登录弹窗；临时目录在约 12 秒后自动删除；PlexShell 工具栏显示 `Xftp` 按钮（图标为双向箭头）。未保存密码/公钥会话由 Xftp 自身弹登录框（未做 GUI 自动化）、无 Xftp 安装时的错误提示未在实机验证。
 - 本地 Shell ping 已验证：`test_ping_args` 覆盖参数解析（默认值、`-n`/`-c`/`-w`、`/n`、`/4`、次数/超时越界、未知参数、`-6` 拒绝）、本机回环 `ping_run`（输出含“正在 Ping 127.0.0.1 [127.0.0.1]”、已发送/已接收/丢失统计）与预置取消事件（发送 0 次）；GUI 启动 PlexShell 在本地 Shell 输入 `ping -n 2 127.0.0.1` 后通过全选复制验证终端输出包含两条回环回复、TTL、统计信息并恢复提示符。
+- 内置文件浏览（SFTP）已验证：`test_sftp_util` 覆盖路径规范化/拼接/父目录/基名、权限/大小/时间格式化、文件名清洗、编辑器查找与工作副本路径；GUI 端到端（隔离数据目录、真实 SSH 服务器 192.168.23.6:61555）验证打开面板与 `/root` 列表、路径跳转、双击用 Notepad++ 编辑并中继两次本地修改（远端内容与大小/时间同步更新）、远端同时被修改时拒绝上传并提示、右键“上传修改”强制覆盖、右键上传（文件对话框）、右键下载（目录选择）、新建/删除/重命名、大文件上传取消并清理临时文件、隐藏/再次显示面板保持编辑状态；外部 Xftp 按钮与功能保留。
 - **尚未验证，接手后优先补测**：
   - 真实 SSH 服务器的端到端登录（密码/公钥/键盘交互）、PTY 交互与断开重连。
   - Direct2D 终端画布在真实桌面的视觉效果及与 Xshell 5 的对照。

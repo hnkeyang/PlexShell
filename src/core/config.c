@@ -327,6 +327,10 @@ void config_defaults(Config *cfg) {
     cfg->startup_count = 0;
     cfg->mouse_middle = 0;
     cfg->mouse_right = 1;
+    cfg->show_filepanel = false;
+    cfg->editor_path[0] = 0;
+    cfg->file_auto_upload = true;
+    cfg->sftp_download_dir[0] = 0;
     str_copy(cfg->word_delimiters, sizeof cfg->word_delimiters, PLEX_WORD_DELIM_DEFAULT);
     keymap_set_defaults(cfg->keybinds, &cfg->keybind_count);
     cfg->quick_cmd_count = 0;
@@ -477,6 +481,11 @@ static bool write_settings_ini(const Config *cfg, const wchar_t *path) {
     ini_set_int(d, "Notify", "PromptDelaySec", cfg->notify_prompt_delay_sec);
     ini_set(d, "Notify", "PromptRegexes", cfg->prompt_regexes);
 
+    ini_set_bool(d, "Files", "ShowFilePanel", cfg->show_filepanel);
+    ini_set(d, "Files", "EditorPath", cfg->editor_path);
+    ini_set_bool(d, "Files", "AutoUpload", cfg->file_auto_upload);
+    ini_set(d, "Files", "DownloadDir", cfg->sftp_download_dir);
+
     for (int i = 0; i < cfg->keybind_count && i < PLEX_MAX_KEYBINDS; i++) {
         const KeyBinding *kb = &cfg->keybinds[i];
         if (!kb->combo[0]) continue;
@@ -568,6 +577,11 @@ static void load_settings_ini(Config *cfg, const IniDoc *d) {
     ini_to_buf(d, "Zmodem", "UploadDir", cfg->zmodem_upload_dir, sizeof cfg->zmodem_upload_dir, "");
 
     cfg->notify_auto_close = ini_bool(d, "Notify", "AutoClose", cfg->notify_auto_close);
+    cfg->show_filepanel = ini_bool(d, "Files", "ShowFilePanel", cfg->show_filepanel);
+    ini_to_buf(d, "Files", "EditorPath", cfg->editor_path, sizeof cfg->editor_path, cfg->editor_path);
+    cfg->file_auto_upload = ini_bool(d, "Files", "AutoUpload", cfg->file_auto_upload);
+    ini_to_buf(d, "Files", "DownloadDir", cfg->sftp_download_dir, sizeof cfg->sftp_download_dir,
+               cfg->sftp_download_dir);
     cfg->notify_timeout_sec = ini_int(d, "Notify", "TimeoutSec", cfg->notify_timeout_sec);
     if (cfg->notify_timeout_sec < 1) cfg->notify_timeout_sec = 8;
     if (cfg->notify_timeout_sec > 300) cfg->notify_timeout_sec = 300;

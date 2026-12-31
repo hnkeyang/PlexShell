@@ -42,6 +42,7 @@ add_library(plexcore STATIC
     src/core/prompt_match.c
     src/core/xftp.c
     src/core/ping.c
+    src/core/sftp_util.c
     src/term/term.c
 )
 target_include_directories(plexcore PUBLIC src)
@@ -55,12 +56,14 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/main.c")
     add_executable(PlexShell WIN32
         src/main.c
         src/ssh/session.c
+        src/ssh/sftp.c
         src/ui/app.c
         src/ui/pane.c
         src/ui/chrome.c
         src/ui/render.c
         src/ui/dialogs.c
         src/ui/notify.c
+        src/ui/filebrowser.c
         src/ui/resources.rc
     )
     target_include_directories(PlexShell PRIVATE src src/ui)

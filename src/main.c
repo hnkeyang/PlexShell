@@ -1,5 +1,6 @@
 #include "ui/app.h"
 #include "ui/notify.h"
+#include "ui/filebrowser.h"
 #include "core/config.h"
 #include "core/keymap.h"
 #include "core/xftp.h"
@@ -390,6 +391,7 @@ static HMENU build_menu(void) {
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)edit, L"编辑(&E)");
 
     AppendMenuW(view, MF_STRING, IDM_VIEW_PANEL, L"会话(&O)...\tAlt+O");
+    AppendMenuW(view, MF_STRING, IDM_VIEW_FILEPANEL, L"文件浏览(&F)");
     AppendMenuW(view, MF_STRING, IDM_VIEW_TOOLBAR, L"工具栏(&T)\tAlt+T");
     AppendMenuW(view, MF_STRING, IDM_VIEW_TABBAR, L"标签栏(&B)\tAlt+B");
     AppendMenuW(view, MF_STRING, IDM_VIEW_STATUSBAR, L"状态栏(&U)\tAlt+U");
@@ -779,6 +781,10 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     dialogs_show_sessions(hwnd);
                     focus_active_pane();
                     break;
+                case IDM_VIEW_FILEPANEL:
+                    filebrowser_toggle();
+                    focus_active_pane();
+                    break;
                 case IDM_VIEW_TOOLBAR:
                     g_app.show_toolbar = !g_app.show_toolbar;
                     App_Layout();
@@ -965,6 +971,7 @@ static LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 App_ForEachPaneAll(collect_restore_session, NULL);
             }
             App_CloseAllTabsForExit();
+            filebrowser_shutdown();
             {
                 WINDOWPLACEMENT wpl;
                 memset(&wpl, 0, sizeof wpl);
@@ -1040,6 +1047,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     config_load(g_app.cfg);
     plex_theme_set(g_app.cfg->color_scheme);
     g_app.show_panel = false;
+    g_app.show_filepanel = g_app.cfg->show_filepanel;
     g_app.show_toolbar = true;
     g_app.show_tabbar = true;
     g_app.show_statusbar = g_app.cfg->show_statusbar;
@@ -1054,7 +1062,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     if (!g_app.icon) g_app.icon = LoadIconW(NULL, IDI_APPLICATION);
     if (!icon_small) icon_small = g_app.icon;
 
-    if (!pane_register_class(inst) || !chrome_register_classes(inst)) {
+    if (!pane_register_class(inst) || !chrome_register_classes(inst) || !filebrowser_register_class(inst)) {
         MessageBoxW(NULL, L"无法注册窗口类。", L"PlexShell", MB_OK | MB_ICONERROR);
         return 1;
     }

@@ -102,13 +102,15 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/ui/app.h` | UI 公共数据结构与函数声明 | `App`、`Tab`、`SplitNode`、`Pane`、`App_*` |
 | `src/ui/app.c` | 全局 `g_app`、分组/标签与分组分割树操作、标签拖放目标计算、焦点与标题、面板分组重建、字体/DPI/缩放、会话外观即时预览、删除会话、日志、重连与外部 Xftp 打开命令 | `App_NewEmptyTab`、`App_NewEmptyTabInGroup`、`App_SetActiveTabInGroup`、`App_SplitActive`、`App_CloseTab`、`App_TabDropTarget`、`App_DropTabAt`、`App_LocalExit`、`App_CloseAllTabsForExit`、`App_ConnectPane`、`App_ApplyDpi`、`App_PreviewProfileAppearance`、`App_DeleteProfile` |
 | `src/ui/pane.c` | 终端窗格窗口类 `PlexPane`、本地 Shell 与行编辑、输入/输出/事件处理 | `pane_create`、`pane_connect`、`pane_handle_event`、`pane_on_keydown`、`pane_display_term`、`pane_proc` |
-| `src/ui/chrome.c` | 八个自绘控件窗口类（工具栏、链接栏、标签栏、会话管理器、状态栏、快速命令栏、TabView、分隔条）、主窗口布局与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
+| `src/ui/chrome.c` | 八个自绘控件窗口类（工具栏、链接栏、标签栏、会话管理器、状态栏、快速命令栏、TabView、分隔条）、主窗口布局（含右侧文件面板宽度）与菜单勾选同步 | `chrome_create`、`chrome_layout`、`chrome_refresh`、`chrome_register_classes` |
+| `src/ui/filebrowser.c` / `filebrowser.h` | 右侧停靠文件面板 `PlexFilePanel`：路径栏/自绘列表与按钮/状态与进度条、右键菜单、独立 SFTP worker 线程（任务队列与 `PLEX_WM_SFTP_EVENT` 消息）、外部编辑器编辑与自动回传、编辑冲突处理、绑定/会话生命周期钩子 | `filebrowser_register_class`、`filebrowser_create`、`filebrowser_width`、`filebrowser_toggle`、`filebrowser_on_pane_destroy`、`filebrowser_on_session_destroy`、`filebrowser_apply_fonts`、`filebrowser_shutdown`、`PLEX_WM_SFTP_EVENT` |
 | `src/ui/render.c` | Direct2D/DirectWrite 渲染器 | `renderer_create`、`renderer_paint`、`renderer_set_font` |
 | `src/ui/dialogs.c` | 资源对话框逻辑与自绘非模态窗口 | `dialogs_show_session` / `dialogs_show_session_in_folder`（含 SSH 隧道页：TCP/IP 转移列表与转移规则对话框、X11 转发；SSH 代理页：连接代理服务器类型/主机/端口/用户名/密码；登录脚本页：Expect/Send 规则列表与规则编辑对话框、连接时运行脚本文件）、`dialogs_show_quick`、`dialogs_show_options`（常规/键盘和鼠标/通知选项卡：通知自动/手动关闭与时长、提示符匹配延迟与自定义正则、自定义按键对应编辑器、启动会话选择器、ZMODEM 开关与下载目录）、`dialogs_create_folder` / `dialogs_rename_folder` / `dialogs_delete_folder` / `dialogs_move_profile_to_folder`、`dialogs_ask_prompt` / `dialogs_ask_prompt_init`、`dialogs_ask_confirm`（主机密钥确认：隐藏输入框并收缩对话框）、`dialogs_browse_folder_initial`、`dialogs_browse_files_initial`（多选文件，可指定初始目录）、`dialogs_zmodem_start/update/done/close`（ZMODEM 传输进度窗口：`PlexZmodemDlg` + `msctls_progress32` 进度条、文件名/字节数/百分比/速度、取消/关闭、下载“打开所在文件夹”、“传输完成后自动关闭此窗口”复选框，勾选状态写回 `Config.zmodem_close_on_done`） |
 | `src/ui/resources.rc` / `resource.h` / `resources.manifest` / `plexshell.ico` | 对话框资源、命令与控件 ID、应用图标（`IDI_APPICON`，16–256 px 多尺寸 ICO，窗口使用 `LoadImageW` 加载大/小图标）、清单（Common Controls v6、PerMonitorV2、longPathAware） | `IDD_*`、`IDC_*`、`IDM_*`、`IDI_APPICON` |
 | `assets/icons/` | 对外发布用图标资源集：`plexshell.ico`（16/20/24/32/40/48/64/128/256 px）、`plexshell.svg`（矢量源文件）、`plexshell-{16,24,32,48,64,128,256,512,1024}.png` | — |
 | `src/term/term.c` | libvterm 封装 | `Term`、`term_create`、`term_feed`、`term_snapshot`、`term_encode_*`、`term_mouse_*`、`term_copy_range` |
-| `src/ssh/session.c` | SSH / Telnet / 串口会话 worker 线程与事件上报（含 Telnet 选项协商、串口 I/O、X11 转发、TCP/IP 端口转发中继与登录脚本执行） | `Session`、`session_create`、`session_start`、`session_prompt_get/answer`、`run_telnet`、`run_serial`、`x11_open_callback`、`x11_pump_shared`、`fwd_apply_profile_rules`、`fwd_pump_shared`、`login_script_begin`、`login_script_feed`、`login_script_tick` |
+| `src/ssh/session.c` | SSH / Telnet / 串口会话 worker 线程与事件上报（含 Telnet 选项协商、串口 I/O、X11 转发、TCP/IP 端口转发中继与登录脚本执行），并导出共享传输锁/阻塞切换桥接供 SFTP 使用 | `Session`、`session_create`、`session_start`、`session_prompt_get/answer`、`run_telnet`、`run_serial`、`x11_open_callback`、`x11_pump_shared`、`fwd_apply_profile_rules`、`fwd_pump_shared`、`login_script_begin`、`login_script_feed`、`login_script_tick`、`shared_lock/unlock/dead_locked/mark_dead/enter_blocking_locked/leave_blocking_locked/ssh_locked`、`session_shared_unref`、`session_sftp_ref` |
+| `src/ssh/sftp.c` / `sftp.h` | 共享 SSH 连接上的 SFTP 会话封装：打开/列出目录/属性查询、上传（临时文件+原子重命名、mtime 冲突检测）、下载（`.part`+替换）、新建文件夹、删除、重命名；每块 32KB、块间释放共享锁并响应取消 | `SftpConn`、`SftpEntry`、`session_sftp_ref`、`sftp_conn_open/close/free/is_dead`、`sftp_realpath`、`sftp_list`、`sftp_stat_path`、`sftp_download`、`sftp_upload`、`sftp_mkdir`、`sftp_remove`、`sftp_rename` |
 | `src/core/util.c` | 基础工具 | `StrBuf`、`xmalloc`、`utf8_*`、`win_atomic_write` |
 | `src/core/config.c` | 配置加载/保存（`settings.ini`）、`.xsh` 会话目录扫描/迁移、文件夹与 Links 文件操作、Profile 管理 | `config_load/save`、`config_load_sessions_from_dir`、`config_effective_session_dir`、`profile_add/update/delete`、`config_profile_path_utf8`、`sessions_create_folder/rename_folder/delete_folder/move_profile/add_to_links`、`secret_protect_b64`、`plex_font_size_presets` |
 | `src/core/ini.c` / `ini.h` | 行级 INI 文档模型：解析/查询/修改/删除/序列化，保留未知节/键/注释/顺序，可选值转义（`\\`/`\n`/`\r`） | `ini_parse`、`ini_get`、`ini_set`、`ini_remove`、`ini_has_section`、`ini_serialize` |
@@ -123,10 +125,11 @@ UI 采用 **Win32 打底 + 局部自绘**：对话框、消息框使用系统对
 | `src/core/prompt_detect.c` / `prompt_detect.h` | 提示符匹配命令检测状态机：回车开始、匹配提示符后延迟确认、新输出重置计时、无新输出判定完成、用户继续输入时立即结束上一命令 | `PromptDetect`、`prompt_detect_input`、`prompt_detect_output`、`prompt_detect_tick`、`prompt_detect_wait_ms` |
 | `src/core/prompt_match.c` / `prompt_match.h` | 内置常见提示符正则与用户自定义正则（每行一条，整行匹配）收集并编译为 `PlexPromptMatcher` | `prompt_matcher_for_config`、`term_prompt_matcher_create`、`term_prompt_line_match` |
 | `src/core/xftp.c` / `xftp.h` | 外部 Xftp 集成：注册表/Program Files 查找 `Xftp.exe`、生成 `.xfp` 会话文本（密码用 Xshell 兼容加密，绝不出现在命令行）、写入 `%TEMP%\PlexShell\xftp\<唯一目录>\<会话名>.xfp` 并以文件参数启动 Xftp、临时目录清理（定时与启动时清理 1 小时以上残留） | `xftp_find_exe`、`xftp_session_text`、`xftp_write_temp_session`、`xftp_open_session`、`xftp_remove_temp_dir`、`xftp_cleanup_stale`、`xftp_sanitize_name` |
+| `src/core/sftp_util.c` / `sftp_util.h` | SFTP 纯函数：远端路径规范化/拼接/父目录/基名、权限/大小/时间显示格式化、本地文件名清洗、外部编辑器查找（配置→注册表 App Paths→Notepad++）、编辑工作副本路径 | `sftp_path_normalize/join/parent/basename`、`sftp_format_mode/size/time`、`sftp_sanitize_filename`、`sftp_editor_find`、`sftp_edit_local_path` |
 | `src/core/ping.c` / `ping.h` | 本地 Shell ICMP ping：参数解析与 ICMP 回显（`IcmpSendEcho`，IPv4；默认 4 次、超时 1000 ms；支持取消事件；Windows 风格中文输出与统计） | `ping_parse_args`、`ping_run`、`PingOptions`、`PingLineFn` |
 | `src/core/x11.c` / `x11.h` | X DISPLAY 解析（主机、显示号→TCP 端口 6000+N、屏幕号，`localhost`/空主机/`unix` 映射本机，支持 IPv6 方括号） | `x11_parse_display` |
 | `src/core/style.h` | 主题与调色板 | `PLEX_THEME_*`、`PLEX_PALETTE`、`plex_xterm256` |
-| `tests/test_main.c` | 单元测试（1138 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_term_osc133`、`test_shell_integration`、`test_prompt_detect`、`test_prompt_match`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_x11_display`、`test_fwd_rules_xsh`、`test_proxy_xsh`、`test_login_script`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem`、`test_xftp_session`、`test_ping_args` |
+| `tests/test_main.c` | 单元测试（1168 项断言） | `test_util`、`test_config_secret`、`test_known_hosts`、`test_logger`、`test_term`、`test_term_osc133`、`test_shell_integration`、`test_prompt_detect`、`test_prompt_match`、`test_keymap`、`test_config_options`、`test_ini`、`test_xsh_crypto_validation`、`test_xsh_profile_roundtrip`、`test_x11_display`、`test_fwd_rules_xsh`、`test_proxy_xsh`、`test_login_script`、`test_config_folders_links`、`test_settings_and_migration`、`test_zmodem`、`test_xftp_session`、`test_ping_args`、`test_sftp_util` |
 
 ---
 
@@ -535,6 +538,7 @@ SS_IDLE ──start──▶ SS_CONNECTING ──▶ SS_HANDSHAKING ──▶ SS
 | 查看 | 工具栏/标签栏 | 1021–1022 | 切换显示，菜单勾选与工具栏状态同步；快捷键 `Alt+T` / `Alt+B` |
 | 查看 | 状态栏 | 1023 (`IDM_VIEW_STATUSBAR`) | 切换 `g_app.show_statusbar`（同步 `settings.ini` 的 `[General] ShowStatusBar`）并重新布局，`Alt+U` |
 | 查看 | 快速命令栏 | 1027 (`IDM_VIEW_QUICKCMD`) | 切换 `g_app.show_quickcmd`（同步 `settings.ini` 的 `[General] ShowQuickCmd`）并重新布局，`Alt+K` |
+| 查看 | 文件浏览 | 1053 (`IDM_VIEW_FILEPANEL`) | `filebrowser_toggle()` 切换右侧 SFTP 文件面板（同步 `settings.ini` 的 `[Files] ShowFilePanel`），工具栏 **文件** 按钮（文件夹图标）共用该命令 |
 | 查看 | 放大/缩小/重置字体 | 1028/1029/1045 | `App_ZoomFont(±1/0)`，与 `Ctrl+加号/减号/0` 一致 |
 | 查看 | 左右分屏/上下分屏/关闭窗格 | 1024–1026 | `App_SplitActive(0/1)` / `App_ClosePane`，`Alt+H` / `Alt+V` / `Alt+W` |
 | 快速命令 | 触发第 1…12 条命令 | 1100–1111 (`IDM_QUICKCMD_BASE + index`) | 由 `Ctrl+F1`…`Ctrl+F12` 或快捷命令栏按钮触发，调用 `App_TriggerQuickCommand(index)` |
@@ -742,6 +746,15 @@ PlexShell.exe -url telnet://%h:%p -newtab %d
 - **临时文件清理**：`App_OpenInXftp` 成功后返回临时目录，`main.c` 将其加入队列并 `SetTimer(PLEX_TIMER_XFTP_CLEANUP, 12 秒)` 在 `WM_TIMER` 中调用 `xftp_remove_temp_dir` 递归删除（Xftp 启动时已读取 `.xfp`，运行中删除不影响已连接会话）；退出时 `WM_DESTROY` 立即清理队列；启动时 `WM_CREATE` 调用 `xftp_cleanup_stale()` 删除 `%TEMP%\PlexShell\xftp` 下超过 1 小时的残留目录。
 - **错误提示**：未安装 Xftp、无法写入临时文件或启动失败（`ShellExecuteW` 返回值 ≤ 32）时弹出“用 Xftp 打开”消息框显示具体原因。
 
+### 9.17 内置文件浏览（SFTP 上传 / 下载 / 编辑）
+
+- **入口与布局**：工具栏 **文件** 按钮、**查看 → 文件浏览(F)**（`IDM_VIEW_FILEPANEL=1053`）切换右侧 `PlexFilePanel` 子窗口；`chrome_layout` 在底部栏上方为面板预留 `MulDiv(320, dpi, 96)` 宽度（终端区域相应收窄），`chrome_update_menu_checks` 同步勾选。面板仅对 `App_ActivePane()` 的已连接 SSH 会话（`Profile.protocol==SSH && session_connected`）生效，通过 `session_sftp_ref` 在现有 `SshShared` 上新增引用并用 `libssh2_sftp_init` 打开 SFTP 通道（不重新登录、不影响外部 Xftp 集成）。
+- **核心层（`src/ssh/sftp.c`）**：所有 libssh2 SFTP 调用在 `SshShared.cs` 内执行，先检查 `shared_dead_locked`/`shared_ssh_locked`，再经 `shared_enter_blocking_locked(sh, 15000)` 临时切到阻塞模式（超时 15 秒），结束后 `shared_leave_blocking_locked` 恢复非阻塞与 socket 超时；上传/下载按 32KB 分块，在块间释放锁并检查 `cancel` 标志，避免长时间阻塞终端收发。上传先写 `<remote>.plex_tmp` 再 `libssh2_sftp_rename_ex(OVERWRITE|ATOMIC|NATIVE)`（失败则删除目标后普通重命名），下载先写 `<local>.part` 再 `MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)`；取消/失败时清理临时文件并 `sftp_conn_close` 重置 SFTP 句柄。`sftp_upload(..., check_conflict, expect_mtime)` 在 `expect_mtime != 0` 时比较远端 mtime，不一致返回“远端文件已被修改，未上传”；`expect_mtime == 0` 表示强制覆盖。错误码通过 `libssh2_sftp_last_error` 映射为中文原因。
+- **面板与 worker（`src/ui/filebrowser.c`）**：UI 线程创建路径 `EDIT`（`IDC_FP_PATH=4100`，子类化处理 Enter 导航 / Esc 还原）、自绘 `LISTBOX`（`IDC_FP_LIST=4101`，`WM_DRAWITEM` 绘制名称/大小/修改时间，目录优先排序，子类化处理右键菜单/Enter/Backspace/F5/Delete）和 7 个自绘按钮（上级/刷新/上传/下载/编辑/新建/删除）；底部显示状态或进度百分比与 **取消** 按钮。独立 worker 线程消费 `FJob` 队列（`FJ_BIND/LIST/DOWNLOAD/UPLOAD/MKDIR/DELETE/RENAME/EDIT_DOWNLOAD/EDIT_UPLOAD`，携带 `gen` 与所属 `Session` 指针 `tag`），通过 `PostMessageW(g_fp.hwnd, PLEX_WM_SFTP_EVENT, 0, FMsg*)` 投递结果（列表、进度、完成/错误、编辑就绪）；过期的列表结果按 `gen` 丢弃。300ms 定时器执行 `fp_sync_binding`（面板可见时检测活动窗格/会话变化：重置状态、解绑旧连接、为新会话 `session_sftp_ref` 并列出用户主目录）与 500ms `fp_poll_edits`。
+- **上传/下载/管理**：上传使用 `dialogs_browse_files_initial` 多选、远端同名时 `dialogs_ask_confirm` 确认覆盖；下载使用 `dialogs_browse_folder_initial` 选择目录（记住到 `Config.sftp_download_dir` / `[Files] DownloadDir`）并在本地重名时确认覆盖；新建/删除/重命名通过 `dialogs_ask_prompt` / `dialogs_ask_confirm` 输入，删除目录仅允许空目录（非空返回“目录不为空”）；结构变更后自动刷新当前目录。
+- **编辑回传**：双击文件或 `Enter`（或右键“编辑”）执行 `FJ_EDIT_DOWNLOAD`，下载到 `sftp_edit_local_path(profile_id, remote)`（`%LOCALAPPDATA%\PlexShell\edit\<会话ID>\<路径哈希>\<清洗后文件名>`），收到 `FM_EDIT_READY` 后登记 `EditFile{remote,local,remote_mtime,local_mtime,local_size,dirty,uploading,pending,owner}` 并启动外部编辑器：`sftp_editor_find` 依次尝试 `Config.editor_path`（`[Files] EditorPath`，右键“选择外部编辑器...”设置）、注册表 `App Paths\npp++.exe`、Notepad++ 常见安装路径，都未找到时用 `ShellExecuteW(L"open", local)` 走系统关联。`fp_poll_edits` 每 500ms 比较副本 mtime/大小，变化后置 `dirty/pending`，静默约 700ms 后在 `Config.file_auto_upload` 开启时自动入队 `FJ_EDIT_UPLOAD`（关闭时状态栏提示可用右键“上传修改”）；成功后清 `dirty`、更新 `remote_mtime` 与列表项大小/时间并显示“已上传修改: <名>”；冲突失败时状态栏显示原因并提示右键“上传修改”，该菜单项以 `expect_mtime=0` 强制覆盖。编辑登记按所属 `Session` 归属，隐藏面板或切换标签不丢失；`pane_destroy`（经 `filebrowser_on_pane_destroy`）与 `pane_reset_for_connect`（`filebrowser_on_session_destroy`）清理对应本地副本，主窗口 `WM_DESTROY` 调用 `filebrowser_shutdown` 停止 worker、排空任务并释放连接引用。
+- **配置与测试**：`settings.ini` 的 `[Files]` 节保存 `ShowFilePanel`、`EditorPath`、`AutoUpload`、`DownloadDir`；`tests/test_main.c` 的 `test_sftp_util` 覆盖路径规范化/拼接/父目录/基名、权限/大小/时间格式化、文件名清洗、编辑器查找与编辑副本路径。
+
 ---
 
 ## 10. 配置、数据文件与安全
@@ -869,7 +882,7 @@ GUI 冒烟验证（开发期间完成）：主窗口布局、会话属性/快速
 ### 12.2 第二阶段候选
 
 1. 完整设置界面（滚动缓冲/粘贴行为/日志默认目录）与用户自定义配色主题。
-2. 远程文件传输（SFTP 侧栏、拖拽上传下载）。
+2. 文件浏览面板增强（拖拽上传、目录树、权限/属性编辑、多会话独立面板）。
 3. 跳板机（多级跳转）与被代理服务器、`ProxyCommand`。
 4. 更完整的键盘映射编辑器、兼容 Xshell `.xcs` 配色方案与 `folder.ini` 展开状态记忆。
 5. 外观打磨：标签拖拽重排与分离、窗格标题栏、同步输入、查找（Ctrl+F）、选中即复制默认项。

@@ -1,4 +1,5 @@
 #include "ssh/session.h"
+#include "ssh/sftp.h"
 #include "core/logger.h"
 #include "core/known_hosts.h"
 #include "core/x11.h"
@@ -481,6 +482,75 @@ static void shared_release(SshShared *sh) {
     LeaveCriticalSection(&sh->cs);
     DeleteCriticalSection(&sh->cs);
     free(sh);
+}
+
+/* ---------------- shared transport helpers for SFTP ---------------- */
+
+void shared_lock(SshShared *sh) {
+    if (sh) EnterCriticalSection(&sh->cs);
+}
+
+void shared_unlock(SshShared *sh) {
+    if (sh) LeaveCriticalSection(&sh->cs);
+}
+
+bool shared_dead_locked(SshShared *sh) {
+    return !sh || InterlockedCompareExchange(&sh->dead, 0, 0) != 0;
+}
+
+void shared_mark_dead(SshShared *sh, int state, const char *text) {
+    if (sh) shared_mark_dead_locked(sh, state, text);
+}
+
+void shared_enter_blocking_locked(SshShared *sh, int timeout_ms) {
+    if (!sh || !sh->ssh) return;
+    libssh2_session_set_timeout(sh->ssh, timeout_ms > 0 ? timeout_ms : 0);
+    libssh2_session_set_blocking(sh->ssh, 1);
+    DWORD to = timeout_ms > 0 ? (DWORD)timeout_ms : 20000;
+    if (sh->sock != INVALID_SOCKET) {
+        setsockopt(sh->sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&to, sizeof to);
+        setsockopt(sh->sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&to, sizeof to);
+    }
+}
+
+void shared_leave_blocking_locked(SshShared *sh) {
+    if (!sh || !sh->ssh) return;
+    if (!InterlockedCompareExchange(&sh->dead, 0, 0)) {
+        DWORD normal_to = 20000;
+        if (sh->sock != INVALID_SOCKET) {
+            setsockopt(sh->sock, SOL_SOCKET, SO_RCVTIMEO, (const char *)&normal_to, sizeof normal_to);
+            setsockopt(sh->sock, SOL_SOCKET, SO_SNDTIMEO, (const char *)&normal_to, sizeof normal_to);
+        }
+        libssh2_session_set_timeout(sh->ssh, 0);
+        libssh2_session_set_blocking(sh->ssh, 0);
+    }
+}
+
+LIBSSH2_SESSION *shared_ssh_locked(SshShared *sh) {
+    return sh ? sh->ssh : NULL;
+}
+
+void session_shared_unref(SshShared *sh) {
+    shared_release(sh);
+}
+
+SftpConn *session_sftp_ref(Session *s) {
+    if (!s || s->profile.protocol != PLEX_PROTO_SSH) return NULL;
+    if ((int)InterlockedCompareExchange(&s->state, 0, 0) != SS_CONNECTED) return NULL;
+    if (!InterlockedCompareExchange(&s->connected, 0, 0)) return NULL;
+    EnterCriticalSection(&s->cs);
+    SshShared *sh = s->shared;
+    if (sh && !InterlockedCompareExchange(&sh->dead, 0, 0)) InterlockedIncrement(&sh->refs);
+    else sh = NULL;
+    LeaveCriticalSection(&s->cs);
+    if (!sh) return NULL;
+    SftpConn *c = xcalloc(1, sizeof *c);
+    if (!c) {
+        shared_release(sh);
+        return NULL;
+    }
+    c->sh = sh;
+    return c;
 }
 
 static Session *session_alloc(const Profile *profile, const Config *cfg, HWND notify) {
